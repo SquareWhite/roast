@@ -8,9 +8,9 @@
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
 // user (drives the real tab over the DevTools protocol: mouse-drag selections,
-// clicks and typed text, no fetch calls behind the tab's back). Then two
-// browser-only cases: another file's review on the same port, and a second
-// tab on the same review.
+// clicks and typed text, no fetch calls behind the tab's back). Then three
+// browser-only cases: another file's review on the same port, a second tab on
+// the same review, and a hidden tab in a Chrome that throttles its timers.
 //
 // It follows CLAUDE.md's rules: Chrome runs headless (`--headless=new`) with a
 // throwaway profile in a temp folder and a mock keychain; the reviewed file
@@ -248,7 +248,7 @@ class Cdp {
   private ws: WebSocket;
   private next = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-  private handlers = new Map<string, ((p: any) => void)[]>();
+  private handlers = new Map<string, ((p: any, sessionId?: string) => void)[]>();
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
@@ -259,7 +259,7 @@ class Cdp {
         this.pending.delete(msg.id);
         if (msg.error) p?.reject(new Error(`${msg.error.message} (${msg.error.code})`));
         else p?.resolve(msg.result);
-      } else for (const h of this.handlers.get(msg.method) ?? []) h(msg.params);
+      } else for (const h of this.handlers.get(msg.method) ?? []) h(msg.params, msg.sessionId);
     });
   }
 
@@ -271,13 +271,24 @@ class Cdp {
     });
   }
 
-  send<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  /** `sessionId`: a target attached with `Target.attachToTarget({ flatten: true })`. */
+  send<T = any>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
     const id = this.next++;
-    this.ws.send(JSON.stringify({ id, method, params }));
-    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+    this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`DevTools call ${method} got no answer`));
+      }, 30000);
+      const done = <A extends unknown[]>(fn: (...a: A) => void) => (...a: A) => {
+        clearTimeout(timer);
+        fn(...a);
+      };
+      this.pending.set(id, { resolve: done(resolve), reject: done(reject) });
+    });
   }
 
-  on(method: string, fn: (p: any) => void): void {
+  on(method: string, fn: (p: any, sessionId?: string) => void): void {
     this.handlers.set(method, [...(this.handlers.get(method) ?? []), fn]);
   }
 
@@ -288,8 +299,16 @@ class Cdp {
 
 let cdp: Cdp;
 
-async function launchChrome(): Promise<void> {
+/**
+ * Starts Chrome and attaches to its tab. By default timer throttling is off,
+ * so the walk-through runs at full speed. `throttled` leaves Chrome's
+ * background timer throttling as it ships.
+ */
+async function launchChrome(throttled = false): Promise<void> {
   const profile = tempDir("roast-e2e-chrome-");
+  const throttling = throttled
+    ? []
+    : ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"];
   const chrome = spawn(
     CHROME,
     [
@@ -306,9 +325,7 @@ async function launchChrome(): Promise<void> {
       "--disable-component-update",
       "--disable-crash-reporter",
       "--disable-breakpad",
-      "--disable-background-timer-throttling",
-      "--disable-renderer-backgrounding",
-      "--disable-backgrounding-occluded-windows",
+      ...throttling,
       "--mute-audio",
       "--window-size=1400,1000",
       "about:blank",
@@ -869,6 +886,91 @@ ${NEXT_ROUND}`,
   equal("no 4xx from the API", apiErrors, []);
   check("no 'Not sent' notices", !(await bodyText()).includes("Not sent"));
   equal("no page exceptions", pageErrors, []);
+
+  step(`11. A hidden tab keeps polling: Chrome throttles its page timers, roast still finds it within ${BROWSER_WAIT_MS} ms`);
+  await hiddenTab();
+}
+
+/** `roast` opens a new tab unless an open one polls within this long (src/cli/main.ts). */
+const BROWSER_WAIT_MS = 2500;
+
+/**
+ * The tab polls /api/health from a dedicated worker, whose timers Chrome
+ * doesn't throttle like a hidden page's. In a Chrome with throttling on: hide
+ * the tab behind another, end `roast`, wait until Chrome's intensive
+ * throttling holds the page's own timers to one wake-up a minute (about a
+ * minute after hiding, for a loaded page), check the worker still polls every
+ * second, then start `roast` and time how long the tab takes to find it.
+ * Takes about a minute and a half.
+ */
+async function hiddenTab(): Promise<void> {
+  await launchChrome(true);
+  const version = (await (await fetch(`${devtools}/json/version`)).json()) as { webSocketDebuggerUrl: string };
+  const browser = await Cdp.connect(version.webSocketDebuggerUrl);
+  cleanups.push(() => browser.close());
+
+  // Attach to the tab's workers as they start, and count the health polls they send.
+  const workers: { url: string; sessionId: string }[] = [];
+  const polls: number[] = [];
+  cdp.on("Target.attachedToTarget", (p) => {
+    if (p.targetInfo.type !== "worker") return;
+    workers.push({ url: p.targetInfo.url, sessionId: p.sessionId });
+    void cdp.send("Network.enable", {}, p.sessionId);
+  });
+  cdp.on("Network.requestWillBeSent", (p, sessionId) => {
+    if (workers.some((w) => w.sessionId === sessionId) && new URL(p.request.url).pathname === "/api/health") polls.push(Date.now());
+  });
+  await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+
+  let run = await startRoast();
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the doc in the throttled Chrome", "Lantern Walk Plan");
+  await waitFor("the worker's first polls", () => polls.length >= 2);
+  check(
+    "the tab polls from a dedicated worker",
+    workers.length === 1 && new URL(workers[0]!.url).pathname.includes("/healthWorker-"),
+    workers.map((w) => new URL(w.url).pathname),
+  );
+  // A control: a page timer of our own, to see Chrome really throttle the hidden tab.
+  await js(`window.__e2eTicks = 0; setInterval(() => window.__e2eTicks++, 1000); 0`);
+
+  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false }); // it also keeps the tab visible
+  const { targetId } = await browser.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+  cleanups.push(() => browser.send("Target.closeTarget", { targetId }));
+  await waitFor("the tab hidden behind another", () => js<boolean>(`document.visibilityState === "hidden"`));
+  const hiddenAt = Date.now();
+  await stop(run.child); // the agent's long turn starts
+  await ended(run, "SIGTERM");
+  await waitText("the hidden tab notices roast is gone", "Agent is working");
+  // Wait for intensive throttling: a 5 s spell without a page tick (plain
+  // background throttling still ticks once a second).
+  for (;;) {
+    await js(`window.__e2eTicks = 0`);
+    await sleep(5000);
+    if ((await js<number>(`window.__e2eTicks`)) === 0 || Date.now() - hiddenAt > 150_000) break;
+  }
+  process.stdout.write(`       (page timers throttled ${Math.round((Date.now() - hiddenAt) / 1000)} s after hiding)\n`);
+  await js(`window.__e2eTicks = 0`);
+  const from = Date.now();
+  await sleep(12000);
+  const ticks = await js<number>(`window.__e2eTicks`);
+  const polled = polls.filter((t) => t >= from).length;
+  check("control: Chrome throttles the hidden tab's page timers (at most 1 tick in 12 s)", ticks <= 1, `${ticks} ticks`);
+  check("meanwhile the worker polls about once a second (10+ polls in 12 s)", polled >= 10, `${polled} polls`);
+
+  run = await startRoast(); // resolves once roast serves: its BROWSER_WAIT_MS timer starts about now
+  const up = Date.now();
+  await waitFor("a poll reaching the new roast", () => polls.some((t) => t >= up), 10000);
+  const firstPoll = polls.find((t) => t >= up)! - up;
+  await waitFor("the hidden tab back online", async () => !(await bodyText()).includes("Agent is working"), 10000);
+  const online = Date.now() - up;
+  check(`the hidden tab polls the new roast within ${BROWSER_WAIT_MS} ms`, firstPoll < BROWSER_WAIT_MS, `${firstPoll} ms`);
+  check(`and shows it's back within ${BROWSER_WAIT_MS} ms`, online < BROWSER_WAIT_MS, `${online} ms`);
+  equal("the tab stayed hidden", await js<string>(`document.visibilityState`), "hidden");
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  equal("no 4xx from the API (throttled Chrome)", apiErrors, []);
+  equal("no page exceptions (throttled Chrome)", pageErrors, []);
 }
 
 let exitCode = 0;

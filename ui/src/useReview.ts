@@ -6,6 +6,7 @@ import type { StateResponse } from "../../src/shared/api.ts";
 import { buildDocModel, type DocModel } from "./lib/docModel.ts";
 import { reanchor } from "./lib/anchor.ts";
 import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
+import { POLL_MS, startHealthPoll, watchHealth, type HealthResult, type WorkerLike } from "./lib/healthPoll.ts";
 import { tabStore } from "./lib/tabStore.ts";
 import {
   applyOps,
@@ -19,8 +20,6 @@ import {
   type Op,
   type QueuedView,
 } from "./lib/queue.ts";
-
-const POLL_MS = 1000;
 
 function storage(): KeyValueStore | null {
   try {
@@ -42,6 +41,25 @@ async function oneTabAtATime<T>(name: string, fn: () => Promise<T>): Promise<T |
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
   if (!locks?.request) return fn();
   return locks.request(name, { ifAvailable: true }, (lock) => (lock ? fn() : null));
+}
+
+/** The health poller: a dedicated worker, or page timers when there's no worker. */
+function healthSource(onResult: (r: HealthResult) => void) {
+  return watchHealth(
+    onResult,
+    () =>
+      typeof Worker === "undefined"
+        ? null
+        : (new Worker(new URL("./lib/healthWorker.ts", import.meta.url), { type: "module", name: "roast-health" }) as WorkerLike),
+    (cb) =>
+      startHealthPoll({
+        intervalMs: POLL_MS,
+        fetchHealth: getHealth,
+        onResult: cb,
+        setTimeout: (f, ms) => window.setTimeout(f, ms),
+        clearTimeout: (t) => window.clearTimeout(t as number),
+      }),
+  );
 }
 
 export type Outcome = "submitted" | "finished" | null;
@@ -139,14 +157,19 @@ export function useReview(): Review {
     accept(s);
   }, [accept]);
 
-  const step = useCallback(async () => {
-    let health;
-    try {
-      health = await getHealth();
-    } catch {
+  /** One turn: act on a health result from the poller, or check health first (after a change you made). */
+  const step = useCallback(async (given?: HealthResult) => {
+    const result: HealthResult =
+      given ??
+      (await getHealth().then(
+        (health) => ({ ok: true, health }) as const,
+        () => ({ ok: false }) as const,
+      ));
+    if (!result.ok) {
       setOnline(false);
       return;
     }
+    const { health } = result;
     if (health.path !== pathRef.current) {
       // Another file's review answers on this port (or the first one ever):
       // show that file, with its own outbox. The other file's queue waits in
@@ -212,26 +235,46 @@ export function useReview(): Review {
     }
   }, [load, setQueue, readQueue]);
 
+  /** The newest health result no step has used yet. */
+  const nextHealth = useRef<HealthResult | undefined>(undefined);
+
   /** Run a step now, or right after the one in flight. */
-  const kick = useCallback(() => {
-    if (busyRef.current) {
-      againRef.current = true;
-      return;
-    }
-    busyRef.current = true;
-    void (async () => {
-      do {
-        againRef.current = false;
-        await step();
-      } while (againRef.current);
-      busyRef.current = false;
-    })();
-  }, [step]);
+  const kick = useCallback(
+    (result?: HealthResult) => {
+      if (result) nextHealth.current = result;
+      if (busyRef.current) {
+        againRef.current = true;
+        return;
+      }
+      busyRef.current = true;
+      void (async () => {
+        do {
+          againRef.current = false;
+          const r = nextHealth.current;
+          nextHealth.current = undefined;
+          await step(r);
+        } while (againRef.current);
+        busyRef.current = false;
+      })();
+    },
+    [step],
+  );
 
   useEffect(() => {
-    kick();
-    const t = setInterval(kick, POLL_MS);
-    return () => clearInterval(t);
+    const source = healthSource((r) => kick(r));
+    // Back on the tab, or back online: poll now instead of at the next tick.
+    const now = () => source.pollNow();
+    const events: [EventTarget, string][] = [
+      [document, "visibilitychange"],
+      [window, "focus"],
+      [window, "online"],
+      [window, "pageshow"],
+    ];
+    for (const [target, type] of events) target.addEventListener(type, now);
+    return () => {
+      for (const [target, type] of events) target.removeEventListener(type, now);
+      source.stop();
+    };
   }, [kick]);
 
   const push = useCallback(
