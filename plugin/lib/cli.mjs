@@ -2,8 +2,496 @@
 
 // src/cli/main.ts
 import { spawn } from "node:child_process";
-import fs7 from "node:fs";
-import path6 from "node:path";
+import fs8 from "node:fs";
+import path8 from "node:path";
+
+// src/diff/anchor.ts
+var ANCHOR_CONTEXT_LINES = 2;
+var HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+function patchSideLines(filePatch, side) {
+  const lines = /* @__PURE__ */ new Map();
+  let oldLine = 0;
+  let newLine = 0;
+  let inHunk = false;
+  for (const raw of filePatch.split("\n")) {
+    const header = HUNK_HEADER.exec(raw);
+    if (header) {
+      oldLine = Number(header[1]);
+      newLine = Number(header[2]);
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    const marker = raw[0];
+    const body = raw.slice(1);
+    if (marker === " ") {
+      lines.set(side === "old" ? oldLine : newLine, body);
+      oldLine += 1;
+      newLine += 1;
+    } else if (marker === "-") {
+      if (side === "old") lines.set(oldLine, body);
+      oldLine += 1;
+    } else if (marker === "+") {
+      if (side === "new") lines.set(newLine, body);
+      newLine += 1;
+    } else if (marker === "\\") {
+    } else {
+      inHunk = false;
+    }
+  }
+  return lines;
+}
+function validRange(start, end) {
+  return Number.isInteger(start) && Number.isInteger(end) && start >= 1 && end >= start;
+}
+function readAnchor(lines, start, end) {
+  if (!validRange(start, end)) return null;
+  const text = [];
+  for (let n = start; n <= end; n += 1) {
+    const line = lines.get(n);
+    if (line === void 0) return null;
+    text.push(line);
+  }
+  const before = [];
+  for (let n = start - ANCHOR_CONTEXT_LINES; n < start; n += 1) before.push(n >= 1 ? lines.get(n) ?? null : null);
+  const after = [];
+  for (let n = end + 1; n <= end + ANCHOR_CONTEXT_LINES; n += 1) after.push(lines.get(n) ?? null);
+  return { text: text.join("\n"), context: { before, after } };
+}
+function sameContext(a, b) {
+  if (!b || !Array.isArray(b.before) || !Array.isArray(b.after)) return false;
+  const eq = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+  return eq(a.before, b.before) && eq(a.after, b.after);
+}
+function findDiffFile(files, path9) {
+  return files.find((f) => f.path === path9) ?? files.find((f) => f.oldPath === path9);
+}
+function anchorStillMatches(anchor, file) {
+  if (!anchor.side) return false;
+  const reading = readAnchor(patchSideLines(file.patch, anchor.side), anchor.startLine, anchor.endLine);
+  return reading !== null && reading.text === anchor.quote && sameContext(reading.context, anchor.context);
+}
+function findMovedAnchor(anchor, file) {
+  if (!anchor.side || anchor.quote === "") return null;
+  const want = anchor.quote.split("\n");
+  const lines = patchSideLines(file.patch, anchor.side);
+  const hits = [];
+  for (const start of lines.keys()) {
+    const end = start + want.length - 1;
+    const reading = readAnchor(lines, start, end);
+    if (reading && reading.text === anchor.quote) hits.push({ startLine: start, endLine: end, reading });
+  }
+  if (hits.length === 1) return hits[0];
+  const sameAround = hits.filter((h) => sameContext(h.reading.context, anchor.context));
+  return sameAround.length === 1 ? sameAround[0] : null;
+}
+function reattachThread(thread, files) {
+  const anchor = thread.anchor;
+  if (anchor === null || anchor.path === void 0) return "kept";
+  const file = findDiffFile(files, anchor.path);
+  if (!file) {
+    thread.lost = true;
+    delete thread.changed;
+    return "lost";
+  }
+  thread.lost = false;
+  if (file.path !== anchor.path) anchor.path = file.path;
+  if (anchor.startLine === 0 || !anchor.side) {
+    delete thread.changed;
+    return "kept";
+  }
+  if (anchorStillMatches(anchor, file)) {
+    delete thread.changed;
+    return "kept";
+  }
+  const moved = findMovedAnchor(anchor, file);
+  if (moved) {
+    const same = moved.startLine === anchor.startLine;
+    anchor.startLine = moved.startLine;
+    anchor.endLine = moved.endLine;
+    anchor.context = moved.reading.context;
+    if (!same) delete anchor.hint;
+    delete thread.changed;
+    return same ? "kept" : "moved";
+  }
+  thread.changed = true;
+  return "changed";
+}
+function reattachThreads(threads, files) {
+  const out = /* @__PURE__ */ new Map();
+  for (const thread of threads) out.set(thread.id, reattachThread(thread, files));
+  return out;
+}
+
+// src/diff/git.ts
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+// src/diff/paths.ts
+var C_ESCAPES = {
+  '"': 34,
+  "\\": 92,
+  a: 7,
+  b: 8,
+  f: 12,
+  n: 10,
+  r: 13,
+  t: 9,
+  v: 11
+};
+function unquoteGitPath(value) {
+  if (!value.startsWith('"') || !value.endsWith('"')) return value;
+  const inner = value.slice(1, -1);
+  const decoder = new TextDecoder();
+  let out = "";
+  let pendingBytes = [];
+  const flush = () => {
+    if (pendingBytes.length > 0) {
+      out += decoder.decode(new Uint8Array(pendingBytes));
+      pendingBytes = [];
+    }
+  };
+  for (let i = 0; i < inner.length; i++) {
+    if (inner[i] !== "\\") {
+      flush();
+      out += inner[i];
+      continue;
+    }
+    const next = inner[i + 1];
+    if (next !== void 0 && next >= "0" && next <= "7") {
+      let oct = "";
+      let j = i + 1;
+      while (j < inner.length && oct.length < 3 && inner[j] >= "0" && inner[j] <= "7") {
+        oct += inner[j];
+        j++;
+      }
+      pendingBytes.push(parseInt(oct, 8) & 255);
+      i = j - 1;
+    } else if (next !== void 0 && next in C_ESCAPES) {
+      flush();
+      out += String.fromCharCode(C_ESCAPES[next]);
+      i++;
+    } else {
+      flush();
+      out += "\\";
+    }
+  }
+  flush();
+  return out;
+}
+function stripUnquotedPathMetadata(token) {
+  if (token.startsWith('"')) return token;
+  const tabIndex = token.indexOf("	");
+  return tabIndex === -1 ? token : token.slice(0, tabIndex);
+}
+function parsePatchPathToken(token, side) {
+  const pathToken = stripUnquotedPathMetadata(token);
+  if (pathToken === "/dev/null") return "/dev/null";
+  const unquoted = unquoteGitPath(pathToken);
+  const prefix = `${side}/`;
+  return unquoted.startsWith(prefix) ? unquoted.slice(prefix.length) : null;
+}
+function scanHeaderToken(input) {
+  const trimmed = input.trimStart();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('"')) {
+    let escaped = false;
+    for (let i = 1; i < trimmed.length; i += 1) {
+      const char = trimmed[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (char === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (char === '"') return { token: trimmed.slice(0, i + 1), rest: trimmed.slice(i + 1) };
+    }
+    return null;
+  }
+  const space = trimmed.indexOf(" ");
+  if (space === -1) return { token: trimmed, rest: "" };
+  return { token: trimmed.slice(0, space), rest: trimmed.slice(space + 1) };
+}
+function parseDiffGitHeader(header) {
+  const prefix = "diff --git ";
+  if (!header.startsWith(prefix)) return {};
+  const rest = header.slice(prefix.length);
+  if (rest.trimStart().startsWith('"')) {
+    const first = scanHeaderToken(rest);
+    const second = first ? scanHeaderToken(first.rest) : null;
+    if (first && second) {
+      const oldPath = parsePatchPathToken(first.token, "a");
+      const newPath = parsePatchPathToken(second.token, "b");
+      return {
+        oldPath: oldPath && oldPath !== "/dev/null" ? oldPath : void 0,
+        newPath: newPath && newPath !== "/dev/null" ? newPath : void 0
+      };
+    }
+  }
+  const match = header.match(/^diff --git a\/(.+) b\/(.+)$/);
+  if (!match) return {};
+  return { oldPath: match[1], newPath: match[2] };
+}
+function parseDiffFilePathLines(lines) {
+  let oldPath;
+  let newPath;
+  for (const line of lines) {
+    if (line.startsWith("@@ ") || line === "GIT binary patch") break;
+    if (line.startsWith("--- ")) {
+      const parsed = parsePatchPathToken(line.slice(4), "a");
+      if (parsed && parsed !== "/dev/null") oldPath = parsed;
+    } else if (line.startsWith("+++ ")) {
+      const parsed = parsePatchPathToken(line.slice(4), "b");
+      if (parsed && parsed !== "/dev/null") newPath = parsed;
+    }
+  }
+  return { oldPath, newPath };
+}
+function parseDiffMetadataPathToken(token) {
+  if (token === "/dev/null") return token;
+  return unquoteGitPath(token);
+}
+function parseDiffMetadataPathLines(lines) {
+  let oldPath;
+  let newPath;
+  for (const line of lines) {
+    if (line.startsWith("@@ ")) break;
+    if (line.startsWith("rename from ") || line.startsWith("copy from ")) {
+      const parsed = parseDiffMetadataPathToken(line.slice(line.indexOf(" from ") + " from ".length));
+      if (parsed !== "/dev/null") oldPath = parsed;
+    } else if (line.startsWith("rename to ") || line.startsWith("copy to ")) {
+      const parsed = parseDiffMetadataPathToken(line.slice(line.indexOf(" to ") + " to ".length));
+      if (parsed !== "/dev/null") newPath = parsed;
+    }
+  }
+  return { oldPath, newPath };
+}
+function isContentlessBinaryPatch(patch) {
+  let hasBinaryMarker = false;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("@@ ")) return false;
+    if (line.startsWith("Binary files ") || line === "GIT binary patch") hasBinaryMarker = true;
+  }
+  return hasBinaryMarker;
+}
+
+// src/diff/git.ts
+var GIT_COLOR_FREE_ARGS = Object.freeze([
+  "--no-pager",
+  "-c",
+  "color.ui=never",
+  "-c",
+  "color.diff=never",
+  "-c",
+  "color.status=never",
+  "-c",
+  "core.quotePath=false",
+  "-c",
+  "diff.relative=false",
+  "-c",
+  "diff.noprefix=false"
+]);
+var DIFF_ARGS = Object.freeze([
+  "--no-ext-diff",
+  "--no-textconv",
+  "--find-renames",
+  "--submodule=short",
+  "--src-prefix=a/",
+  "--dst-prefix=b/"
+]);
+var MAX_OUTPUT = 512 * 1024 * 1024;
+var UNTRACKED_CONCURRENCY = 4;
+var GitError = class extends Error {
+};
+function runGit(cwd, args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      [...GIT_COLOR_FREE_ARGS, ...args],
+      { cwd, maxBuffer: MAX_OUTPUT, encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } },
+      (err, stdout, stderr) => {
+        if (err && typeof err.code === "string") {
+          const code = err.code;
+          reject(new GitError(code === "ENOENT" ? "roast diff needs git on PATH" : `git ${args[0]} failed: ${err.message}`));
+          return;
+        }
+        resolve({ code: err ? err.code ?? 1 : 0, stdout, stderr });
+      }
+    );
+  });
+}
+async function gitOk(cwd, args) {
+  const result = await runGit(cwd, args);
+  if (result.code !== 0) {
+    const stderr = result.stderr.trim();
+    throw new GitError(stderr ? `git ${args[0]} failed: ${stderr}` : `git ${args[0]} failed with exit code ${result.code}`);
+  }
+  return result.stdout;
+}
+function runGitBytes(cwd, args, cap) {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      [...GIT_COLOR_FREE_ARGS, ...args],
+      { cwd, maxBuffer: cap, encoding: "buffer", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" } },
+      (err, stdout) => {
+        if (err) {
+          resolve(err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? null : void 0);
+          return;
+        }
+        resolve(stdout);
+      }
+    );
+  });
+}
+async function repoRoot(cwd) {
+  const result = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  const top = result.code === 0 ? result.stdout.trim() : "";
+  return top ? fs.realpathSync(top) : null;
+}
+async function currentBranch(root) {
+  const sym = await runGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (sym.code === 0 && sym.stdout.trim()) return { branch: sym.stdout.trim(), detached: false };
+  const short = (await gitOk(root, ["rev-parse", "--short", "HEAD"])).trim();
+  return { branch: short, detached: true };
+}
+async function hasHead(root) {
+  return (await runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).code === 0;
+}
+async function resolveCommit(root, ref) {
+  const result = await runGit(root, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]);
+  return result.code === 0 ? result.stdout.trim() || null : null;
+}
+async function refExists(root, ref) {
+  return (await runGit(root, ["show-ref", "--verify", "--quiet", ref])).code === 0;
+}
+async function defaultBranch(root) {
+  const remoteHead = await runGit(root, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]);
+  if (remoteHead.code === 0) {
+    const ref = remoteHead.stdout.trim();
+    if (ref && await refExists(root, ref)) return ref.replace(/^refs\/remotes\//, "");
+  }
+  if (await refExists(root, "refs/remotes/origin/main")) return "origin/main";
+  if (await refExists(root, "refs/heads/main")) return "main";
+  if (await refExists(root, "refs/remotes/origin/master")) return "origin/master";
+  if (await refExists(root, "refs/heads/master")) return "master";
+  return null;
+}
+async function mergeBase(root, ref) {
+  const result = await runGit(root, ["merge-base", "--end-of-options", ref, "HEAD"]);
+  return result.code === 0 ? result.stdout.trim() || null : null;
+}
+async function emptyTree(root) {
+  const result = await runGit(root, ["hash-object", "-t", "tree", "/dev/null"]);
+  return result.code === 0 && result.stdout.trim() ? result.stdout.trim() : "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+}
+function removeTrackedDeletions(patch, untrackedPaths) {
+  if (!patch || untrackedPaths.size === 0) return patch;
+  const lines = patch.split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (!lines[i].startsWith("diff --git ")) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+    const start = i;
+    i++;
+    while (i < lines.length && !lines[i].startsWith("diff --git ")) i++;
+    const block = lines.slice(start, i);
+    const isDeletion = block.some((l) => l.startsWith("deleted file mode") || l === "+++ /dev/null");
+    let delPath = null;
+    if (isDeletion) {
+      const minus = block.find((l) => l.startsWith("--- "));
+      if (minus) {
+        const p = parsePatchPathToken(minus.slice(4), "a");
+        if (p && p !== "/dev/null") delPath = p;
+      }
+    }
+    if (!(isDeletion && delPath && untrackedPaths.has(delPath))) out.push(...block);
+  }
+  return out.join("\n");
+}
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const results = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await mapper(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+async function untrackedDiffs(root) {
+  const ls = await runGit(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  if (ls.code !== 0) return { diff: "", paths: [] };
+  const files = ls.stdout.split("\0").filter((f) => f.length > 0);
+  if (files.length === 0) return { diff: "", paths: [] };
+  const diffs = await mapWithConcurrency(files, UNTRACKED_CONCURRENCY, async (file) => {
+    const result = await runGit(root, ["diff", ...DIFF_ARGS, "--no-index", "--", "/dev/null", file]);
+    return result.code === 0 || result.code === 1 ? result.stdout : "";
+  });
+  return { diff: diffs.join(""), paths: files };
+}
+async function workingTreeDiff(root, base) {
+  const tracked = await gitOk(root, ["diff", ...DIFF_ARGS, "--end-of-options", base]);
+  const untracked = await untrackedDiffs(root);
+  return joinPatches(removeTrackedDeletions(tracked, new Set(untracked.paths)), untracked.diff);
+}
+async function stagedDiff(root, base) {
+  return gitOk(root, ["diff", ...DIFF_ARGS, "--cached", "--end-of-options", base]);
+}
+function joinPatches(a, b) {
+  if (!a || !b || a.endsWith("\n")) return a + b;
+  return `${a}
+${b}`;
+}
+async function readSide(root, source, file, cap) {
+  if (source.kind === "worktree") return readWorkingTreeFile(root, file, cap);
+  const spec = source.kind === "index" ? `:0:${file}` : `${source.rev}:${file}`;
+  const size = await runGit(root, ["cat-file", "-s", "--end-of-options", spec]);
+  if (size.code !== 0) return void 0;
+  if (Number(size.stdout.trim()) > cap) return null;
+  const bytes = await runGitBytes(root, ["cat-file", "blob", "--end-of-options", spec], cap + 1);
+  if (bytes === void 0) return void 0;
+  if (bytes === null) return null;
+  return bytes.toString("utf8");
+}
+function readWorkingTreeFile(root, file, cap) {
+  const abs = path.resolve(root, file);
+  if (abs !== root && !abs.startsWith(root + path.sep)) return void 0;
+  let parent;
+  try {
+    parent = fs.realpathSync(path.dirname(abs));
+  } catch {
+    return void 0;
+  }
+  if (parent !== root && !parent.startsWith(root + path.sep)) return void 0;
+  const target = path.join(parent, path.basename(abs));
+  let stat;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    return void 0;
+  }
+  if (stat.isSymbolicLink()) return fs.readlinkSync(target);
+  if (!stat.isFile()) return void 0;
+  if (stat.size > cap) return null;
+  try {
+    return fs.readFileSync(target, "utf8");
+  } catch {
+    return void 0;
+  }
+}
+
+// src/diff/session.ts
+import { execFile as execFile2 } from "node:child_process";
 
 // src/shared/fileKinds.ts
 var CODE = {
@@ -56,8 +544,8 @@ var CODE = {
   csv: "text"
 };
 var IMAGE = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-function fileTypeFor(path7) {
-  const name = path7.split(/[\\/]/).pop() ?? "";
+function fileTypeFor(path9) {
+  const name = path9.split(/[\\/]/).pop() ?? "";
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
   if (ext === "md" || ext === "markdown") return { kind: "markdown" };
@@ -69,6 +557,63 @@ function fileTypeFor(path7) {
 function isTextKind(kind) {
   return kind === "markdown" || kind === "code";
 }
+
+// src/diff/files.ts
+function splitDiffChunks(rawPatch) {
+  const matches = [...rawPatch.matchAll(/^diff --git /gm)];
+  return matches.map((match, index) => {
+    const start = match.index ?? 0;
+    const end = matches[index + 1]?.index ?? rawPatch.length;
+    return rawPatch.slice(start, end);
+  });
+}
+function deriveStatus(lines, oldPath, newPath) {
+  for (const line of lines) {
+    if (line.startsWith("@@") || line.startsWith("--- ") || line.startsWith("+++ ")) break;
+    if (line.startsWith("new file mode")) return "added";
+    if (line.startsWith("deleted file mode")) return "deleted";
+    if (line.startsWith("rename from ") || line.startsWith("copy from ")) return "renamed";
+  }
+  return oldPath !== newPath ? "renamed" : "modified";
+}
+function countPatchLines(lines) {
+  let additions = 0;
+  let deletions = 0;
+  let inHunk = false;
+  for (const line of lines) {
+    if (line.startsWith("diff ")) inHunk = false;
+    else if (line.startsWith("@@")) inHunk = true;
+    else if (!inHunk) continue;
+    else if (line.startsWith("+")) additions += 1;
+    else if (line.startsWith("-")) deletions += 1;
+  }
+  return { additions, deletions };
+}
+function parseDiffToFiles(rawPatch) {
+  const files = [];
+  for (const chunk of splitDiffChunks(rawPatch)) {
+    const lines = chunk.split("\n");
+    const fromFileLines = parseDiffFilePathLines(lines);
+    const fromMetadata = parseDiffMetadataPathLines(lines);
+    const fromHeader = parseDiffGitHeader(lines[0] ?? "");
+    const oldPath = fromFileLines.oldPath ?? fromFileLines.newPath ?? fromMetadata.oldPath ?? fromHeader.oldPath;
+    const newPath = fromFileLines.newPath ?? fromFileLines.oldPath ?? fromMetadata.newPath ?? fromHeader.newPath;
+    if (!oldPath || !newPath) continue;
+    const { additions, deletions } = countPatchLines(lines);
+    files.push({
+      path: newPath,
+      oldPath: oldPath !== newPath ? oldPath : void 0,
+      patch: chunk,
+      additions,
+      deletions,
+      status: deriveStatus(lines, oldPath, newPath)
+    });
+  }
+  return files;
+}
+
+// src/diff/target.ts
+import path3 from "node:path";
 
 // src/output/format.ts
 function shellArg(arg) {
@@ -96,9 +641,18 @@ function pageLabel(anchor, where) {
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${page ? `${page}, ` : ""}marked area${picture}`;
 }
+function diffPlace(anchor) {
+  const file = anchor.path ?? "";
+  if (anchor.startLine === 0 || !anchor.side) return `${file} (whole file)`;
+  const lines = anchor.startLine === anchor.endLine ? `${anchor.startLine}` : `${anchor.startLine}-${anchor.endLine}`;
+  return `${file}:${lines} (${anchor.side}): "${flatQuote(anchor.quote)}"`;
+}
 function threadHeader(thread, notes = [], where = TEXT_WHERE) {
   let head;
-  if (thread.anchor === null) head = `[${thread.id}] whole file`;
+  if (where.kind === "diff") {
+    const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
+    head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor)}`;
+  } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
   else if (thread.anchor.page !== void 0) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
   } else {
@@ -117,7 +671,19 @@ function threadBlock(thread, notes = [], where = TEXT_WHERE) {
   const sent = thread.messages.filter((m) => m.status === "sent");
   return [threadHeader(thread, notes, where), ...sent.map(messageLines)].join("\n");
 }
-function inFileOrder(threads) {
+function inDiffOrder(threads) {
+  const pathOf = (t) => t.anchor === null ? "" : t.anchor.path ?? "";
+  return threads.map((thread, index) => ({ thread, index })).sort((a, b) => {
+    const [x, y] = [a.thread.anchor, b.thread.anchor];
+    if (x === null !== (y === null)) return x === null ? -1 : 1;
+    const pa = pathOf(a.thread);
+    const pb = pathOf(b.thread);
+    if (pa !== pb) return pa < pb ? -1 : 1;
+    return (x?.startLine ?? 0) - (y?.startLine ?? 0) || a.index - b.index;
+  }).map((x) => x.thread);
+}
+function inFileOrder(threads, where = TEXT_WHERE) {
+  if (where.kind === "diff") return inDiffOrder(threads);
   const key = (t) => t.anchor === null ? [0, 0, 0] : [t.anchor.page ?? 0, t.anchor.startLine, t.anchor.rect?.y ?? 0];
   return threads.map((thread, index) => ({ thread, index, key: key(thread) })).sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.index - b.index).map((x) => x.thread);
 }
@@ -128,14 +694,23 @@ function onlyAnsweredQuestions(thread, round) {
     return m.mentionsAgent && msgs.slice(i + 1).some((later) => later.author === "agent");
   });
 }
-function formatRound(state, closedRound, displayPath) {
-  const where = whereFor(displayPath);
+function fileSubject(displayPath) {
+  return { name: displayPath, again: `roast ${shellArg(displayPath)}`, where: whereFor(displayPath) };
+}
+function diffSubject(name, again) {
+  return { name, again, where: { kind: "diff", dir: "" } };
+}
+var subjectOf = (s) => typeof s === "string" ? fileSubject(s) : s;
+function formatRound(state, closedRound, reviewed) {
+  const subject = subjectOf(reviewed);
+  const where = subject.where;
   const listed = inFileOrder(
-    state.threads.filter((t) => t.messages.some((m) => m.author === "you" && m.status === "sent" && m.round === closedRound))
+    state.threads.filter((t) => t.messages.some((m) => m.author === "you" && m.status === "sent" && m.round === closedRound)),
+    where
   );
   const allOpen = listed.every((t) => t.state === "open");
   const count = plural(listed.length, allOpen ? "open thread" : "thread");
-  const out = [`Review of ${displayPath}: round ${closedRound} submitted, ${count}`];
+  const out = [`Review of ${subject.name}: round ${closedRound} submitted, ${count}`];
   for (const thread of listed) {
     const notes = [];
     if (thread.state === "resolved") notes.push("resolved");
@@ -143,40 +718,329 @@ function formatRound(state, closedRound, displayPath) {
     out.push("", threadBlock(thread, notes, where));
   }
   const listedIds = new Set(listed.map((t) => t.id));
-  const lost = inFileOrder(state.threads.filter((t) => t.lost && t.state === "open" && !listedIds.has(t.id)));
+  const lost = inFileOrder(state.threads.filter((t) => t.lost && t.state === "open" && !listedIds.has(t.id)), where);
   if (lost.length) {
     out.push(
       "",
-      lost.length === 1 ? "Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask." : `Lost: ${lost.length} open threads' passages are gone from the file. Reply to each to say where it went, or ask.`
+      where.kind === "diff" ? lost.length === 1 ? "Lost: 1 open thread's file left the diff. Reply to say why, or ask." : `Lost: ${lost.length} open threads' files left the diff. Reply to each to say why, or ask.` : lost.length === 1 ? "Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask." : `Lost: ${lost.length} open threads' passages are gone from the file. Reply to each to say where it went, or ask.`
     );
     for (const thread of lost) out.push(threadHeader(thread, [], where));
   }
-  const again = `\`roast ${shellArg(displayPath)}\``;
+  const again = `\`${subject.again}\``;
+  const edit = where.kind === "diff" ? "edit the code" : "edit the file";
   out.push(
     "",
-    where.kind === "pdf" || where.kind === "image" ? `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked. If you made this file from a source, edit the source and regenerate the file. Then run ${again} again.` : `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run ${again} again.`
+    where.kind === "pdf" || where.kind === "image" ? `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked. If you made this file from a source, edit the source and regenerate the file. Then run ${again} again.` : `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, ${edit}, then run ${again} again.`
   );
   return out.join("\n");
 }
-function formatQuestion(thread, displayPath) {
+function formatQuestion(thread, reviewed) {
+  const subject = subjectOf(reviewed);
   return [
-    `Question on ${displayPath}: answer now, don't edit the file`,
+    `Question on ${subject.name}: answer now, don't edit the ${subject.where.kind === "diff" ? "code" : "file"}`,
     "",
-    threadBlock(thread, [], whereFor(displayPath)),
+    threadBlock(thread, [], subject.where),
     "",
-    `Next: reply with \`roast reply ${thread.id} "..."\`, then run \`roast ${shellArg(displayPath)}\` to keep waiting.`
+    `Next: reply with \`roast reply ${thread.id} "..."\`, then run \`${subject.again}\` to keep waiting.`
   ].join("\n");
 }
-function formatTimeout(displayPath) {
-  return `Nothing new on ${displayPath} yet: run \`roast ${shellArg(displayPath)}\` again to keep waiting.`;
+function formatTimeout(reviewed) {
+  const subject = subjectOf(reviewed);
+  return `Nothing new on ${subject.name} yet: run \`${subject.again}\` again to keep waiting.`;
 }
-function formatFinished(displayPath) {
-  return `The review of ${displayPath} is finished: every thread is resolved. Carry on with your task.`;
+function formatFinished(reviewed) {
+  return `The review of ${subjectOf(reviewed).name} is finished: every thread is resolved. Carry on with your task.`;
+}
+
+// src/store/state.ts
+import { randomBytes } from "node:crypto";
+import fs2 from "node:fs";
+import path2 from "node:path";
+
+// src/shared/types.ts
+var STATE_VERSION = 1;
+function mentionsAgent(text) {
+  return /(^|[^\w@])@agent\b/i.test(text);
+}
+
+// src/store/state.ts
+var STATE_DIR = ".roast";
+function statePathFor(absFile) {
+  return path2.join(path2.dirname(absFile), STATE_DIR, `${path2.basename(absFile)}.json`);
+}
+function reviewedFileFor(statePath) {
+  const base = path2.basename(statePath).replace(/\.json$/, "");
+  return path2.join(path2.dirname(path2.dirname(statePath)), base);
+}
+function newState(absFile) {
+  return { version: STATE_VERSION, file: path2.basename(absFile), round: 1, finished: false, threads: [] };
+}
+var StateFileError = class extends Error {
+};
+function readState(statePath) {
+  let raw;
+  try {
+    raw = fs2.readFileSync(statePath, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw new StateFileError(`can't read ${statePath}: ${err.message}`);
+  }
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw new StateFileError(`${statePath} isn't valid JSON`);
+  }
+  if (!isReviewState(data)) throw new StateFileError(`${statePath} isn't a roast review file this version understands`);
+  return data;
+}
+function loadState(absFile) {
+  return readState(statePathFor(absFile)) ?? newState(absFile);
+}
+function saveState(statePath, state) {
+  const dir = path2.dirname(statePath);
+  fs2.mkdirSync(dir, { recursive: true });
+  const tmp = path2.join(dir, `.${path2.basename(statePath)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs2.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", "utf8");
+    fs2.renameSync(tmp, statePath);
+  } catch (err) {
+    try {
+      fs2.rmSync(tmp, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+function newThreadId(state) {
+  const taken = new Set(state.threads.map((t) => t.id));
+  for (let i = 0; i < 1e4; i++) {
+    const id = `c_${randomBytes(2).toString("hex")}`;
+    if (!taken.has(id)) return id;
+  }
+  throw new Error("ran out of thread ids");
+}
+function newMessageId(state) {
+  const taken = new Set(state?.threads.flatMap((t) => t.messages.map((m) => m.id)) ?? []);
+  for (; ; ) {
+    const id = `m_${randomBytes(4).toString("hex")}`;
+    if (!taken.has(id)) return id;
+  }
+}
+function isReviewState(data) {
+  if (typeof data !== "object" || data === null) return false;
+  const s = data;
+  return s.version === STATE_VERSION && typeof s.file === "string" && typeof s.round === "number" && typeof s.finished === "boolean" && Array.isArray(s.threads) && s.threads.every(
+    (t) => typeof t === "object" && t !== null && typeof t.id === "string" && Array.isArray(t.messages)
+  );
+}
+
+// src/diff/target.ts
+var DiffArgError = class extends Error {
+};
+function parsePRUrl(url) {
+  const m = url.match(/^https?:\/\/([^/]+)\/([^/]+)\/([^/]+)\/pull\/(\d+)(?:[/?#]|$)/);
+  if (!m) return null;
+  return { host: m[1], owner: m[2], repo: m[3], number: parseInt(m[4], 10) };
+}
+function parseDiffSpec(positionals, flags) {
+  const picked = positionals.length + (flags.has("uncommitted") ? 1 : 0) + (flags.has("staged") ? 1 : 0);
+  if (picked > 1) throw new DiffArgError("give one thing to compare: a base branch or commit, --uncommitted, --staged or a pull request URL");
+  if (flags.has("uncommitted")) return { kind: "uncommitted" };
+  if (flags.has("staged")) return { kind: "staged" };
+  const arg = positionals[0];
+  if (arg === void 0) return { kind: "default" };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) {
+    const pr = parsePRUrl(arg);
+    if (!pr) throw new DiffArgError(`roast diff takes GitHub pull request URLs (https://github.com/<owner>/<repo>/pull/<number>), got ${arg}`);
+    return { kind: "pr", url: arg, number: pr.number };
+  }
+  if (arg.trim() === "") throw new DiffArgError("the base can't be empty");
+  return { kind: "base", ref: arg };
+}
+function describeTarget(target) {
+  switch (target.kind) {
+    case "base":
+      return `changes since ${target.ref}`;
+    case "uncommitted":
+      return "uncommitted changes";
+    case "staged":
+      return "staged changes";
+    case "pr": {
+      const n = parsePRUrl(target.url)?.number;
+      return n === void 0 ? `changes since ${target.ref}` : `pull request #${n}: changes since ${target.ref}`;
+    }
+  }
+}
+function diffCommand(target) {
+  switch (target.kind) {
+    case "base":
+      return `roast diff ${shellArg(target.ref)}`;
+    case "uncommitted":
+      return "roast diff --uncommitted";
+    case "staged":
+      return "roast diff --staged";
+    case "pr":
+      return `roast diff ${shellArg(target.url)}`;
+  }
+}
+function diffReviewName(diff) {
+  return `${diff.branch} (${describeTarget(diff.target)})`;
+}
+function diffLabel(diff) {
+  return `${diff.branch}: ${describeTarget(diff.target)}`;
+}
+function emptyDiffMessage(target) {
+  switch (target.kind) {
+    case "base":
+    case "pr":
+      return `nothing to review: no changes since ${target.ref}`;
+    case "uncommitted":
+      return "nothing to review: no uncommitted changes";
+    case "staged":
+      return "nothing to review: nothing is staged";
+  }
+}
+function escapeName(name) {
+  return name.replace(/\//g, "~").replace(
+    /[^A-Za-z0-9._\-~+=,@]/g,
+    (c) => [...Buffer.from(c, "utf8")].map((b) => `%${b.toString(16).toUpperCase().padStart(2, "0")}`).join("")
+  );
+}
+function diffStateName(branch, detached, target) {
+  const who = detached ? `detached-${branch}` : branch;
+  const what = target.kind === "base" || target.kind === "pr" ? target.ref : target.kind;
+  return `${escapeName(who)}@${escapeName(what)}`;
+}
+var DIFF_STATE_DIR = "diff";
+function diffStateDir(root) {
+  return path3.join(root, STATE_DIR, DIFF_STATE_DIR);
+}
+function diffStatePath(root, name) {
+  return path3.join(diffStateDir(root), `${name}.json`);
+}
+
+// src/diff/session.ts
+var MAX_SIDE_BYTES = 1024 * 1024;
+function languageFor(file) {
+  const type = fileTypeFor(file);
+  if (type?.kind === "markdown") return "markdown";
+  return type?.kind === "code" ? type.language : void 0;
+}
+function runGh(args, cwd) {
+  return new Promise((resolve) => {
+    execFile2("gh", args, { cwd, maxBuffer: 16 * 1024 * 1024, encoding: "utf8", env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1" } }, (err, stdout, stderr) => {
+      const missing = err?.code === "ENOENT";
+      const code = err ? typeof err.code === "number" ? err.code : 1 : 0;
+      resolve({ code, stdout, stderr, missing });
+    });
+  });
+}
+async function prBranches(root, url) {
+  const result = await runGh(["pr", "view", url, "--json", "baseRefName,headRefName"], root);
+  if (result.missing) throw new DiffArgError("roast diff <pr-url> needs the GitHub CLI (gh): https://cli.github.com");
+  if (result.code !== 0) throw new DiffArgError(`gh couldn't read ${url}: ${result.stderr.trim() || `exit code ${result.code}`}`);
+  let data;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch {
+    throw new DiffArgError(`gh pr view gave something that isn't JSON for ${url}`);
+  }
+  if (typeof data.baseRefName !== "string" || typeof data.headRefName !== "string" || !data.baseRefName || !data.headRefName) {
+    throw new DiffArgError(`gh pr view didn't name the branches of ${url}`);
+  }
+  return { base: data.baseRefName, head: data.headRefName };
+}
+async function sinceBase(root, ref, shownAs = ref) {
+  if (!await resolveCommit(root, ref)) throw new DiffArgError(`can't find ${shownAs}: give a branch or commit to compare against`);
+  if (!await hasHead(root)) throw new DiffArgError(`this branch has no commits yet: use roast diff --uncommitted`);
+  const base = await mergeBase(root, ref);
+  if (!base) throw new DiffArgError(`${shownAs} and HEAD share no history`);
+  return { kind: "rev", rev: base };
+}
+async function headOrEmpty(root) {
+  return { kind: "rev", rev: await hasHead(root) ? "HEAD" : await emptyTree(root) };
+}
+async function resolveDiff(root, spec) {
+  const { branch, detached } = await currentBranch(root).catch(() => ({ branch: "HEAD", detached: true }));
+  const worktree = { kind: "worktree" };
+  switch (spec.kind) {
+    case "default": {
+      const ref = await hasHead(root) ? await defaultBranch(root) : null;
+      const base = ref ? await mergeBase(root, ref) : null;
+      if (ref && base) return { root, branch, detached, target: { kind: "base", ref }, oldSide: { kind: "rev", rev: base }, newSide: worktree };
+      return {
+        root,
+        branch,
+        detached,
+        target: { kind: "uncommitted" },
+        oldSide: await headOrEmpty(root),
+        newSide: worktree,
+        fellBack: ref ? `${ref} and HEAD share no history` : "no default branch to compare against (tried origin/HEAD, origin/main, main, origin/master, master)"
+      };
+    }
+    case "base":
+      return { root, branch, detached, target: { kind: "base", ref: spec.ref }, oldSide: await sinceBase(root, spec.ref), newSide: worktree };
+    case "uncommitted":
+      return { root, branch, detached, target: { kind: "uncommitted" }, oldSide: await headOrEmpty(root), newSide: worktree };
+    case "staged":
+      return { root, branch, detached, target: { kind: "staged" }, oldSide: await headOrEmpty(root), newSide: { kind: "index" } };
+    case "pr": {
+      const pr = await prBranches(root, spec.url);
+      if (detached || branch !== pr.head) throw new DiffArgError(`check it out first: gh pr checkout ${spec.number}`);
+      const remote = `origin/${pr.base}`;
+      const ref = await resolveCommit(root, remote) ? remote : pr.base;
+      return {
+        root,
+        branch,
+        detached,
+        target: { kind: "pr", url: spec.url, ref: pr.base },
+        oldSide: await sinceBase(root, ref, pr.base),
+        newSide: worktree
+      };
+    }
+  }
+}
+async function buildDiff(resolved) {
+  const oldRev = resolved.oldSide.kind === "rev" ? resolved.oldSide.rev : "HEAD";
+  let patch;
+  try {
+    patch = resolved.newSide.kind === "index" ? await stagedDiff(resolved.root, oldRev) : await workingTreeDiff(resolved.root, oldRev);
+  } catch (err) {
+    if (err instanceof GitError) throw new DiffArgError(err.message);
+    throw err;
+  }
+  const files = parseDiffToFiles(patch).map((f) => {
+    const binary = isContentlessBinaryPatch(f.patch);
+    const file = {
+      path: f.path,
+      status: f.status,
+      additions: f.additions,
+      deletions: f.deletions,
+      patch: binary ? "" : f.patch,
+      binary
+    };
+    if (f.oldPath !== void 0) file.oldPath = f.oldPath;
+    const language = languageFor(f.path);
+    if (language !== void 0) file.language = language;
+    return file;
+  });
+  return { ...resolved, files };
+}
+async function readSides(snapshot, file) {
+  const entry = snapshot.files.find((f) => f.path === file);
+  if (!entry) return { error: "not-in-diff" };
+  if (entry.binary) return { error: "binary" };
+  const oldPath = entry.oldPath ?? entry.path;
+  const old = entry.status === "added" ? void 0 : await readSide(snapshot.root, snapshot.oldSide, oldPath, MAX_SIDE_BYTES);
+  const now = entry.status === "deleted" ? void 0 : await readSide(snapshot.root, snapshot.newSide, entry.path, MAX_SIDE_BYTES);
+  if (old === null || now === null) return { error: "too-big" };
+  return { old: old ?? null, new: now ?? null };
 }
 
 // src/server/client.ts
 import http from "node:http";
-function requestJson(port, method, path7, body, timeoutMs = 5e3) {
+function requestJson(port, method, path9, body, timeoutMs = 5e3) {
   return new Promise((resolve, reject) => {
     const payload = body === void 0 ? void 0 : JSON.stringify(body);
     const req = http.request(
@@ -184,7 +1048,7 @@ function requestJson(port, method, path7, body, timeoutMs = 5e3) {
         host: "127.0.0.1",
         port,
         method,
-        path: path7,
+        path: path9,
         timeout: timeoutMs,
         headers: payload === void 0 ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
       },
@@ -303,7 +1167,7 @@ async function listenForFile(server, absPath, envPort = process.env.ROAST_PORT) 
 
 // src/server/server.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
-import fs4 from "node:fs";
+import fs5 from "node:fs";
 import http3 from "node:http";
 
 // src/shared/api.ts
@@ -311,87 +1175,6 @@ function canSubmit(state) {
   const hasDrafts = state.threads.some((t) => t.messages.some((m) => m.status === "draft"));
   if (hasDrafts) return true;
   return state.threads.every((t) => t.state === "resolved");
-}
-
-// src/shared/types.ts
-var STATE_VERSION = 1;
-function mentionsAgent(text) {
-  return /(^|[^\w@])@agent\b/i.test(text);
-}
-
-// src/store/state.ts
-import { randomBytes } from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-var STATE_DIR = ".roast";
-function statePathFor(absFile) {
-  return path.join(path.dirname(absFile), STATE_DIR, `${path.basename(absFile)}.json`);
-}
-function reviewedFileFor(statePath) {
-  const base = path.basename(statePath).replace(/\.json$/, "");
-  return path.join(path.dirname(path.dirname(statePath)), base);
-}
-function newState(absFile) {
-  return { version: STATE_VERSION, file: path.basename(absFile), round: 1, finished: false, threads: [] };
-}
-var StateFileError = class extends Error {
-};
-function readState(statePath) {
-  let raw;
-  try {
-    raw = fs.readFileSync(statePath, "utf8");
-  } catch (err) {
-    if (err.code === "ENOENT") return null;
-    throw new StateFileError(`can't read ${statePath}: ${err.message}`);
-  }
-  let data;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    throw new StateFileError(`${statePath} isn't valid JSON`);
-  }
-  if (!isReviewState(data)) throw new StateFileError(`${statePath} isn't a roast review file this version understands`);
-  return data;
-}
-function loadState(absFile) {
-  return readState(statePathFor(absFile)) ?? newState(absFile);
-}
-function saveState(statePath, state) {
-  const dir = path.dirname(statePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = path.join(dir, `.${path.basename(statePath)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", "utf8");
-    fs.renameSync(tmp, statePath);
-  } catch (err) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-    }
-    throw err;
-  }
-}
-function newThreadId(state) {
-  const taken = new Set(state.threads.map((t) => t.id));
-  for (let i = 0; i < 1e4; i++) {
-    const id = `c_${randomBytes(2).toString("hex")}`;
-    if (!taken.has(id)) return id;
-  }
-  throw new Error("ran out of thread ids");
-}
-function newMessageId(state) {
-  const taken = new Set(state?.threads.flatMap((t) => t.messages.map((m) => m.id)) ?? []);
-  for (; ; ) {
-    const id = `m_${randomBytes(4).toString("hex")}`;
-    if (!taken.has(id)) return id;
-  }
-}
-function isReviewState(data) {
-  if (typeof data !== "object" || data === null) return false;
-  const s = data;
-  return s.version === STATE_VERSION && typeof s.file === "string" && typeof s.round === "number" && typeof s.finished === "boolean" && Array.isArray(s.threads) && s.threads.every(
-    (t) => typeof t === "object" && t !== null && typeof t.id === "string" && Array.isArray(t.messages)
-  );
 }
 
 // src/store/review.ts
@@ -449,6 +1232,30 @@ function validateAnchor(anchor) {
   if ("hint" in a) out.hint = a.hint;
   return out;
 }
+function validateDiffAnchor(anchor, files) {
+  if (typeof anchor !== "object" || anchor === null) throw new ReviewError(400, "anchor must be an object");
+  const a = anchor;
+  if (typeof a.path !== "string" || a.path === "") throw new ReviewError(400, "a diff anchor needs the file's path");
+  if (a.page !== void 0 || a.rect !== void 0) throw new ReviewError(400, "a diff anchor has no page or rect");
+  const file = files.find((f) => f.path === a.path);
+  if (!file) throw new ReviewError(400, `${a.path} isn't in this diff`);
+  let out;
+  if (a.startLine === 0 && a.endLine === 0 && a.side === void 0) {
+    out = { quote: "", startLine: 0, endLine: 0, path: file.path };
+  } else {
+    if (a.side !== "old" && a.side !== "new") throw new ReviewError(400, 'a line comment on a diff needs side "old" or "new"');
+    const isLine = (n) => typeof n === "number" && Number.isInteger(n) && n >= 1;
+    if (!isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
+      throw new ReviewError(400, "a line comment on a diff needs 1-based startLine <= endLine");
+    }
+    if (file.binary) throw new ReviewError(400, `${file.path} is binary: comment on the whole file`);
+    const reading = readAnchor(patchSideLines(file.patch, a.side), a.startLine, a.endLine);
+    if (!reading) throw new ReviewError(400, `lines ${a.startLine}-${a.endLine} (${a.side}) of ${file.path} aren't all in the diff`);
+    out = { quote: reading.text, startLine: a.startLine, endLine: a.endLine, path: file.path, side: a.side, context: reading.context };
+  }
+  if ("hint" in a) out.hint = a.hint;
+  return out;
+}
 function yourMessage(state, text) {
   const tagged = mentionsAgent(text);
   const message = {
@@ -462,11 +1269,11 @@ function yourMessage(state, text) {
   if (tagged) message.round = state.round;
   return message;
 }
-function createThread(state, anchor, text) {
+function createThread(state, anchor, text, check = validateAnchor) {
   const body = cleanText(text);
   const thread = {
     id: newThreadId(state),
-    anchor: anchor === null ? null : validateAnchor(anchor),
+    anchor: anchor === null ? null : check(anchor),
     state: "open",
     lost: false,
     messages: []
@@ -567,8 +1374,8 @@ function addAgentReply(state, threadId, text, resolve = false) {
 }
 
 // src/store/picture.ts
-import fs2 from "node:fs";
-import path2 from "node:path";
+import fs3 from "node:fs";
+import path4 from "node:path";
 import zlib from "node:zlib";
 var MAX_PICTURE_BYTES = 2 * 1024 * 1024;
 var PREFIX = "data:image/png;base64,";
@@ -607,29 +1414,29 @@ function decodePicture(value) {
   return buf;
 }
 function pictureRelPath(absFile, threadId) {
-  return `${STATE_DIR}/${path2.basename(absFile)}.pictures/${threadId}.png`;
+  return `${STATE_DIR}/${path4.basename(absFile)}.pictures/${threadId}.png`;
 }
 function savePicture(absFile, threadId, png) {
   const rel = pictureRelPath(absFile, threadId);
-  const abs = path2.join(path2.dirname(absFile), ...rel.split("/"));
-  fs2.mkdirSync(path2.dirname(abs), { recursive: true });
-  fs2.writeFileSync(abs, png);
+  const abs = path4.join(path4.dirname(absFile), ...rel.split("/"));
+  fs3.mkdirSync(path4.dirname(abs), { recursive: true });
+  fs3.writeFileSync(abs, png);
   return rel;
 }
 function removePicture(absFile, rel) {
   if (!rel) return;
-  const dir = path2.join(path2.dirname(absFile), STATE_DIR, `${path2.basename(absFile)}.pictures`);
-  const abs = path2.resolve(path2.dirname(absFile), rel);
-  if (path2.dirname(abs) !== dir) return;
+  const dir = path4.join(path4.dirname(absFile), STATE_DIR, `${path4.basename(absFile)}.pictures`);
+  const abs = path4.resolve(path4.dirname(absFile), rel);
+  if (path4.dirname(abs) !== dir) return;
   try {
-    fs2.rmSync(abs, { force: true });
+    fs3.rmSync(abs, { force: true });
   } catch {
   }
 }
 
 // src/server/static.ts
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs4 from "node:fs";
+import path5 from "node:path";
 import { fileURLToPath } from "node:url";
 var CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -652,13 +1459,13 @@ var CONTENT_TYPES = {
   ".pdf": "application/pdf"
 };
 function contentTypeFor(file) {
-  return CONTENT_TYPES[path3.extname(file).toLowerCase()] ?? "application/octet-stream";
+  return CONTENT_TYPES[path5.extname(file).toLowerCase()] ?? "application/octet-stream";
 }
 function resolveUiDir(env = process.env, moduleUrl = import.meta.url) {
-  if (env.ROAST_UI_DIR) return path3.resolve(env.ROAST_UI_DIR);
-  const here = path3.dirname(fileURLToPath(moduleUrl));
-  for (const candidate of [path3.join(here, "ui"), path3.join(here, "..", "..", "dist", "ui")]) {
-    if (fs3.existsSync(path3.join(candidate, "index.html"))) return candidate;
+  if (env.ROAST_UI_DIR) return path5.resolve(env.ROAST_UI_DIR);
+  const here = path5.dirname(fileURLToPath(moduleUrl));
+  for (const candidate of [path5.join(here, "ui"), path5.join(here, "..", "..", "dist", "ui")]) {
+    if (fs4.existsSync(path5.join(candidate, "index.html"))) return candidate;
   }
   return null;
 }
@@ -682,9 +1489,9 @@ function serveStatic(uiDir, pathname, req, res) {
     });
     res.end(head ? void 0 : body);
   };
-  const indexPath = uiDir ? path3.join(uiDir, "index.html") : null;
+  const indexPath = uiDir ? path5.join(uiDir, "index.html") : null;
   if (pathname === "/" || pathname === "/index.html") {
-    if (indexPath && fs3.existsSync(indexPath)) send(200, CONTENT_TYPES[".html"], fs3.readFileSync(indexPath));
+    if (indexPath && fs4.existsSync(indexPath)) send(200, CONTENT_TYPES[".html"], fs4.readFileSync(indexPath));
     else send(200, CONTENT_TYPES[".html"], PLACEHOLDER_HTML);
     return;
   }
@@ -699,15 +1506,15 @@ function serveStatic(uiDir, pathname, req, res) {
     send(400, "text/plain; charset=utf-8", "bad path\n");
     return;
   }
-  const root = path3.resolve(uiDir);
-  const file = path3.resolve(root, "." + decoded);
-  if (decoded.includes("\0") || !file.startsWith(root + path3.sep)) {
+  const root = path5.resolve(uiDir);
+  const file = path5.resolve(root, "." + decoded);
+  if (decoded.includes("\0") || !file.startsWith(root + path5.sep)) {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
   }
   let stat;
   try {
-    stat = fs3.statSync(file);
+    stat = fs4.statSync(file);
   } catch {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
@@ -716,7 +1523,7 @@ function serveStatic(uiDir, pathname, req, res) {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
   }
-  send(200, contentTypeFor(file), fs3.readFileSync(file));
+  send(200, contentTypeFor(file), fs4.readFileSync(file));
 }
 
 // src/server/server.ts
@@ -805,7 +1612,9 @@ function createRoastServer(opts) {
   const threadResponse = (thread) => ({ rev, thread });
   const hostAllowed = (host) => host === `127.0.0.1:${port()}` || host === `localhost:${port()}`;
   const originAllowed = (origin) => origin === void 0 || origin === `http://127.0.0.1:${port()}` || origin === `http://localhost:${port()}`;
-  const handleApi = async (req, res, pathname) => {
+  const diff = opts.diff;
+  const handleApi = async (req, res, url) => {
+    const pathname = url.pathname;
     const method = req.method ?? "GET";
     const parts = pathname.split("/").filter(Boolean).slice(1);
     const route = (m, ...segments) => method === m && parts.length === segments.length && segments.every((s, i) => s === "*" || s === parts[i]);
@@ -814,12 +1623,36 @@ function createRoastServer(opts) {
       const body = { session, rev, path: opts.absPath };
       return sendJson(res, 200, body);
     }
+    if (route("GET", "state") && diff) {
+      const body = {
+        session,
+        rev,
+        displayPath: opts.displayPath,
+        kind: "diff",
+        text: "",
+        state,
+        diff: { label: diff.label, files: diff.files }
+      };
+      return sendJson(res, 200, body);
+    }
+    if (route("GET", "diff", "sides")) {
+      if (!diff) throw new HttpError(404, "not a diff review");
+      const file = url.searchParams.get("path");
+      if (!file) throw new HttpError(400, "give the file with ?path=");
+      const sides = await diff.readSides(file);
+      if ("error" in sides) {
+        if (sides.error === "not-in-diff") throw new HttpError(404, `${file} isn't in this diff`);
+        throw new HttpError(404, sides.error === "binary" ? `${file} is binary` : `${file} is larger than 1 MB`);
+      }
+      const body = { old: sides.old, new: sides.new };
+      return sendJson(res, 200, body);
+    }
     if (route("GET", "state")) {
       const type = fileTypeFor(opts.absPath) ?? { kind: "markdown" };
       let text = "";
       if (isTextKind(type.kind)) {
         try {
-          text = fs4.readFileSync(opts.absPath, "utf8");
+          text = fs5.readFileSync(opts.absPath, "utf8");
         } catch {
           throw new HttpError(500, "can't read the reviewed file");
         }
@@ -828,9 +1661,10 @@ function createRoastServer(opts) {
       return sendJson(res, 200, body);
     }
     if (route("GET", "file")) {
+      if (diff) throw new HttpError(404, "a diff review has no single file; see GET /api/state and /api/diff/sides");
       let bytes;
       try {
-        bytes = fs4.readFileSync(opts.absPath);
+        bytes = fs5.readFileSync(opts.absPath);
       } catch {
         throw new HttpError(500, "can't read the reviewed file");
       }
@@ -849,6 +1683,7 @@ function createRoastServer(opts) {
       let picture = null;
       if (rawPicture !== void 0) {
         const anchor = field(body, "anchor");
+        if (diff) throw new HttpError(400, "pictures are for PDF and image reviews");
         if (isTextKind((fileTypeFor(opts.absPath) ?? { kind: "markdown" }).kind)) {
           throw new HttpError(400, "pictures are for PDF and image reviews");
         }
@@ -856,7 +1691,8 @@ function createRoastServer(opts) {
         picture = decodePicture(rawPicture);
       }
       const { thread, question } = mutate(() => {
-        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"));
+        const check = diff ? (a) => validateDiffAnchor(a, diff.files) : void 0;
+        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check);
         if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
         return made;
       });
@@ -873,6 +1709,9 @@ function createRoastServer(opts) {
     }
     if (route("PATCH", "threads", "*")) {
       const body = await readJson(req);
+      if (diff && ["anchor", "lost", "changed"].some((key) => field(body, key) !== void 0)) {
+        throw new HttpError(400, "roast re-attaches diff threads itself: send only state");
+      }
       const thread = mutate(() => updateThread(state, parts[1], body));
       return sendJson(res, 200, threadResponse(thread));
     }
@@ -911,13 +1750,14 @@ function createRoastServer(opts) {
       if (method !== "GET" && method !== "HEAD" && !originAllowed(req.headers.origin)) {
         throw new HttpError(403, "cross-origin request refused");
       }
-      let pathname;
+      let url;
       try {
-        pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        url = new URL(req.url ?? "/", "http://127.0.0.1");
       } catch {
         throw new HttpError(400, "bad URL");
       }
-      if (pathname === "/api" || pathname.startsWith("/api/")) return handleApi(req, res, pathname);
+      const pathname = url.pathname;
+      if (pathname === "/api" || pathname.startsWith("/api/")) return handleApi(req, res, url);
       if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "method not allowed");
       serveStatic(opts.uiDir, pathname, req, res);
     };
@@ -948,24 +1788,24 @@ function createRoastServer(opts) {
 }
 
 // src/cli/azulejo.ts
-import { execFile } from "node:child_process";
-import fs5 from "node:fs";
+import { execFile as execFile3 } from "node:child_process";
+import fs6 from "node:fs";
 import os from "node:os";
-import path4 from "node:path";
+import path6 from "node:path";
 var AZJ_TIMEOUT_MS = 5e3;
 function inAzulejo(env = process.env) {
   return Boolean(env.AZULEJO_TILE_ID && env.AZULEJO_SOCKET) && env.ROAST_AZULEJO !== "0";
 }
 function bundleCandidates(env = process.env) {
   const override = env.ROAST_AZJ_CANDIDATES;
-  if (override !== void 0) return override.split(path4.delimiter).filter(Boolean);
-  const inApp = path4.join("Azulejo.app", "Contents", "MacOS", "azj");
-  return [path4.join("/Applications", inApp), path4.join(os.homedir(), "Applications", inApp)];
+  if (override !== void 0) return override.split(path6.delimiter).filter(Boolean);
+  const inApp = path6.join("Azulejo.app", "Contents", "MacOS", "azj");
+  return [path6.join("/Applications", inApp), path6.join(os.homedir(), "Applications", inApp)];
 }
 function isExecutableFile(file) {
   try {
-    if (!fs5.statSync(file).isFile()) return false;
-    fs5.accessSync(file, fs5.constants.X_OK);
+    if (!fs6.statSync(file).isFile()) return false;
+    fs6.accessSync(file, fs6.constants.X_OK);
     return true;
   } catch {
     return false;
@@ -974,7 +1814,7 @@ function isExecutableFile(file) {
 function findAzj(env = process.env, bundles = bundleCandidates(env)) {
   const candidates = [];
   if (env.ROAST_AZJ) candidates.push(env.ROAST_AZJ);
-  for (const dir of (env.PATH ?? "").split(path4.delimiter)) if (dir) candidates.push(path4.join(dir, "azj"));
+  for (const dir of (env.PATH ?? "").split(path6.delimiter)) if (dir) candidates.push(path6.join(dir, "azj"));
   candidates.push(...bundles);
   return candidates.find(isExecutableFile) ?? null;
 }
@@ -988,7 +1828,7 @@ function azj(args) {
     const bin = azjPath();
     if (!bin) return resolve({ ok: false, stdout: "", why: "not on PATH or in Azulejo.app" });
     try {
-      execFile(bin, args, { timeout: AZJ_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+      execFile3(bin, args, { timeout: AZJ_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         if (!err) return resolve({ ok: true, stdout: String(stdout) });
         const e = err;
         const why = e.code === "ENOENT" ? "not found" : e.killed ? "timed out" : typeof e.code === "number" ? `exit ${e.code}` : "failed";
@@ -1044,11 +1884,11 @@ async function closeTileIfReview(id, port) {
   if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
 }
 function tileFileFor(statePath) {
-  return path4.join(path4.dirname(statePath), `.${path4.basename(statePath, ".json")}.azulejo.json`);
+  return path6.join(path6.dirname(statePath), `.${path6.basename(statePath, ".json")}.azulejo.json`);
 }
 function readTile(statePath) {
   try {
-    const data = JSON.parse(fs5.readFileSync(tileFileFor(statePath), "utf8"));
+    const data = JSON.parse(fs6.readFileSync(tileFileFor(statePath), "utf8"));
     return typeof data.tile === "string" && data.tile !== "" ? data.tile : null;
   } catch {
     return null;
@@ -1056,34 +1896,34 @@ function readTile(statePath) {
 }
 function writeTile(statePath, tile) {
   try {
-    fs5.mkdirSync(path4.dirname(statePath), { recursive: true });
-    fs5.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
+    fs6.mkdirSync(path6.dirname(statePath), { recursive: true });
+    fs6.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
   } catch {
   }
 }
 function forgetTile(statePath) {
   try {
-    fs5.rmSync(tileFileFor(statePath), { force: true });
+    fs6.rmSync(tileFileFor(statePath), { force: true });
   } catch {
   }
 }
 
 // src/store/find.ts
-import fs6 from "node:fs";
-import path5 from "node:path";
+import fs7 from "node:fs";
+import path7 from "node:path";
 var MAX_SEARCH_DEPTH = 6;
 function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
   const found = [];
   const walk = (dir, depth) => {
     let entries;
     try {
-      entries = fs6.readdirSync(dir, { withFileTypes: true });
+      entries = fs7.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const full = path5.join(dir, entry.name);
+      const full = path7.join(dir, entry.name);
       if (entry.name === STATE_DIR) {
         found.push(...stateFilesIn(full));
         continue;
@@ -1097,7 +1937,7 @@ function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
 }
 function stateFilesIn(dir) {
   try {
-    return fs6.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path5.join(dir, e.name));
+    return fs7.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path7.join(dir, e.name));
   } catch {
     return [];
   }
@@ -1120,9 +1960,13 @@ var DEFAULT_TIMEOUT_SECONDS = 6600;
 var BROWSER_WAIT_MS = 2500;
 var FLUSH_MS = 300;
 var REPLY_USAGE = `roast reply <thread-id> "<text>" [--resolve] [--file <path>]`;
+var DIFF_USAGE = "roast diff [<base> | --uncommitted | --staged | <pr-url>] [--timeout <seconds>]";
 var USAGE = `Usage:
   roast <file.md> [--timeout <seconds>]
       Open the file for review in the browser and wait for the user.
+  ${DIFF_USAGE}
+      Review a set of changes: everything since the default branch (or <base>),
+      only what isn't committed, only what's staged, or a checked-out pull request.
   ${REPLY_USAGE}
       Reply to a thread. --resolve also resolves it: use it when you did what
       the comment asked; leave it off when you pushed back or asked a question.
@@ -1161,9 +2005,9 @@ function parseArgs(argv, valueOptions, flagOptions = []) {
   return { positionals, options, flags };
 }
 function displayPathFor(arg, cwd = process.cwd()) {
-  if (!path6.isAbsolute(arg)) return arg;
-  const rel = path6.relative(cwd, arg);
-  return rel && !rel.startsWith("..") && !path6.isAbsolute(rel) ? rel : arg;
+  if (!path8.isAbsolute(arg)) return arg;
+  const rel = path8.relative(cwd, arg);
+  return rel && !rel.startsWith("..") && !path8.isAbsolute(rel) ? rel : arg;
 }
 function parseTimeout(value, source) {
   const n = Number(value);
@@ -1214,17 +2058,17 @@ async function review(argv) {
   const { positionals, options } = parseArgs(argv, ["timeout"]);
   if (positionals.length !== 1) throw new CliError(positionals.length ? "give one file to review" : USAGE.trimEnd());
   const arg = positionals[0];
-  const absPath = path6.resolve(arg);
+  const absPath = path8.resolve(arg);
   const displayPath = displayPathFor(arg);
   if (!fileTypeFor(absPath)) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, PDFs and images`);
   let stat;
   try {
-    stat = fs7.statSync(absPath);
+    stat = fs8.statSync(absPath);
   } catch {
     throw new CliError(`${displayPath} doesn't exist`);
   }
   if (!stat.isFile()) throw new CliError(`${displayPath} isn't a file`);
-  const timeoutMs = options.has("timeout") ? parseTimeout(options.get("timeout"), "--timeout") : process.env.ROAST_TIMEOUT ? parseTimeout(process.env.ROAST_TIMEOUT, "ROAST_TIMEOUT") : DEFAULT_TIMEOUT_SECONDS * 1e3;
+  const timeoutMs = timeoutFrom(options);
   const statePath = statePathFor(absPath);
   let state;
   try {
@@ -1234,7 +2078,54 @@ async function review(argv) {
     throw err;
   }
   state.finished = false;
-  state.file = path6.basename(absPath);
+  state.file = path8.basename(absPath);
+  return waitForReview({ key: absPath, displayPath, statePath, state, subject: fileSubject(displayPath), timeoutMs });
+}
+function timeoutFrom(options) {
+  return options.has("timeout") ? parseTimeout(options.get("timeout"), "--timeout") : process.env.ROAST_TIMEOUT ? parseTimeout(process.env.ROAST_TIMEOUT, "ROAST_TIMEOUT") : DEFAULT_TIMEOUT_SECONDS * 1e3;
+}
+async function reviewDiff(argv) {
+  const { positionals, options, flags } = parseArgs(argv, ["timeout"], ["uncommitted", "staged"]);
+  try {
+    const spec = parseDiffSpec(positionals, flags);
+    const timeoutMs = timeoutFrom(options);
+    const root = await repoRoot(process.cwd());
+    if (!root) throw new CliError("roast diff works inside a git repository");
+    const resolved = await resolveDiff(root, spec);
+    if (resolved.fellBack) process.stderr.write(`roast: ${resolved.fellBack}; reviewing uncommitted changes
+`);
+    const snapshot = await buildDiff(resolved);
+    if (snapshot.files.length === 0) throw new CliError(emptyDiffMessage(resolved.target));
+    const name = diffStateName(resolved.branch, resolved.detached, resolved.target);
+    const statePath = diffStatePath(root, name);
+    let state;
+    try {
+      state = readState(statePath) ?? newState(name);
+    } catch (err) {
+      if (err instanceof StateFileError) throw new CliError(err.message);
+      throw err;
+    }
+    state.finished = false;
+    state.file = name;
+    state.diff = { target: resolved.target, branch: resolved.branch };
+    reattachThreads(state.threads, snapshot.files);
+    keepOutOfGit(diffStateDir(root));
+    const diff = { label: diffLabel(state.diff), files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
+    const subject = diffSubject(diffReviewName(state.diff), diffCommand(resolved.target));
+    return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff });
+  } catch (err) {
+    if (err instanceof DiffArgError || err instanceof GitError) throw new CliError(err.message);
+    throw err;
+  }
+}
+function keepOutOfGit(dir) {
+  const file = path8.join(dir, ".gitignore");
+  if (fs8.existsSync(file)) return;
+  fs8.mkdirSync(dir, { recursive: true });
+  fs8.writeFileSync(file, "# roast diff review state: keep it out of git\n*\n", "utf8");
+}
+async function waitForReview(run) {
+  const { key, displayPath, statePath, state, subject, timeoutMs } = run;
   let signalled = false;
   let onSignal = () => {
     signalled = true;
@@ -1247,7 +2138,7 @@ async function review(argv) {
   let browserTimer;
   let opening;
   const app = createRoastServer({
-    absPath,
+    absPath: key,
     displayPath,
     statePath,
     state,
@@ -1255,20 +2146,21 @@ async function review(argv) {
     onTabHealth: () => {
       tabSeen = true;
       if (browserTimer) clearTimeout(browserTimer);
-    }
+    },
+    diff: run.diff
   });
   let listened;
   try {
-    listened = await listenForFile(app.server, absPath);
+    listened = await listenForFile(app.server, key);
   } catch (err) {
     throw new CliError(err.message);
   }
   if (listened.kind === "busy") {
-    throw new CliError(`a review of ${displayPath} is already waiting at http://127.0.0.1:${listened.port}/`, 2);
+    throw new CliError(`a review of ${subject.name} is already waiting at http://127.0.0.1:${listened.port}/`, 2);
   }
   saveState(statePath, state);
   const url = `http://127.0.0.1:${listened.port}/`;
-  process.stderr.write(`roast: waiting for your review of ${displayPath} at ${url}
+  process.stderr.write(`roast: waiting for your review of ${subject.name} at ${url}
 `);
   const browserOn = process.env.ROAST_NO_BROWSER !== "1";
   if (browserOn) {
@@ -1299,19 +2191,33 @@ async function review(argv) {
   const final = app.getState();
   switch (outcome.kind) {
     case "question":
-      return formatQuestion(findThread(final, outcome.threadId), displayPath);
+      return formatQuestion(findThread(final, outcome.threadId), subject);
     case "submitted":
-      return formatRound(final, outcome.closedRound, displayPath);
+      return formatRound(final, outcome.closedRound, subject);
     case "finished":
-      return formatFinished(displayPath);
+      return formatFinished(subject);
     case "timeout":
-      return formatTimeout(displayPath);
+      return formatTimeout(subject);
   }
 }
-function findByThreadId(threadId, file) {
+function reviewOf(loaded) {
+  if (loaded.state.diff) return { key: loaded.statePath, shown: diffReviewName(loaded.state.diff) };
+  const absPath = reviewedFileFor(loaded.statePath);
+  return { key: absPath, shown: displayPathFor(absPath) };
+}
+async function diffStateFiles(cwd) {
+  let root;
+  try {
+    root = await repoRoot(cwd);
+  } catch {
+    return [];
+  }
+  return root ? stateFilesIn(diffStateDir(root)) : [];
+}
+async function findByThreadId(threadId, file) {
   let loaded;
   if (file !== void 0) {
-    const absPath = path6.resolve(file);
+    const absPath = path8.resolve(file);
     const statePath = statePathFor(absPath);
     let state;
     try {
@@ -1323,12 +2229,13 @@ function findByThreadId(threadId, file) {
     if (!state) throw new CliError(`no review found for ${displayPathFor(file)}; run \`roast ${file}\` first`);
     loaded = [{ statePath, state }];
   } else {
-    loaded = readStates(findStateFiles(process.cwd()));
+    const paths = [.../* @__PURE__ */ new Set([...findStateFiles(process.cwd()), ...await diffStateFiles(process.cwd())])];
+    loaded = readStates(paths);
   }
   const matches = loaded.filter((l) => l.state.threads.some((t) => t.id === threadId));
-  if (matches.length === 1) return { ...matches[0], absPath: reviewedFileFor(matches[0].statePath) };
+  if (matches.length === 1) return { ...matches[0], ...reviewOf(matches[0]) };
   if (matches.length > 1) {
-    const files = matches.map((m) => displayPathFor(reviewedFileFor(m.statePath))).join(", ");
+    const files = matches.map((m) => reviewOf(m).shown).join(", ");
     throw new CliError(`thread ${threadId} is in more than one review (${files}); pick one with --file`);
   }
   const open = loaded.flatMap((l) => l.state.threads.filter((t) => t.state === "open").map((t) => t.id));
@@ -1343,12 +2250,11 @@ async function reply(argv) {
   const text = words.join(" ");
   if (!threadId || text.trim() === "") throw new CliError(`usage: ${REPLY_USAGE}`);
   const resolve = flags.has("resolve");
-  const found = findByThreadId(threadId, options.get("file"));
-  const shown = displayPathFor(found.absPath);
-  const done = `Replied to ${threadId} on ${shown}${resolve ? " and resolved it" : ""}.`;
+  const found = await findByThreadId(threadId, options.get("file"));
+  const done = `Replied to ${threadId} on ${found.shown}${resolve ? " and resolved it" : ""}.`;
   let port;
   try {
-    port = await findRunningServer(found.absPath);
+    port = await findRunningServer(found.key);
   } catch (err) {
     throw new CliError(err.message);
   }
@@ -1380,7 +2286,7 @@ async function main(argv) {
       process.stdout.write(USAGE);
       return 0;
     }
-    const output = argv[0] === "reply" ? await reply(argv.slice(1)) : await review(argv);
+    const output = argv[0] === "reply" ? await reply(argv.slice(1)) : argv[0] === "diff" ? await reviewDiff(argv.slice(1)) : await review(argv);
     await new Promise((resolve) => process.stdout.write(output + "\n", () => resolve()));
     return 0;
   } catch (err) {

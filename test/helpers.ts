@@ -1,6 +1,6 @@
 // Shared test helpers. Everything a test writes goes under a fresh temp folder.
 
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -171,3 +171,33 @@ export function makePng(w: number, h: number, pixel: (x: number, y: number) => [
 }
 
 export const pngDataUrl = (png: Buffer) => `data:image/png;base64,${png.toString("base64")}`;
+
+/** Env for git in tests: no global or system config, no prompts. */
+export function gitEnv(): NodeJS.ProcessEnv {
+  return { ...baseEnv(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+}
+
+/** Runs git in a test repo with a throwaway identity. Returns stdout. */
+export function git(dir: string, ...args: string[]): string {
+  return execFileSync(
+    "git",
+    ["-c", "user.name=Roast Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args],
+    { cwd: dir, env: gitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+}
+
+/** A temp git repo on `main` with `files` committed. */
+export function gitRepo(t: { after(fn: () => void): void }, files: Record<string, string> = { "README.md": "# test\n" }): string {
+  const dir = tempDir(t);
+  git(dir, "init", "-q", "-b", "main");
+  for (const [name, content] of Object.entries(files)) writeFile(dir, name, content);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "initial");
+  return dir;
+}
+
+/** Makes this test process's own git calls (roast's, in-process) ignore the user's git config. */
+export function isolateGit(): void {
+  process.env.GIT_CONFIG_GLOBAL = "/dev/null";
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+}

@@ -2,6 +2,7 @@
 // `roast reply` (when no server is up) both go through these. Each function
 // mutates the state it gets; callers save it.
 
+import { patchSideLines, readAnchor, type AnchorFile } from "../diff/anchor.ts";
 import { canSubmit } from "../shared/api.ts";
 import { mentionsAgent, type Anchor, type Author, type Message, type Rect, type ReviewState, type Thread } from "../shared/types.ts";
 import { newMessageId, newThreadId } from "./state.ts";
@@ -73,6 +74,38 @@ export function validateAnchor(anchor: unknown): Anchor {
   return out;
 }
 
+/**
+ * Checks an anchor from the tab on a diff review against the diff on screen.
+ * A whole-file comment: `{ path, quote: "", startLine: 0, endLine: 0 }`.
+ * A line comment: `path`, `side` and 1-based lines that are all in the
+ * file's hunks on that side. The server sets `quote` (the exact lines) and
+ * `context` from the diff; the tab's own values are ignored. `hint` is kept.
+ */
+export function validateDiffAnchor(anchor: unknown, files: readonly AnchorFile[]): Anchor {
+  if (typeof anchor !== "object" || anchor === null) throw new ReviewError(400, "anchor must be an object");
+  const a = anchor as Record<string, unknown>;
+  if (typeof a.path !== "string" || a.path === "") throw new ReviewError(400, "a diff anchor needs the file's path");
+  if (a.page !== undefined || a.rect !== undefined) throw new ReviewError(400, "a diff anchor has no page or rect");
+  const file = files.find((f) => f.path === a.path);
+  if (!file) throw new ReviewError(400, `${a.path} isn't in this diff`);
+  let out: Anchor;
+  if (a.startLine === 0 && a.endLine === 0 && a.side === undefined) {
+    out = { quote: "", startLine: 0, endLine: 0, path: file.path };
+  } else {
+    if (a.side !== "old" && a.side !== "new") throw new ReviewError(400, 'a line comment on a diff needs side "old" or "new"');
+    const isLine = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1;
+    if (!isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
+      throw new ReviewError(400, "a line comment on a diff needs 1-based startLine <= endLine");
+    }
+    if (file.binary) throw new ReviewError(400, `${file.path} is binary: comment on the whole file`);
+    const reading = readAnchor(patchSideLines(file.patch, a.side), a.startLine, a.endLine);
+    if (!reading) throw new ReviewError(400, `lines ${a.startLine}-${a.endLine} (${a.side}) of ${file.path} aren't all in the diff`);
+    out = { quote: reading.text, startLine: a.startLine, endLine: a.endLine, path: file.path, side: a.side, context: reading.context };
+  }
+  if ("hint" in a) out.hint = a.hint;
+  return out;
+}
+
 /** Your message: a draft, or sent at once when it tags @agent. */
 function yourMessage(state: ReviewState, text: string): Message {
   const tagged = mentionsAgent(text);
@@ -94,11 +127,17 @@ export interface YourMessageResult {
   question: boolean;
 }
 
-export function createThread(state: ReviewState, anchor: unknown, text: unknown): YourMessageResult {
+/** `check` validates a non-null anchor: `validateAnchor` for files; the server passes `validateDiffAnchor` for diffs. */
+export function createThread(
+  state: ReviewState,
+  anchor: unknown,
+  text: unknown,
+  check: (anchor: unknown) => Anchor = validateAnchor,
+): YourMessageResult {
   const body = cleanText(text);
   const thread: Thread = {
     id: newThreadId(state),
-    anchor: anchor === null ? null : validateAnchor(anchor),
+    anchor: anchor === null ? null : check(anchor),
     state: "open",
     lost: false,
     messages: [],

@@ -1,6 +1,6 @@
 ---
 name: roast
-description: Review loop for a file you made (markdown, code or text, PDF, image). The user comments on passages or marks areas in their browser; you answer each comment with `roast reply` and edit the file, round after round, until they finish. Use when the user asks to review, comment on or "roast" a file you made. After you write a long doc, offer it.
+description: Review loop for a file you made (markdown, code or text, PDF, image) or for your code changes (`roast diff`). The user comments on passages, lines or marked areas in their browser; you answer each comment with `roast reply` and edit, round after round, until they finish. Use when the user asks to review, comment on or "roast" a file you made or the changes on a branch or pull request. After you write a long doc, offer it.
 argument-hint: [file]
 allowed-tools: Bash(roast *)
 ---
@@ -23,6 +23,16 @@ Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7
 - **Exit code 2** (`a review of <file> is already waiting`): one is already running. Don't start another.
 
 "Wait again" means run `roast <file>` in the background again, as above.
+
+## Diffs
+
+`roast diff` reviews code changes instead of one file, like a pull request: everything since the default branch by default, or `roast diff <base>`, `--uncommitted`, `--staged`, or `<pr-url>` (the PR's branch must be checked out). Use it when the user wants to review what you changed in code; use `roast <file>` for a doc or a single file you made. Wait, act on the output and reply exactly as for a file; to wait again, run the `roast diff ...` command the `Next:` line gives. `roast reply` finds diff threads from anywhere in the repository.
+
+- `src/app.ts:12-14 (new)`: lines in the file as it is now. Open them straight away.
+- `src/app.ts:40 (old)`: lines in the base, code the diff removed. They're gone from the current file.
+- `src/db.ts (whole file)` and `whole review`: a comment on a file or on the whole change.
+- `changed, was …`: you rewrote those lines since the comment. Check the new code against what the user asked, then reply.
+- `lost, was …`: the file left the diff. Reply to say why.
 
 ## Pages and marked areas (PDFs and images)
 

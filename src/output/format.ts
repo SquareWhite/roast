@@ -26,7 +26,7 @@ function lineLabel(anchor: Anchor): string {
   return anchor.startLine === anchor.endLine ? `line ${anchor.startLine}` : `lines ${anchor.startLine}-${anchor.endLine}`;
 }
 
-/** How to name places in the reviewed file: by line, or (PDF and images) by page and marked area. */
+/** How to name places in the reviewed file: by line, (PDF and images) by page and marked area, or (diffs) by file, lines and side. */
 export interface Where {
   kind: FileKind;
   /** The reviewed file's folder as the agent sees it ("" for the current folder), with a trailing slash: pictures are relative to it. */
@@ -50,14 +50,27 @@ function pageLabel(anchor: Anchor, where: Where): string {
   return `${page ? `${page}, ` : ""}marked area${picture}`;
 }
 
+/** Diffs: `src/app.ts:12-14 (new): "quote"`, `src/db.ts (whole file)`. */
+function diffPlace(anchor: Anchor): string {
+  const file = anchor.path ?? "";
+  if (anchor.startLine === 0 || !anchor.side) return `${file} (whole file)`;
+  const lines = anchor.startLine === anchor.endLine ? `${anchor.startLine}` : `${anchor.startLine}-${anchor.endLine}`;
+  return `${file}:${lines} (${anchor.side}): "${flatQuote(anchor.quote)}"`;
+}
+
 /**
  * `[c_7f3a] lines 42-43: "quote"`, `[c_7f3a] whole file` or `[c_7f3a] lost, was line 17: "quote"`.
  * PDF and images: `[c_7f3a] page 3: "quote"`, `[c_7f3a] page 3, marked area (picture: …)`,
  * `[c_7f3a] marked area (picture: …)` (images) and `[c_7f3a] lost, was page 3: "quote"`.
+ * Diffs: `[c_7f3a] whole review`, `[c_7f3a] src/app.ts:12-14 (new): "quote"`,
+ * `[c_7f3a] src/db.ts (whole file)`, and `changed, was …` or `lost, was …` before the place.
  */
 export function threadHeader(thread: Thread, notes: string[] = [], where: Where = TEXT_WHERE): string {
   let head: string;
-  if (thread.anchor === null) head = `[${thread.id}] whole file`;
+  if (where.kind === "diff") {
+    const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
+    head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor)}`;
+  } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
   else if (thread.anchor.page !== undefined) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
   } else {
@@ -81,8 +94,25 @@ export function threadBlock(thread: Thread, notes: string[] = [], where: Where =
   return [threadHeader(thread, notes, where), ...sent.map(messageLines)].join("\n");
 }
 
+/** Diffs: whole-review threads first, then by file path (whole-file threads first), then start line; ties keep their order. */
+function inDiffOrder(threads: Thread[]): Thread[] {
+  const pathOf = (t: Thread) => (t.anchor === null ? "" : (t.anchor.path ?? ""));
+  return threads
+    .map((thread, index) => ({ thread, index }))
+    .sort((a, b) => {
+      const [x, y] = [a.thread.anchor, b.thread.anchor];
+      if ((x === null) !== (y === null)) return x === null ? -1 : 1;
+      const pa = pathOf(a.thread);
+      const pb = pathOf(b.thread);
+      if (pa !== pb) return pa < pb ? -1 : 1;
+      return (x?.startLine ?? 0) - (y?.startLine ?? 0) || a.index - b.index;
+    })
+    .map((x) => x.thread);
+}
+
 /** Whole-file threads first, then by page (PDF and images), start line and a marked area's top; ties keep their order. */
-export function inFileOrder(threads: Thread[]): Thread[] {
+export function inFileOrder(threads: Thread[], where: Where = TEXT_WHERE): Thread[] {
+  if (where.kind === "diff") return inDiffOrder(threads);
   const key = (t: Thread): [number, number, number] =>
     t.anchor === null ? [0, 0, 0] : [t.anchor.page ?? 0, t.anchor.startLine, t.anchor.rect?.y ?? 0];
   return threads
@@ -103,15 +133,41 @@ function onlyAnsweredQuestions(thread: Thread, round: number): boolean {
   });
 }
 
+/**
+ * What the output names: the reviewed file, or a diff review
+ * (`feature/login (changes since main)`, run again with `roast diff main`).
+ */
+export interface Subject {
+  /** How the output names what's reviewed. */
+  name: string;
+  /** The command that keeps waiting on the same review. */
+  again: string;
+  where: Where;
+}
+
+/** The subject for a reviewed file, by its path as shown to the agent. */
+export function fileSubject(displayPath: string): Subject {
+  return { name: displayPath, again: `roast ${shellArg(displayPath)}`, where: whereFor(displayPath) };
+}
+
+/** The subject for a diff review. */
+export function diffSubject(name: string, again: string): Subject {
+  return { name, again, where: { kind: "diff", dir: "" } };
+}
+
+const subjectOf = (s: string | Subject): Subject => (typeof s === "string" ? fileSubject(s) : s);
+
 /** stdout after Submit closed `closedRound`. `state` is the state after the Submit. */
-export function formatRound(state: ReviewState, closedRound: number, displayPath: string): string {
-  const where = whereFor(displayPath);
+export function formatRound(state: ReviewState, closedRound: number, reviewed: string | Subject): string {
+  const subject = subjectOf(reviewed);
+  const where = subject.where;
   const listed = inFileOrder(
     state.threads.filter((t) => t.messages.some((m) => m.author === "you" && m.status === "sent" && m.round === closedRound)),
+    where,
   );
   const allOpen = listed.every((t) => t.state === "open");
   const count = plural(listed.length, allOpen ? "open thread" : "thread");
-  const out = [`Review of ${displayPath}: round ${closedRound} submitted, ${count}`];
+  const out = [`Review of ${subject.name}: round ${closedRound} submitted, ${count}`];
 
   for (const thread of listed) {
     const notes: string[] = [];
@@ -121,42 +177,49 @@ export function formatRound(state: ReviewState, closedRound: number, displayPath
   }
 
   const listedIds = new Set(listed.map((t) => t.id));
-  const lost = inFileOrder(state.threads.filter((t) => t.lost && t.state === "open" && !listedIds.has(t.id)));
+  const lost = inFileOrder(state.threads.filter((t) => t.lost && t.state === "open" && !listedIds.has(t.id)), where);
   if (lost.length) {
     out.push(
       "",
-      lost.length === 1
+      where.kind === "diff"
+        ? lost.length === 1
+          ? "Lost: 1 open thread's file left the diff. Reply to say why, or ask."
+          : `Lost: ${lost.length} open threads' files left the diff. Reply to each to say why, or ask.`
+        : lost.length === 1
         ? "Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask."
         : `Lost: ${lost.length} open threads' passages are gone from the file. Reply to each to say where it went, or ask.`,
     );
     for (const thread of lost) out.push(threadHeader(thread, [], where));
   }
 
-  const again = `\`roast ${shellArg(displayPath)}\``;
+  const again = `\`${subject.again}\``;
+  const edit = where.kind === "diff" ? "edit the code" : "edit the file";
   out.push(
     "",
     where.kind === "pdf" || where.kind === "image"
       ? `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked. If you made this file from a source, edit the source and regenerate the file. Then run ${again} again.`
-      : `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run ${again} again.`,
+      : `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, ${edit}, then run ${again} again.`,
   );
   return out.join("\n");
 }
 
 /** stdout after an @agent message in `thread`. */
-export function formatQuestion(thread: Thread, displayPath: string): string {
+export function formatQuestion(thread: Thread, reviewed: string | Subject): string {
+  const subject = subjectOf(reviewed);
   return [
-    `Question on ${displayPath}: answer now, don't edit the file`,
+    `Question on ${subject.name}: answer now, don't edit the ${subject.where.kind === "diff" ? "code" : "file"}`,
     "",
-    threadBlock(thread, [], whereFor(displayPath)),
+    threadBlock(thread, [], subject.where),
     "",
-    `Next: reply with \`roast reply ${thread.id} "..."\`, then run \`roast ${shellArg(displayPath)}\` to keep waiting.`,
+    `Next: reply with \`roast reply ${thread.id} "..."\`, then run \`${subject.again}\` to keep waiting.`,
   ].join("\n");
 }
 
-export function formatTimeout(displayPath: string): string {
-  return `Nothing new on ${displayPath} yet: run \`roast ${shellArg(displayPath)}\` again to keep waiting.`;
+export function formatTimeout(reviewed: string | Subject): string {
+  const subject = subjectOf(reviewed);
+  return `Nothing new on ${subject.name} yet: run \`${subject.again}\` again to keep waiting.`;
 }
 
-export function formatFinished(displayPath: string): string {
-  return `The review of ${displayPath} is finished: every thread is resolved. Carry on with your task.`;
+export function formatFinished(reviewed: string | Subject): string {
+  return `The review of ${subjectOf(reviewed).name} is finished: every thread is resolved. Carry on with your task.`;
 }

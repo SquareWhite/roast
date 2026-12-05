@@ -32,7 +32,8 @@ export function findStateFiles(root: string, maxDepth = MAX_SEARCH_DEPTH): strin
   return found.sort();
 }
 
-function stateFilesIn(dir: string): string[] {
+/** The state files directly in one folder. */
+export function stateFilesIn(dir: string): string[] {
   try {
     return fs
       .readdirSync(dir, { withFileTypes: true })

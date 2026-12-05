@@ -1,6 +1,8 @@
 // roast: the CLI.
 //
 //   roast <file.md> [--timeout <seconds>]       wait for the review, print what the agent should do
+//   roast diff [<base> | --uncommitted | --staged | <pr-url>] [--timeout <seconds>]
+//                                                review a set of changes instead of one file
 //   roast reply <thread-id> "<text>" [--resolve] [--file <path>]
 //
 // stdout carries only the final output for the agent; everything else goes to stderr.
@@ -8,17 +10,32 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { formatFinished, formatQuestion, formatRound, formatTimeout } from "../output/format.ts";
+import { reattachThreads } from "../diff/anchor.ts";
+import { GitError, repoRoot } from "../diff/git.ts";
+import { buildDiff, readSides, resolveDiff } from "../diff/session.ts";
+import {
+  DiffArgError,
+  diffCommand,
+  diffLabel,
+  diffReviewName,
+  diffStateDir,
+  diffStateName,
+  diffStatePath,
+  emptyDiffMessage,
+  parseDiffSpec,
+} from "../diff/target.ts";
+import { diffSubject, fileSubject, formatFinished, formatQuestion, formatRound, formatTimeout, type Subject } from "../output/format.ts";
 import { requestJson } from "../server/client.ts";
 import type { AgentReplyRequest } from "../shared/api.ts";
 import { fileTypeFor } from "../shared/fileKinds.ts";
+import type { ReviewState } from "../shared/types.ts";
 import { findRunningServer, listenForFile } from "../server/port.ts";
-import { createRoastServer, type WakeReason } from "../server/server.ts";
+import { createRoastServer, type DiffReviewOptions, type WakeReason } from "../server/server.ts";
 import { resolveUiDir } from "../server/static.ts";
 import { closeTileIfReview, forgetTile, inAzulejo, openTile, readTile, tileShowsReview, writeTile } from "./azulejo.ts";
-import { findStateFiles, readStates, type LoadedState } from "../store/find.ts";
+import { findStateFiles, readStates, stateFilesIn, type LoadedState } from "../store/find.ts";
 import { addAgentReply, findThread } from "../store/review.ts";
-import { loadState, readState, reviewedFileFor, saveState, statePathFor, StateFileError } from "../store/state.ts";
+import { loadState, newState, readState, reviewedFileFor, saveState, statePathFor, StateFileError } from "../store/state.ts";
 
 const DEFAULT_TIMEOUT_SECONDS = 6600; // 110 min, under Claude Code's 2-hour limit for background commands
 const BROWSER_WAIT_MS = 2500;
@@ -26,9 +43,14 @@ const FLUSH_MS = 300;
 
 const REPLY_USAGE = `roast reply <thread-id> "<text>" [--resolve] [--file <path>]`;
 
+const DIFF_USAGE = "roast diff [<base> | --uncommitted | --staged | <pr-url>] [--timeout <seconds>]";
+
 const USAGE = `Usage:
   roast <file.md> [--timeout <seconds>]
       Open the file for review in the browser and wait for the user.
+  ${DIFF_USAGE}
+      Review a set of changes: everything since the default branch (or <base>),
+      only what isn't committed, only what's staged, or a checked-out pull request.
   ${REPLY_USAGE}
       Reply to a thread. --resolve also resolves it: use it when you did what
       the comment asked; leave it off when you pushed back or asked a question.
@@ -161,11 +183,7 @@ async function review(argv: string[]): Promise<string> {
   }
   if (!stat.isFile()) throw new CliError(`${displayPath} isn't a file`);
 
-  const timeoutMs = options.has("timeout")
-    ? parseTimeout(options.get("timeout")!, "--timeout")
-    : process.env.ROAST_TIMEOUT
-      ? parseTimeout(process.env.ROAST_TIMEOUT, "ROAST_TIMEOUT")
-      : DEFAULT_TIMEOUT_SECONDS * 1000;
+  const timeoutMs = timeoutFrom(options);
 
   const statePath = statePathFor(absPath);
   let state;
@@ -177,6 +195,79 @@ async function review(argv: string[]): Promise<string> {
   }
   state.finished = false; // a new `roast` reopens a finished review
   state.file = path.basename(absPath);
+  return waitForReview({ key: absPath, displayPath, statePath, state, subject: fileSubject(displayPath), timeoutMs });
+}
+
+function timeoutFrom(options: Map<string, string>): number {
+  return options.has("timeout")
+    ? parseTimeout(options.get("timeout")!, "--timeout")
+    : process.env.ROAST_TIMEOUT
+      ? parseTimeout(process.env.ROAST_TIMEOUT, "ROAST_TIMEOUT")
+      : DEFAULT_TIMEOUT_SECONDS * 1000;
+}
+
+/** `roast diff`: build the diff, re-attach the threads, then wait like `roast <file>`. */
+async function reviewDiff(argv: string[]): Promise<string> {
+  const { positionals, options, flags } = parseArgs(argv, ["timeout"], ["uncommitted", "staged"]);
+  try {
+    const spec = parseDiffSpec(positionals, flags);
+    const timeoutMs = timeoutFrom(options);
+    const root = await repoRoot(process.cwd());
+    if (!root) throw new CliError("roast diff works inside a git repository");
+    const resolved = await resolveDiff(root, spec);
+    if (resolved.fellBack) process.stderr.write(`roast: ${resolved.fellBack}; reviewing uncommitted changes\n`);
+    const snapshot = await buildDiff(resolved);
+    if (snapshot.files.length === 0) throw new CliError(emptyDiffMessage(resolved.target));
+
+    const name = diffStateName(resolved.branch, resolved.detached, resolved.target);
+    const statePath = diffStatePath(root, name);
+    let state: ReviewState;
+    try {
+      state = readState(statePath) ?? newState(name);
+    } catch (err) {
+      if (err instanceof StateFileError) throw new CliError(err.message);
+      throw err;
+    }
+    state.finished = false;
+    state.file = name;
+    state.diff = { target: resolved.target, branch: resolved.branch };
+    reattachThreads(state.threads, snapshot.files);
+    keepOutOfGit(diffStateDir(root));
+
+    const diff: DiffReviewOptions = { label: diffLabel(state.diff), files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
+    const subject = diffSubject(diffReviewName(state.diff), diffCommand(resolved.target));
+    return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff });
+  } catch (err) {
+    if (err instanceof DiffArgError || err instanceof GitError) throw new CliError(err.message);
+    throw err;
+  }
+}
+
+/**
+ * A `.gitignore` of `*` in the diff reviews' folder, so review state never
+ * shows up in the next diff or gets committed with `git add -A`.
+ */
+function keepOutOfGit(dir: string): void {
+  const file = path.join(dir, ".gitignore");
+  if (fs.existsSync(file)) return;
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(file, "# roast diff review state: keep it out of git\n*\n", "utf8");
+}
+
+interface ReviewRun {
+  /** What keys the port and `GET /api/health`: the reviewed file, or a diff review's state file. */
+  key: string;
+  displayPath: string;
+  statePath: string;
+  state: ReviewState;
+  subject: Subject;
+  timeoutMs: number;
+  diff?: DiffReviewOptions;
+}
+
+/** Serves the tab and waits for Submit, @agent, a timeout or a signal; returns the agent's output. */
+async function waitForReview(run: ReviewRun): Promise<string> {
+  const { key, displayPath, statePath, state, subject, timeoutMs } = run;
 
   // Catch SIGINT/SIGTERM before we print the URL: whoever reads that line may
   // signal us straight away.
@@ -193,7 +284,7 @@ async function review(argv: string[]): Promise<string> {
   let browserTimer: NodeJS.Timeout | undefined;
   let opening: Promise<void> | undefined;
   const app = createRoastServer({
-    absPath,
+    absPath: key,
     displayPath,
     statePath,
     state,
@@ -202,21 +293,22 @@ async function review(argv: string[]): Promise<string> {
       tabSeen = true;
       if (browserTimer) clearTimeout(browserTimer);
     },
+    diff: run.diff,
   });
 
   let listened;
   try {
-    listened = await listenForFile(app.server, absPath);
+    listened = await listenForFile(app.server, key);
   } catch (err) {
     throw new CliError((err as Error).message);
   }
   if (listened.kind === "busy") {
-    throw new CliError(`a review of ${displayPath} is already waiting at http://127.0.0.1:${listened.port}/`, 2);
+    throw new CliError(`a review of ${subject.name} is already waiting at http://127.0.0.1:${listened.port}/`, 2);
   }
   saveState(statePath, state);
 
   const url = `http://127.0.0.1:${listened.port}/`;
-  process.stderr.write(`roast: waiting for your review of ${displayPath} at ${url}\n`);
+  process.stderr.write(`roast: waiting for your review of ${subject.name} at ${url}\n`);
   const browserOn = process.env.ROAST_NO_BROWSER !== "1";
   if (browserOn) {
     browserTimer = setTimeout(() => {
@@ -249,17 +341,35 @@ async function review(argv: string[]): Promise<string> {
   const final = app.getState();
   switch (outcome.kind) {
     case "question":
-      return formatQuestion(findThread(final, outcome.threadId), displayPath);
+      return formatQuestion(findThread(final, outcome.threadId), subject);
     case "submitted":
-      return formatRound(final, outcome.closedRound, displayPath);
+      return formatRound(final, outcome.closedRound, subject);
     case "finished":
-      return formatFinished(displayPath);
+      return formatFinished(subject);
     case "timeout":
-      return formatTimeout(displayPath);
+      return formatTimeout(subject);
   }
 }
 
-function findByThreadId(threadId: string, file: string | undefined): LoadedState & { absPath: string } {
+/** The server key for a state file (see `ReviewRun.key`) and how to name its review. */
+function reviewOf(loaded: LoadedState): { key: string; shown: string } {
+  if (loaded.state.diff) return { key: loaded.statePath, shown: diffReviewName(loaded.state.diff) };
+  const absPath = reviewedFileFor(loaded.statePath);
+  return { key: absPath, shown: displayPathFor(absPath) };
+}
+
+/** Diff review state files in the repository around `cwd`, if it's in one. */
+async function diffStateFiles(cwd: string): Promise<string[]> {
+  let root: string | null;
+  try {
+    root = await repoRoot(cwd);
+  } catch {
+    return [];
+  }
+  return root ? stateFilesIn(diffStateDir(root)) : [];
+}
+
+async function findByThreadId(threadId: string, file: string | undefined): Promise<LoadedState & { key: string; shown: string }> {
   let loaded: LoadedState[];
   if (file !== undefined) {
     const absPath = path.resolve(file);
@@ -274,13 +384,14 @@ function findByThreadId(threadId: string, file: string | undefined): LoadedState
     if (!state) throw new CliError(`no review found for ${displayPathFor(file)}; run \`roast ${file}\` first`);
     loaded = [{ statePath, state }];
   } else {
-    loaded = readStates(findStateFiles(process.cwd()));
+    const paths = [...new Set([...findStateFiles(process.cwd()), ...(await diffStateFiles(process.cwd()))])];
+    loaded = readStates(paths);
   }
 
   const matches = loaded.filter((l) => l.state.threads.some((t) => t.id === threadId));
-  if (matches.length === 1) return { ...matches[0]!, absPath: reviewedFileFor(matches[0]!.statePath) };
+  if (matches.length === 1) return { ...matches[0]!, ...reviewOf(matches[0]!) };
   if (matches.length > 1) {
-    const files = matches.map((m) => displayPathFor(reviewedFileFor(m.statePath))).join(", ");
+    const files = matches.map((m) => reviewOf(m).shown).join(", ");
     throw new CliError(`thread ${threadId} is in more than one review (${files}); pick one with --file`);
   }
   const open = loaded.flatMap((l) => l.state.threads.filter((t) => t.state === "open").map((t) => t.id));
@@ -299,13 +410,12 @@ async function reply(argv: string[]): Promise<string> {
   if (!threadId || text.trim() === "") throw new CliError(`usage: ${REPLY_USAGE}`);
   const resolve = flags.has("resolve");
 
-  const found = findByThreadId(threadId, options.get("file"));
-  const shown = displayPathFor(found.absPath);
-  const done = `Replied to ${threadId} on ${shown}${resolve ? " and resolved it" : ""}.`;
+  const found = await findByThreadId(threadId, options.get("file"));
+  const done = `Replied to ${threadId} on ${found.shown}${resolve ? " and resolved it" : ""}.`;
 
   let port: number | null;
   try {
-    port = await findRunningServer(found.absPath);
+    port = await findRunningServer(found.key);
   } catch (err) {
     throw new CliError((err as Error).message);
   }
@@ -341,7 +451,8 @@ async function main(argv: string[]): Promise<number> {
       process.stdout.write(USAGE);
       return 0;
     }
-    const output = argv[0] === "reply" ? await reply(argv.slice(1)) : await review(argv);
+    const output =
+      argv[0] === "reply" ? await reply(argv.slice(1)) : argv[0] === "diff" ? await reviewDiff(argv.slice(1)) : await review(argv);
     await new Promise<void>((resolve) => process.stdout.write(output + "\n", () => resolve()));
     return 0;
   } catch (err) {

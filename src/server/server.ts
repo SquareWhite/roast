@@ -6,6 +6,8 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type {
+  DiffFile,
+  DiffSidesResponse,
   HealthResponse,
   StateResponse,
   SubmitResponse,
@@ -22,6 +24,7 @@ import {
   ReviewError,
   submit,
   updateThread,
+  validateDiffAnchor,
 } from "../store/review.ts";
 import { decodePicture, removePicture, savePicture } from "../store/picture.ts";
 import { saveState } from "../store/state.ts";
@@ -37,8 +40,20 @@ export type WakeReason =
   | { kind: "submitted"; closedRound: number }
   | { kind: "finished" };
 
+/** A `roast diff` review: the diff as it was when `roast diff` started. */
+export interface DiffReviewOptions {
+  /** What's reviewed, e.g. "feature/login: changes since main". */
+  label: string;
+  files: DiffFile[];
+  /** Both sides of a file in the diff, for `GET /api/diff/sides`. */
+  readSides(path: string): Promise<DiffSidesResponse | { error: "not-in-diff" | "binary" | "too-big" }>;
+}
+
 export interface RoastServerOptions {
-  /** Absolute path of the reviewed file. */
+  /**
+   * Absolute path of the reviewed file. For a diff review, the state file's
+   * path: it keys the port and `GET /api/health`.
+   */
   absPath: string;
   /** Path as the user gave it. */
   displayPath: string;
@@ -48,6 +63,8 @@ export interface RoastServerOptions {
   uiDir: string | null;
   /** Called on every `GET /api/health` from something other than roast's own probes (an open tab). */
   onTabHealth?: () => void;
+  /** Set for a `roast diff` review. */
+  diff?: DiffReviewOptions;
 }
 
 export interface RoastServer {
@@ -161,7 +178,10 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
   const originAllowed = (origin: string | undefined): boolean =>
     origin === undefined || origin === `http://127.0.0.1:${port()}` || origin === `http://localhost:${port()}`;
 
-  const handleApi = async (req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> => {
+  const diff = opts.diff;
+
+  const handleApi = async (req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> => {
+    const pathname = url.pathname;
     const method = req.method ?? "GET";
     const parts = pathname.split("/").filter(Boolean).slice(1); // drop "api"
     const route = (m: string, ...segments: string[]): boolean =>
@@ -170,6 +190,30 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     if (route("GET", "health")) {
       if (req.headers[PROBE_HEADER] === undefined) opts.onTabHealth?.();
       const body: HealthResponse = { session, rev, path: opts.absPath };
+      return sendJson(res, 200, body);
+    }
+    if (route("GET", "state") && diff) {
+      const body: StateResponse = {
+        session,
+        rev,
+        displayPath: opts.displayPath,
+        kind: "diff",
+        text: "",
+        state,
+        diff: { label: diff.label, files: diff.files },
+      };
+      return sendJson(res, 200, body);
+    }
+    if (route("GET", "diff", "sides")) {
+      if (!diff) throw new HttpError(404, "not a diff review");
+      const file = url.searchParams.get("path");
+      if (!file) throw new HttpError(400, "give the file with ?path=");
+      const sides = await diff.readSides(file);
+      if ("error" in sides) {
+        if (sides.error === "not-in-diff") throw new HttpError(404, `${file} isn't in this diff`);
+        throw new HttpError(404, sides.error === "binary" ? `${file} is binary` : `${file} is larger than 1 MB`);
+      }
+      const body: DiffSidesResponse = { old: sides.old, new: sides.new };
       return sendJson(res, 200, body);
     }
     if (route("GET", "state")) {
@@ -186,6 +230,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       return sendJson(res, 200, body);
     }
     if (route("GET", "file")) {
+      if (diff) throw new HttpError(404, "a diff review has no single file; see GET /api/state and /api/diff/sides");
       let bytes: Buffer;
       try {
         bytes = fs.readFileSync(opts.absPath);
@@ -207,6 +252,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       let picture: Buffer | null = null;
       if (rawPicture !== undefined) {
         const anchor = field(body, "anchor");
+        if (diff) throw new HttpError(400, "pictures are for PDF and image reviews");
         if (isTextKind((fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind)) {
           throw new HttpError(400, "pictures are for PDF and image reviews");
         }
@@ -214,7 +260,8 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
         picture = decodePicture(rawPicture);
       }
       const { thread, question } = mutate(() => {
-        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"));
+        const check = diff ? (a: unknown) => validateDiffAnchor(a, diff.files) : undefined;
+        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check);
         if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
         return made;
       });
@@ -231,6 +278,9 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     }
     if (route("PATCH", "threads", "*")) {
       const body = await readJson(req);
+      if (diff && ["anchor", "lost", "changed"].some((key) => field(body, key) !== undefined)) {
+        throw new HttpError(400, "roast re-attaches diff threads itself: send only state");
+      }
       const thread = mutate(() => updateThread(state, parts[1]!, body));
       return sendJson(res, 200, threadResponse(thread));
     }
@@ -270,13 +320,14 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       if (method !== "GET" && method !== "HEAD" && !originAllowed(req.headers.origin)) {
         throw new HttpError(403, "cross-origin request refused");
       }
-      let pathname: string;
+      let url: URL;
       try {
-        pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        url = new URL(req.url ?? "/", "http://127.0.0.1");
       } catch {
         throw new HttpError(400, "bad URL");
       }
-      if (pathname === "/api" || pathname.startsWith("/api/")) return handleApi(req, res, pathname);
+      const pathname = url.pathname;
+      if (pathname === "/api" || pathname.startsWith("/api/")) return handleApi(req, res, url);
       if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "method not allowed");
       serveStatic(opts.uiDir, pathname, req, res);
     };

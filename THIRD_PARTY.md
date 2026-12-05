@@ -13,6 +13,12 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/components/marks/history.ts` | `packages/ui/components/ImageAnnotator/strokeHistory.ts` (record, undo), cut down |
 | `ui/src/components/marks/Toolbar.tsx` | `packages/ui/components/ImageAnnotator/Toolbar.tsx` (tool buttons, swatches, undo, icons), cut down; adds box and text tools |
 | `ui/src/components/PagedView.tsx` (stroke input, picture compositing) | `packages/ui/components/ImageAnnotator/Canvas.tsx` and `index.tsx`, adapted onto PDF pages and images |
+| `src/diff/files.ts` | `packages/core/diff-files.ts` (`parseDiffToFiles`, `countPatchChanges`, `diffHunkLines`), cut down; hunks keep their function-context header |
+| `src/diff/paths.ts` | `packages/core/diff-paths.ts` (`unquoteGitPath`, `parseDiffGitHeader`, the path-line parsers, `isContentlessBinaryPatch`), cut down |
+| `src/diff/anchor.ts` | `packages/ui/utils/codeAnnotationAnchor.ts` (`patchSideLines`, `readAnchor`, `anchorStillMatches`); roast adds moving a thread when the match is unique |
+| `src/diff/git.ts` | `packages/shared/review-core.ts` (`GIT_COLOR_FREE_ARGS`, `getDefaultBranch`, the `since-base`, `uncommitted` and `staged` cases of `runGitDiff`, `getWorkingTreeDiffFromBase`, untracked-file diffs, `removeTrackedDeletions`, `getEmptyTreeSha`), cut down to plain git |
+| `src/diff/target.ts` (`parsePRUrl`) | `packages/shared/pr-types.ts` (the GitHub branch of `parsePRUrl`) |
+| `src/diff/session.ts` (`prBranches`) | `packages/shared/pr-github.ts` (the `gh pr view --json` call from `fetchGhPR`), cut down to the two branch names |
 
 ## Bundled libraries
 
