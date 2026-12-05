@@ -46,12 +46,23 @@ function matchLink(s: string, i: number): { labelEnd: number; href: string; end:
   return { labelEnd: j, href, end: close + 1 };
 }
 
-/** Links that may be followed: web, mail, in-page and relative. */
-export function safeHref(href: string): string | null {
+/**
+ * What a link in the reviewed file does in the tab:
+ * - `anchor`: a heading on this page (`#rollout`); scrolls there.
+ * - `external`: web or mail; opens in a new tab.
+ * - `file`: a path relative to the file (`./plan.md`, `/docs/a.md#x`): roast
+ *   doesn't serve it, so the tab shows the target and doesn't follow it.
+ * - `blocked`: any other scheme (`javascript:`, `data:`, ...); never followed.
+ */
+export type LinkKind = { kind: "anchor"; fragment: string } | { kind: "external"; href: string } | { kind: "file"; href: string } | { kind: "blocked" };
+
+export function linkKind(href: string): LinkKind {
   const h = href.trim();
-  if (/^(https?:|mailto:)/i.test(h)) return h;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return null;
-  return h;
+  if (h.startsWith("#")) return { kind: "anchor", fragment: h.slice(1) };
+  if (/^(https?:|mailto:)/i.test(h)) return { kind: "external", href: h };
+  // `//host/x` is a web link without its scheme: not a file either.
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h) || h.startsWith("//")) return { kind: "blocked" };
+  return { kind: "file", href: h };
 }
 
 export function parseInline(s: string, base = 0): Inline[] {

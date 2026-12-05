@@ -1,12 +1,17 @@
-// The Submit button, with what it will do in a tooltip. Written for roast
-// (Plannotator's Tooltip wraps a Base UI dependency roast doesn't carry).
+// The Submit button, with what it will do in a tooltip (ui/tooltip.tsx, on
+// Radix). Written for roast.
 //
 // The tooltip shows on mouse hover and on keyboard focus. On touch, a long
 // press shows it (and doesn't submit), and so does tapping Submit while
 // there's nothing to send. Submit greys out with aria-disabled, not
-// `disabled`, so it stays focusable and the hint stays reachable.
+// `disabled`, so it stays focusable and the hint stays reachable: the button
+// is described by the hint at all times (a hidden copy), and the tooltip
+// draws it. A press that sends plays a short ring.
 
 import { useEffect, useId, useRef, useState } from "react";
+import { cn } from "@/lib/utils.ts";
+import { Button } from "./ui/button.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 
 interface Props {
   label: string;
@@ -17,17 +22,24 @@ interface Props {
 
 const LONG_PRESS_MS = 450;
 const TOUCH_SHOW_MS = 2500;
+const PRESSED_MS = 600;
 
 export function SubmitButton({ label, disabled, hint, onSubmit }: Props) {
-  const id = useId();
+  const hintId = useId();
   const [shown, setShown] = useState(false);
+  const [pressed, setPressed] = useState(false);
   const press = useRef<{ timer: number; long: boolean } | null>(null);
   const hideTimer = useRef(0);
+  const pressTimer = useRef(0);
 
-  useEffect(() => () => {
-    window.clearTimeout(hideTimer.current);
-    if (press.current) window.clearTimeout(press.current.timer);
-  }, []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(hideTimer.current);
+      window.clearTimeout(pressTimer.current);
+      if (press.current) window.clearTimeout(press.current.timer);
+    },
+    [],
+  );
 
   /** Shows the tooltip for a while: touch has no hover to end it. */
   const flash = () => {
@@ -40,52 +52,54 @@ export function SubmitButton({ label, disabled, hint, onSubmit }: Props) {
   };
 
   return (
-    <span
-      className="relative inline-flex shrink-0"
-      onPointerEnter={(e) => e.pointerType === "mouse" && setShown(true)}
-      onPointerLeave={(e) => e.pointerType === "mouse" && setShown(false)}
-    >
-      <button
-        type="button"
-        data-submit
-        aria-disabled={disabled || undefined}
-        aria-describedby={id}
-        onFocus={(e) => e.currentTarget.matches(":focus-visible") && setShown(true)}
-        onBlur={() => setShown(false)}
-        onKeyDown={(e) => e.key === "Escape" && setShown(false)}
-        onPointerDown={(e) => {
-          if (e.pointerType === "mouse") return;
-          endPress();
-          const p = { timer: 0, long: false };
-          p.timer = window.setTimeout(() => {
-            p.long = true;
-            flash();
-          }, LONG_PRESS_MS);
-          press.current = p;
-        }}
-        onPointerUp={endPress}
-        onPointerCancel={endPress}
-        onContextMenu={(e) => press.current?.long && e.preventDefault()}
-        onClick={() => {
-          const long = press.current?.long ?? false;
-          press.current = null;
-          if (long) return; // a long press shows the hint, it doesn't submit
-          if (disabled) return flash();
-          setShown(false);
-          onSubmit();
-        }}
-        className="rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-[0.82rem] font-semibold whitespace-nowrap text-[var(--on-accent)] shadow-sm transition-opacity select-none aria-disabled:cursor-not-allowed aria-disabled:opacity-35"
-      >
-        {label}
-      </button>
-      <span
-        id={id}
-        role="tooltip"
-        hidden={!shown}
-        className="absolute top-full right-0 z-50 mt-2 w-max max-w-[min(18rem,calc(100vw-2rem))] rounded-md border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.75rem] leading-snug text-[var(--ink-soft)] shadow-lg"
-      >
+    <Tooltip open={shown} onOpenChange={setShown}>
+      {/* The tooltip hangs off a wrapper, so the button's own description stays the hint alone. */}
+      <TooltipTrigger asChild>
+        <span className="inline-flex shrink-0">
+          <Button
+            data-submit
+            aria-disabled={disabled || undefined}
+            aria-describedby={hintId}
+            onPointerDown={(e) => {
+              if (e.pointerType === "mouse") return;
+              endPress();
+              const p = { timer: 0, long: false };
+              p.timer = window.setTimeout(() => {
+                p.long = true;
+                flash();
+              }, LONG_PRESS_MS);
+              press.current = p;
+            }}
+            onPointerUp={endPress}
+            onPointerCancel={endPress}
+            onContextMenu={(e) => press.current?.long && e.preventDefault()}
+            onClick={(e) => {
+              const long = press.current?.long ?? false;
+              press.current = null;
+              // A long press, or a tap on a greyed Submit, shows the hint: keep it open.
+              if (long) return e.preventDefault();
+              if (disabled) {
+                e.preventDefault();
+                return flash();
+              }
+              setPressed(false);
+              requestAnimationFrame(() => setPressed(true));
+              window.clearTimeout(pressTimer.current);
+              pressTimer.current = window.setTimeout(() => setPressed(false), PRESSED_MS);
+              onSubmit();
+            }}
+            className={cn("px-3.5 font-semibold", pressed && "roast-pressed")}
+          >
+            {label}
+          </Button>
+          <span id={hintId} hidden={!shown} className="sr-only">
+            {hint}
+          </span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="end">
         {hint}
-      </span>
-    </span>
+      </TooltipContent>
+    </Tooltip>
   );
 }

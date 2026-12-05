@@ -13,10 +13,10 @@
 import type { DiffFile } from "../../../src/shared/api.ts";
 
 const LETTERS: Record<DiffFile["status"], { letter: string; title: string; className: string }> = {
-  added: { letter: "A", title: "Added file", className: "font-semibold text-[var(--ok-ink)]" },
-  deleted: { letter: "D", title: "Deleted file", className: "font-semibold text-[var(--warn)]" },
-  renamed: { letter: "R", title: "Renamed file", className: "font-semibold text-[var(--agent)]" },
-  modified: { letter: "M", title: "Modified file", className: "font-medium text-[var(--muted)]" },
+  added: { letter: "A", title: "Added file", className: "font-semibold text-ok-foreground" },
+  deleted: { letter: "D", title: "Deleted file", className: "font-semibold text-destructive" },
+  renamed: { letter: "R", title: "Renamed file", className: "font-semibold text-agent" },
+  modified: { letter: "M", title: "Modified file", className: "font-medium text-muted-foreground" },
 };
 
 /** The status letter, its tooltip and its colour. A rename's tooltip names the old path. */
@@ -28,7 +28,7 @@ export function fileStatus(status: DiffFile["status"], oldPath?: string): { lett
 export function ChangeLetter({ file }: { file: Pick<DiffFile, "status" | "oldPath"> }) {
   const meta = fileStatus(file.status, file.oldPath);
   return (
-    <span className="w-3.5 shrink-0 text-center font-mono text-[0.75rem] leading-none" data-change-letter="">
+    <span className="w-3.5 shrink-0 text-center font-mono text-xs leading-none" data-change-letter="">
       <span className={meta.className} title={meta.title}>
         {meta.letter}
       </span>
@@ -39,9 +39,9 @@ export function ChangeLetter({ file }: { file: Pick<DiffFile, "status" | "oldPat
 export function Counts({ additions, deletions, className = "" }: { additions: number; deletions: number; className?: string }) {
   return (
     <span className={`shrink-0 whitespace-nowrap font-mono tabular-nums ${className}`} title={`${additions} added, ${deletions} removed`}>
-      {additions > 0 && <span className="text-[var(--ok-ink)]">+{additions}</span>}
+      {additions > 0 && <span className="text-ok-foreground">+{additions}</span>}
       {additions > 0 && deletions > 0 && " "}
-      {deletions > 0 && <span className="text-[var(--warn)]">−{deletions}</span>}
+      {deletions > 0 && <span className="text-destructive">−{deletions}</span>}
     </span>
   );
 }
@@ -52,12 +52,12 @@ export function FilePath({ path }: { path: string }) {
   if (slash === -1) return <span className="truncate">{path}</span>;
   return (
     <span className="flex min-w-0 items-center">
-      <span className="truncate text-[var(--ink-soft)]">{path.slice(0, slash)}</span>
+      <span className="truncate text-soft-foreground">{path.slice(0, slash)}</span>
       <span className="max-w-full shrink-0 truncate">{path.slice(slash)}</span>
     </span>
   );
 }
 
 export function BinaryNotice() {
-  return <div className="px-4 py-2.5 text-[0.8rem] text-[var(--muted)]">Binary file, content not shown. Comment on the whole file instead.</div>;
+  return <div className="px-4 py-2.5 text-[13px] text-muted-foreground">Binary file, content not shown. Comment on the whole file instead.</div>;
 }

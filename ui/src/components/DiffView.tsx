@@ -40,6 +40,9 @@ import { rowOf, useGutterDrag } from "../lib/gutterDrag.ts";
 import { canHighlight, type Piece } from "../lib/highlight.ts";
 import { BinaryNotice, ChangeLetter, Counts, FilePath } from "./DiffBits.tsx";
 import { Pieces } from "./Pieces.tsx";
+import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
+import { Tip } from "./ui/tooltip.tsx";
 import "./diff.css";
 
 export interface DiffViewProps {
@@ -68,10 +71,10 @@ export function DiffView({ diff, session, threads, focusId, onFocus, pending, on
   const rows = useMemo(() => files.map((f) => diffRows(f.patch)), [files]);
   const open = useMemo(() => openByPath(threads), [threads]);
   const rootRef = useRef<HTMLDivElement>(null);
-  const listRef = useRef<HTMLDetailsElement>(null);
+  const [listOpen, setListOpen] = useState(false);
 
   const jump = (i: number) => {
-    if (listRef.current) listRef.current.open = false;
+    setListOpen(false);
     document.getElementById(fileId(i))?.scrollIntoView({ block: "start", behavior: "smooth" });
   };
 
@@ -101,23 +104,25 @@ export function DiffView({ diff, session, threads, focusId, onFocus, pending, on
     <div ref={rootRef} className="diff-review min-w-0 xl:grid xl:grid-cols-[minmax(0,230px)_minmax(0,1fr)] xl:gap-6">
       <nav className="hidden xl:block" aria-label="Changed files">
         <div className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pb-6">
-          <h2 className="mb-2 flex items-baseline justify-between px-2 text-[0.8rem] font-semibold uppercase tracking-wider text-[var(--ink-soft)]">
-            Files <Counts additions={sum.additions} deletions={sum.deletions} className="text-[0.72rem] font-normal normal-case tracking-normal" />
+          <h2 className="mb-2 flex items-baseline justify-between px-2 text-[13px] font-semibold text-foreground">
+            Files <Counts additions={sum.additions} deletions={sum.deletions} className="text-[11px] font-normal" />
           </h2>
           {list}
         </div>
       </nav>
       <div className="min-w-0 space-y-5" onMouseUp={() => requestAnimationFrame(readSelection)} onKeyUp={(e) => e.shiftKey && readSelection()}>
-        <details ref={listRef} className="diff-filelist rounded-lg border border-[var(--line)] bg-[var(--surface)] xl:hidden">
-          <summary className="flex cursor-pointer items-center gap-2 px-3 py-2 text-[0.82rem] text-[var(--ink-soft)]">
-            <ChevronRight size={14} className="diff-filelist-chevron transition-transform" />
-            <span className="font-medium text-[var(--ink)]">
+        <Collapsible open={listOpen} onOpenChange={setListOpen} className="diff-filelist rounded-lg border border-border bg-card shadow-xs xl:hidden">
+          <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-soft-foreground outline-none hover:bg-accent/60 focus-visible:ring-[3px] focus-visible:ring-ring/45">
+            <ChevronRight className={`size-3.5 transition-transform duration-200 ease-out ${listOpen ? "rotate-90" : ""}`} />
+            <span className="font-medium text-foreground">
               {files.length} file{files.length === 1 ? "" : "s"} changed
             </span>
-            <Counts additions={sum.additions} deletions={sum.deletions} className="ml-auto text-[0.75rem]" />
-          </summary>
-          <div className="border-t border-[var(--line)] p-1.5">{list}</div>
-        </details>
+            <Counts additions={sum.additions} deletions={sum.deletions} className="ml-auto text-xs" />
+          </CollapsibleTrigger>
+          <CollapsibleContent open={listOpen}>
+            <div className="border-t border-border p-1.5">{list}</div>
+          </CollapsibleContent>
+        </Collapsible>
         {files.map((file, i) => (
           <DiffFileCard
             key={file.path}
@@ -161,19 +166,19 @@ function FileList({ files, open, onJump }: { files: DiffFile[]; open: Map<string
               type="button"
               onClick={() => onJump(i)}
               title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[0.76rem] text-[var(--ink)] hover:bg-[var(--hover)]"
+              className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] text-foreground outline-none transition-colors hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/45"
             >
               <ChangeLetter file={f} />
               <span className="flex min-w-0 flex-1 font-mono">
                 <FilePath path={f.path} />
               </span>
               {n > 0 && (
-                <span className="flex shrink-0 items-center gap-0.5 text-[0.7rem] font-medium text-[var(--hl-strong)]" title={`${n} open thread${n === 1 ? "" : "s"}`}>
-                  <MessageSquare size={11} />
+                <span className="flex shrink-0 items-center gap-0.5 text-[11px] font-medium text-highlight" title={`${n} open thread${n === 1 ? "" : "s"}`}>
+                  <MessageSquare className="size-3" />
                   {n}
                 </span>
               )}
-              <Counts additions={f.additions} deletions={f.deletions} className="text-[0.7rem]" />
+              <Counts additions={f.additions} deletions={f.deletions} className="text-[11px]" />
             </button>
           </li>
         );
@@ -253,45 +258,41 @@ function DiffFileCard({ index, file, rows, session, threads, open, focusId, onFo
     <section
       id={fileId(index)}
       data-diff-path={file.path}
-      className={`diff-file rounded-lg border bg-[var(--surface)] ${wholePending || fileFocused ? "border-[var(--hl-strong)] shadow-[0_0_0_3px_var(--ring)]" : "border-[var(--line)]"}`}
+      className={`diff-file rounded-lg border bg-card shadow-xs transition-[border-color,box-shadow] duration-200 ease-out ${wholePending || fileFocused ? "border-highlight shadow-[0_0_0_3px_var(--highlight-glow)]" : "border-border"}`}
     >
-      <header className="diff-file-head flex items-center gap-2 border-b border-[var(--line)] px-3 py-2">
+      <header className="diff-file-head flex min-h-11 items-center gap-2 border-b border-border bg-muted/40 px-3 py-1.5">
         <ChangeLetter file={file} />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[0.8rem] text-[var(--ink)]" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[12.5px] text-foreground" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}>
           {file.oldPath && (
             <span className="hidden min-w-0 items-center gap-1.5 sm:flex">
-              <span className="flex min-w-0 text-[var(--muted)] line-through decoration-[var(--line)]">
+              <span className="flex min-w-0 text-muted-foreground line-through decoration-border">
                 <FilePath path={file.oldPath} />
               </span>
-              <span className="shrink-0 text-[var(--muted)]">→</span>
+              <span className="shrink-0 text-muted-foreground">→</span>
             </span>
           )}
           <FilePath path={file.path} />
         </span>
         {open > 0 && (
-          <span className="flex shrink-0 items-center gap-0.5 text-[0.72rem] font-medium text-[var(--hl-strong)]" title={`${open} open thread${open === 1 ? "" : "s"}`}>
-            <MessageSquare size={12} />
+          <span className="flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-highlight" title={`${open} open thread${open === 1 ? "" : "s"}`}>
+            <MessageSquare className="size-3" />
             {open}
           </span>
         )}
-        <Counts additions={file.additions} deletions={file.deletions} className="text-[0.75rem]" />
-        <button
-          type="button"
-          title="Comment on the whole file"
-          aria-label={`Comment on ${file.path}`}
-          onClick={(e) => onLines(wholeFileAnchor(file.path), e.currentTarget.getBoundingClientRect())}
-          className="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[0.75rem] font-medium text-[var(--ink-soft)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
-        >
-          <MessageSquarePlus size={13} />
-          <span className="hidden sm:inline">Comment on file</span>
-        </button>
+        <Counts additions={file.additions} deletions={file.deletions} className="text-xs" />
+        <Tip label="Comment on the whole file">
+          <Button variant="ghost" size="sm" aria-label={`Comment on ${file.path}`} onClick={(e) => onLines(wholeFileAnchor(file.path), e.currentTarget.getBoundingClientRect())} className="-mr-1 px-2">
+            <MessageSquarePlus />
+            <span className="hidden sm:inline">Comment on file</span>
+          </Button>
+        </Tip>
       </header>
       {file.binary ? (
         <BinaryNotice />
       ) : rows === null ? (
-        <div className="px-4 py-2.5 text-[0.8rem] text-[var(--muted)]">roast can't draw this file's patch. Comment on the whole file instead.</div>
+        <div className="px-4 py-3 text-[13px] text-muted-foreground">roast can't draw this file's patch. Comment on the whole file instead.</div>
       ) : rows.length === 0 ? (
-        <div className="px-4 py-2.5 text-[0.8rem] text-[var(--muted)]">No line changes.</div>
+        <div className="px-4 py-3 text-[13px] text-muted-foreground">No line changes.</div>
       ) : (
         <div
           ref={bodyRef}
@@ -396,16 +397,17 @@ export function locateInDiff(t: Thread | null): { rects: DOMRect[]; exact: boole
  */
 export function ShowCurrentCode({ anchor, onPick }: { anchor: Anchor; onPick: () => void }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="link"
+      size="xs"
       onClick={() => {
         flashInDiff(anchor);
         onPick();
       }}
-      className="mt-1 flex items-center gap-1 text-[0.72rem] font-medium text-[var(--agent)] underline decoration-dotted underline-offset-2 hover:decoration-solid"
+      className="mt-1 ml-1.5 h-5 px-1 text-agent underline decoration-dotted underline-offset-2 hover:decoration-solid"
     >
-      <ArrowDownRight size={12} /> Show the code now
-    </button>
+      <ArrowDownRight className="size-3" /> Show the code now
+    </Button>
   );
 }
 

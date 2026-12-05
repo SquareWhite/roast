@@ -3,11 +3,17 @@
 // size, redo, clear or save. roast adds the box tool and, for PDFs, a text
 // tool that leaves the page to plain text selection.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
+// Built from shadcn/ui pieces: the tools and the colours are toggle groups
+// (one pressed, arrow keys move), each with a tooltip.
 
 import type { FC } from "react";
+import { Button } from "../ui/button.tsx";
+import { Separator } from "../ui/separator.tsx";
+import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group.tsx";
+import { Tip } from "../ui/tooltip.tsx";
 import { COLORS, COLOR_NAMES, type Tool } from "./types.ts";
 
-const icon = "h-4 w-4";
+const icon = "size-4";
 
 const TextIcon = () => (
   <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
@@ -70,57 +76,51 @@ interface Props {
   onToolChange: (tool: PageTool) => void;
   onColorChange: (color: string) => void;
   onUndo: () => void;
+  /** What the picked tool does, in the bar's last slot. */
+  hint?: string;
 }
 
-export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo }: Props) {
+export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint }: Props) {
   return (
-    <div className="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-lg border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 shadow-sm" role="toolbar" aria-label="Marking tools">
-      <div className="flex items-center gap-1">
+    <div className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur" role="toolbar" aria-label="Marking tools">
+      <ToggleGroup type="single" value={tool} onValueChange={(v) => v && onToolChange(v as PageTool)} aria-label="Tool">
         {TOOLS.filter((t) => withText || t.id !== "text").map(({ id, icon: Icon, label }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => onToolChange(id)}
-            title={label}
-            aria-label={label}
-            aria-pressed={tool === id}
-            className={`rounded p-1.5 transition-colors ${
-              tool === id ? "bg-[var(--accent)] text-[var(--on-accent)]" : "text-[var(--ink-soft)] hover:bg-[var(--hover)] hover:text-[var(--ink)]"
-            }`}
-          >
-            <Icon />
-          </button>
+          <Tip key={id} label={label} side="bottom">
+            <ToggleGroupItem value={id} aria-label={label}>
+              <Icon />
+            </ToggleGroupItem>
+          </Tip>
         ))}
-      </div>
+      </ToggleGroup>
 
-      <div className="h-5 w-px bg-[var(--line)]" />
+      <Separator orientation="vertical" className="!h-5" />
 
-      <div className="flex items-center gap-1">
+      <ToggleGroup type="single" value={color} onValueChange={(v) => v && onColorChange(v)} aria-label="Colour" className="px-0.5">
         {COLORS.map((c) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => onColorChange(c)}
-            aria-label={`Colour: ${COLOR_NAMES[c] ?? c}`}
-            aria-pressed={color === c}
-            className={`h-5 w-5 rounded-full border-2 transition-transform ${color === c ? "scale-110 border-[var(--ink)]" : "border-transparent hover:scale-105"}`}
-            style={{ backgroundColor: c }}
-          />
+          <Tip key={c} label={COLOR_NAMES[c] ?? c} side="bottom">
+            <ToggleGroupItem
+              value={c}
+              aria-label={`Colour: ${COLOR_NAMES[c] ?? c}`}
+              className="group/swatch size-7 data-[state=on]:bg-transparent data-[state=on]:shadow-none hover:bg-accent"
+            >
+              <span
+                className="size-4 rounded-full ring-offset-2 ring-offset-card transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-foreground/70"
+                style={{ backgroundColor: c }}
+              />
+            </ToggleGroupItem>
+          </Tip>
         ))}
-      </div>
+      </ToggleGroup>
 
-      <div className="h-5 w-px bg-[var(--line)]" />
+      <Separator orientation="vertical" className="!h-5" />
 
-      <button
-        type="button"
-        onClick={onUndo}
-        disabled={!canUndo}
-        title="Undo the last mark"
-        aria-label="Undo"
-        className={`rounded p-1.5 transition-colors ${canUndo ? "text-[var(--ink-soft)] hover:bg-[var(--hover)] hover:text-[var(--ink)]" : "cursor-not-allowed text-[var(--muted)] opacity-40"}`}
-      >
-        <UndoIcon />
-      </button>
+      <Tip label="Undo the last mark" side="bottom">
+        <Button variant="ghost" size="icon" onClick={onUndo} disabled={!canUndo} aria-label="Undo" className="disabled:pointer-events-auto disabled:cursor-not-allowed">
+          <UndoIcon />
+        </Button>
+      </Tip>
+
+      {hint && <span className="max-w-[44ch] px-2 py-1 text-xs leading-snug text-muted-foreground">{hint}</span>}
     </div>
   );
 }

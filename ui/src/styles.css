@@ -1,63 +1,270 @@
 @import "tailwindcss" source(".");
+@import "tw-animate-css";
 
+/*
+ * roast's theme, as shadcn/ui CSS variables (https://ui.shadcn.com, MIT):
+ * warm paper neutrals, one rust accent (`--primary`), the agent's blue.
+ * shadcn's `--accent` is the quiet hover fill, not the brand colour.
+ * Light and dark follow the system (prefers-color-scheme).
+ */
 :root {
-  --bg: #faf8f5;
-  --surface: #ffffff;
-  --band: #f3efe9;
-  --ink: #23201c;
-  --ink-soft: #5a534b;
-  --muted: #8f877d;
-  --line: #e6e0d8;
-  --hover: #f1ece5;
-  --accent: #96461a;
-  --ring: rgb(217 119 6 / 0.22);
-  --hl-strong: #d97706;
+  --radius: 0.625rem;
+  --background: #faf8f5;
+  --foreground: #23201c;
+  --card: #ffffff;
+  --card-foreground: #23201c;
+  --popover: #ffffff;
+  --popover-foreground: #23201c;
+  --primary: #96461a;
+  --primary-foreground: #ffffff;
+  --secondary: #f1ece5;
+  --secondary-foreground: #3b352f;
+  --muted: #f3efe9;
+  --muted-foreground: #6f675d;
+  --soft-foreground: #554e46;
+  --accent: #f1ece5;
+  --accent-foreground: #23201c;
+  --destructive: #a1452b;
+  --border: #e6e0d8;
+  --input: #dcd5cb;
+  --ring: #b0612c;
+  --link: #96461a;
+  /* A passage with a thread, and the glow round its focused card. */
+  --highlight: #d97706;
+  --highlight-glow: rgb(217 119 6 / 0.2);
   --agent: #2f6f8f;
+  --agent-foreground: #ffffff;
   --agent-soft: rgb(47 111 143 / 0.2);
-  --draft-bg: #fbefd6;
-  --draft-ink: #85560a;
-  --ok-bg: #e4f1e6;
-  --ok-ink: #2f6b3a;
-  --warn: #a1452b;
-  --code-bg: #f3f0eb;
-  --on-accent: #ffffff;
-  --on-agent: #ffffff;
+  --draft: #fbefd6;
+  --draft-foreground: #85560a;
+  --ok: #e4f1e6;
+  --ok-foreground: #2f6b3a;
+  --code: #f3f0eb;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #161513;
-    --surface: #1f1d1a;
-    --band: #1c1a17;
-    --ink: #ebe6df;
-    --ink-soft: #b8b0a5;
-    --muted: #857d72;
-    --line: #35312c;
-    --hover: #2a2723;
-    --accent: #c0662a;
-    --ring: rgb(245 158 11 / 0.25);
-    --hl-strong: #f59e0b;
+    --background: #161513;
+    --foreground: #ebe6df;
+    --card: #1f1d1a;
+    --card-foreground: #ebe6df;
+    --popover: #23211e;
+    --popover-foreground: #ebe6df;
+    --primary: #b35a22;
+    --primary-foreground: #ffffff;
+    --secondary: #2a2723;
+    --secondary-foreground: #ddd6cc;
+    --muted: #1c1a17;
+    --muted-foreground: #968e83;
+    --soft-foreground: #b8b0a5;
+    --accent: #2a2723;
+    --accent-foreground: #ebe6df;
+    --destructive: #e0866d;
+    --border: #35312c;
+    --input: #403b35;
+    --ring: #d07a3c;
+    --link: #d98a52;
+    --highlight: #f59e0b;
+    --highlight-glow: rgb(245 158 11 / 0.22);
     --agent: #7fbad6;
+    --agent-foreground: #10202a;
     --agent-soft: rgb(127 186 214 / 0.2);
-    --draft-bg: #3a2e14;
-    --draft-ink: #f2c66d;
-    --ok-bg: #1f3324;
-    --ok-ink: #8fd19e;
-    --warn: #f0a08a;
-    --code-bg: #24221f;
-    --on-accent: #ffffff;
-    --on-agent: #10202a;
+    --draft: #3a2e14;
+    --draft-foreground: #f2c66d;
+    --ok: #1f3324;
+    --ok-foreground: #8fd19e;
+    --code: #24221f;
     color-scheme: dark;
   }
 }
 
-html,
-body {
-  background: var(--bg);
-  color: var(--ink);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased;
+@theme inline {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-soft-foreground: var(--soft-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-highlight: var(--highlight);
+  --color-highlight-glow: var(--highlight-glow);
+  --color-agent: var(--agent);
+  --color-agent-foreground: var(--agent-foreground);
+  --color-draft: var(--draft);
+  --color-draft-foreground: var(--draft-foreground);
+  --color-ok: var(--ok);
+  --color-ok-foreground: var(--ok-foreground);
+  --color-code: var(--code);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html,
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection {
+    background: rgb(59 130 246 / 0.22);
+  }
+}
+
+/* ---- motion ---- */
+
+/* A message, a badge or a status line that just arrived: fades up 4px. */
+@utility roast-arrive {
+  animation: roast-arrive 220ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes roast-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* A draft that just went to the agent: a short wash of the agent's colour. */
+@utility roast-sent {
+  animation: roast-sent 900ms ease-out;
+}
+@keyframes roast-sent {
+  0%,
+  20% {
+    background-color: var(--agent-soft);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+/* Submit, just pressed: a ring spreads out and fades. */
+@utility roast-pressed {
+  animation: roast-pressed 600ms ease-out;
+}
+@keyframes roast-pressed {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 45%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+/* Text the agent is busy behind: a light sweep across it. */
+@utility roast-shimmer {
+  background: linear-gradient(100deg, currentColor 40%, color-mix(in srgb, currentColor 35%, transparent) 50%, currentColor 60%) 0 0 / 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: roast-shimmer 2.2s linear infinite;
+}
+@keyframes roast-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+/* A loading placeholder: a soft band of light passing over it. */
+@utility roast-shimmer-bg {
+  background-image: linear-gradient(90deg, transparent 30%, color-mix(in srgb, var(--card) 70%, transparent) 50%, transparent 70%);
+  background-size: 250% 100%;
+  background-repeat: no-repeat;
+  animation: roast-shimmer 1.6s linear infinite;
+}
+
+/* The "working" dots. */
+.roast-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.roast-dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.3;
+  animation: roast-dot 1.2s ease-in-out infinite;
+}
+.roast-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.roast-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes roast-dot {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  40% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+
+/* The focused passage, once: a ring that fades out over its lines (lib/pulse.ts). */
+.roast-pulse {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 3px;
+  animation: roast-pulse 650ms ease-out forwards;
+}
+@keyframes roast-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--highlight) 55%, transparent);
+    background: color-mix(in srgb, var(--highlight) 22%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 6px transparent;
+    background: transparent;
+  }
+}
+
+/* Reduced motion: nothing moves; everything appears and goes at once. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .roast-dots i {
+    opacity: 0.6;
+  }
+  .roast-pulse {
+    display: none;
+  }
 }
 
 /* Highlights (CSS Custom Highlight API). Colours are literal: older engines don't resolve variables here. */
@@ -99,7 +306,7 @@ body {
   font-family: Charter, "Bitstream Charter", "Sitka Text", Cambria, Georgia, serif;
   font-size: 1.0625rem;
   line-height: 1.7;
-  color: var(--ink);
+  color: var(--foreground);
   overflow-wrap: anywhere;
 }
 .doc > :first-child,
@@ -124,7 +331,7 @@ body {
 .doc h2 {
   font-size: 1.4rem;
   padding-bottom: 0.25em;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--border);
 }
 .doc h3 {
   font-size: 1.15rem;
@@ -138,7 +345,7 @@ body {
   margin: 0 0 1em;
 }
 .doc a {
-  color: var(--accent);
+  color: var(--link);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 2px;
@@ -149,22 +356,22 @@ body {
 .doc code {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.86em;
-  background: var(--code-bg);
+  background: var(--code);
   border-radius: 4px;
   padding: 0.1em 0.3em;
 }
 .doc blockquote {
   margin: 0 0 1em;
   padding: 0.1em 0 0.1em 1em;
-  border-left: 3px solid var(--line);
-  color: var(--ink-soft);
+  border-left: 3px solid var(--border);
+  color: var(--soft-foreground);
 }
 .doc blockquote p:last-child {
   margin-bottom: 0;
 }
 .doc hr {
   border: 0;
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--border);
   margin: 2em 0;
 }
 
@@ -177,7 +384,7 @@ body {
   flex: none;
   min-width: 1.2rem;
   text-align: right;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
 .doc-li-marker::before {
@@ -186,7 +393,7 @@ body {
 .doc-li input[type="checkbox"] {
   flex: none;
   margin-top: 0.45em;
-  accent-color: var(--accent);
+  accent-color: var(--primary);
 }
 .doc-li-body {
   min-width: 0;
@@ -202,8 +409,8 @@ body {
 .doc-code pre {
   margin: 0;
   padding: 0.85em 1em;
-  background: var(--code-bg);
-  border: 1px solid var(--line);
+  background: var(--code);
+  border: 1px solid var(--border);
   border-radius: 8px;
   overflow-x: auto;
   font-size: 0.85rem;
@@ -219,7 +426,7 @@ body {
   top: 0.4em;
   right: 0.7em;
   font: 0.68rem ui-sans-serif, system-ui, sans-serif;
-  color: var(--muted);
+  color: var(--muted-foreground);
   text-transform: lowercase;
   pointer-events: none;
 }
@@ -228,11 +435,13 @@ body {
 }
 .doc-frontmatter pre,
 .doc-html pre {
-  color: var(--ink-soft);
+  color: var(--soft-foreground);
 }
 
+/* A table wider than the doc column scrolls inside its wrapper, never the page. */
 .doc-table-wrap {
   overflow-x: auto;
+  max-width: 100%;
   margin: 0 0 1.1em;
 }
 .doc table {
@@ -242,14 +451,57 @@ body {
 }
 .doc th,
 .doc td {
-  border: 1px solid var(--line);
+  position: relative;
+  border: 1px solid var(--border);
   padding: 0.35em 0.75em;
   text-align: left;
   vertical-align: top;
+  min-width: 5.5rem;
 }
 .doc th {
   font-weight: 650;
-  background: var(--band);
+  background: var(--muted);
+}
+/* Until resized: a number, a date or a word or two stays on one line; a sentence gets room first. */
+.doc table:not([data-resized]) .doc-cell-short {
+  white-space: nowrap;
+}
+.doc table:not([data-resized]) .doc-cell-long {
+  min-width: 14rem;
+}
+/* Resized (fixed layout): the user's widths rule, long words break to fit. */
+.doc table[data-resized] th,
+.doc table[data-resized] td {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Column resize handle on a header cell's right edge: a line shows on hover and while dragging. */
+.doc-col-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -1px;
+  width: 7px;
+  cursor: col-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  z-index: 1;
+}
+.doc-col-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color 0.12s;
+}
+.doc-col-handle:hover::after,
+.doc-col-handle.is-dragging::after {
+  background: var(--primary);
 }
 
 /* Source lines in the margin, on hover (wide screens only). */
@@ -263,7 +515,7 @@ body {
     right: calc(100% + 1.1rem);
     top: 0.35em;
     font: 0.68rem/1 ui-monospace, Menlo, monospace;
-    color: var(--muted);
+    color: var(--muted-foreground);
     white-space: nowrap;
     pointer-events: none;
   }
@@ -308,9 +560,9 @@ body {
   font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font-size: 0.82rem;
   line-height: 1.6;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 8px;
   padding: 0.6em 0;
   tab-size: 4;
@@ -329,7 +581,7 @@ body {
   margin-right: 0.9em;
   text-align: right;
   color: var(--ln-ink);
-  border-right: 1px solid var(--line);
+  border-right: 1px solid var(--border);
   font-variant-numeric: tabular-nums;
   user-select: none;
   -webkit-user-select: none;
@@ -339,12 +591,12 @@ body {
   content: attr(data-ln);
 }
 .code-ln:hover {
-  color: var(--accent);
+  color: var(--primary);
 }
 .code-row.is-marked .code-ln {
-  color: var(--accent);
+  color: var(--primary);
   background: var(--mark-bg);
-  border-right-color: var(--hl-strong);
+  border-right-color: var(--highlight);
 }
 .code-text {
   flex: 1;
@@ -361,7 +613,7 @@ body {
 /* Syntax colours (highlight.js classes): code files and markdown fences. */
 :is(.code-view, .doc-code pre) .hljs-comment,
 :is(.code-view, .doc-code pre) .hljs-quote {
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-style: italic;
 }
 :is(.code-view, .doc-code pre) .hljs-keyword,
@@ -420,47 +672,10 @@ body {
   font-style: italic;
 }
 :is(.code-view, .doc-code pre) .hljs-addition {
-  color: var(--ok-ink);
+  color: var(--ok-foreground);
 }
 :is(.code-view, .doc-code pre) .hljs-deletion {
-  color: var(--warn);
-}
-
-/* ---- the "working" dots ---- */
-
-.roast-dots {
-  display: inline-flex;
-  gap: 3px;
-}
-.roast-dots i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.3;
-  animation: roast-dot 1.4s ease-in-out infinite;
-}
-.roast-dots i:nth-child(2) {
-  animation-delay: 0.2s;
-}
-.roast-dots i:nth-child(3) {
-  animation-delay: 0.4s;
-}
-@keyframes roast-dot {
-  0%,
-  80%,
-  100% {
-    opacity: 0.25;
-  }
-  40% {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .roast-dots i {
-    animation: none;
-    opacity: 0.6;
-  }
+  color: var(--destructive);
 }
 
 /* ---- PDF pages and images (components/PagedView.tsx) ---- */
@@ -490,6 +705,16 @@ body {
   outline: 2.5px solid #d97706;
   outline-offset: 1px;
   background: rgb(245 158 11 / 0.12);
+  animation: roast-region-pulse 650ms ease-out;
+}
+/* A marked area just focused: a ring spreads out once. */
+@keyframes roast-region-pulse {
+  from {
+    box-shadow: 0 0 0 0 rgb(245 158 11 / 0.55);
+  }
+  to {
+    box-shadow: 0 0 0 10px rgb(245 158 11 / 0);
+  }
 }
 
 /*

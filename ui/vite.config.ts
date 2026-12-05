@@ -16,6 +16,8 @@ export default defineConfig(async ({ command }) => {
     root: here("."),
     base: "./",
     plugins,
+    // shadcn/ui's alias (components.json): `@/` is ui/src/.
+    resolve: { alias: { "@": here("./src") } },
     build: { outDir: here("../dist/ui"), emptyOutDir: true },
     server: { host: "127.0.0.1" },
   };

@@ -6,7 +6,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AtSign, Send } from "lucide-react";
 import { mentionsAgent } from "../../../src/shared/types.ts";
+import { cn } from "@/lib/utils.ts";
 import { isImeCompositionKey, isSubmitKey } from "../lib/submitKey.ts";
+import { Button } from "./ui/button.tsx";
+import { Kbd } from "./ui/kbd.tsx";
+import { Textarea } from "./ui/textarea.tsx";
 
 interface Props {
   /** Any mode can ask the agent: an edit that adds @agent sends the draft. */
@@ -35,9 +39,10 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
   const asks = mentionsAgent(text);
   const mention = mentionAt(text, caret);
 
+  // Grows with the text (for browsers without `field-sizing: content`), up to 320px.
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || CSS.supports?.("field-sizing", "content")) return;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
   }, [text]);
@@ -83,11 +88,12 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
     asks ? (offline ? "Ask agent when back" : "Ask agent now") : mode === "edit" ? "Save draft" : mode === "reply" ? "Add reply draft" : "Add draft";
 
   return (
-    <div className="relative">
-      <textarea
+    <div className="relative" data-comment-box>
+      <Textarea
         ref={ref}
         value={text}
         rows={2}
+        aria-label={mode === "reply" ? "Reply" : mode === "edit" ? "Edit draft" : "Comment"}
         placeholder={placeholder ?? (mode === "reply" ? "Reply… (@agent to ask now)" : "Comment… (@agent to ask now)")}
         onChange={(e) => {
           setText(e.target.value);
@@ -95,9 +101,7 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
         }}
         onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
         onKeyDown={onKey}
-        className={`block w-full resize-none rounded-md border bg-[var(--surface)] px-2.5 py-2 text-[0.9rem] leading-snug text-[var(--ink)] outline-none placeholder:text-[var(--muted)] focus:ring-2 ${
-          asks ? "border-[var(--agent)] focus:ring-[var(--agent-soft)]" : "border-[var(--line)] focus:ring-[var(--ring)]"
-        }`}
+        className={cn("max-h-80 min-h-[3.75rem]", asks && "border-agent/70 focus-visible:border-agent focus-visible:ring-agent/25")}
       />
       {mention !== null && (
         <button
@@ -106,38 +110,33 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
             e.preventDefault();
             pickMention();
           }}
-          className="absolute left-2 top-full z-20 mt-1 flex items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2 py-1 text-xs shadow-md"
+          className="roast-arrive absolute top-full left-2 z-20 mt-1 flex items-center gap-1.5 rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md outline-none hover:bg-accent"
         >
-          <AtSign size={12} className="text-[var(--agent)]" />
+          <AtSign className="size-3 text-agent" />
           <span className="font-medium">agent</span>
-          <span className="text-[var(--muted)]">ask now · Tab</span>
+          <span className="text-muted-foreground">ask now</span>
+          <Kbd>Tab</Kbd>
         </button>
       )}
-      <div className="mt-1.5 flex items-center justify-between gap-2">
-        <span className="flex min-w-0 flex-col text-[0.7rem] leading-snug text-[var(--muted)]">
-          <span>{asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : "Waits as a draft until Submit"}</span>
-          <span data-keys-hint className="text-[0.65rem] opacity-80">Enter to send · Shift+Enter for a new line</span>
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className={cn("min-w-0 text-[11.5px] leading-snug text-muted-foreground transition-colors duration-150", asks && "text-agent")}>
+          {asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : "Waits as a draft until Submit"}
         </span>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {onCancel && (
-            <button type="button" onClick={onCancel} className="rounded px-2 py-1 text-xs text-[var(--muted)] hover:text-[var(--ink)]">
+            <Button variant="ghost" size="xs" onClick={onCancel}>
               Cancel
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
-            onClick={send}
-            disabled={!text.trim()}
-            title="Enter"
-            className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-40 ${
-              asks ? "bg-[var(--agent)] text-[var(--on-agent)]" : "bg-[var(--accent)] text-[var(--on-accent)]"
-            }`}
-          >
-            {asks ? <AtSign size={12} /> : <Send size={12} />}
+          <Button variant={asks ? "agent" : "default"} size="xs" onClick={send} disabled={!text.trim()} className="px-2.5">
+            {asks ? <AtSign className="size-3" /> : <Send className="size-3" />}
             {label}
-          </button>
+          </Button>
         </div>
       </div>
+      <p data-keys-hint className="mt-1.5 text-[11px] leading-snug text-muted-foreground/90">
+        <Kbd>Enter</Kbd> to send · <Kbd>Shift+Enter</Kbd> for a new line
+      </p>
     </div>
   );
 }

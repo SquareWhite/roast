@@ -14,17 +14,20 @@ import { CodeView } from "./CodeView.tsx";
 import { DiffView, type DiffViewProps } from "./DiffView.tsx";
 import { Doc } from "./Doc.tsx";
 import type { Locate } from "./PagedView.tsx";
+import { PageSkeleton } from "./PageSkeleton.tsx";
 
 // Loaded on demand: a markdown or code review never downloads the page view (or pdf.js, which it loads in turn).
 const PagedView = lazy(() => import("./PagedView.tsx").then((m) => ({ default: m.PagedView })));
 
-const loading = <div className="py-16 text-center text-[var(--ink-soft)]">Loading…</div>;
+const loading = <PageSkeleton />;
 
 // --- Text kinds: markdown and code
 
 export interface TextFileViewProps {
   /** Unset in a state cached before file kinds existed: markdown. */
   kind: FileKind | undefined;
+  /** The reviewed file: the key a markdown table's column widths are kept under. */
+  path?: string;
   model: DocModel;
   /** The lines the comment being written covers, to mark them. Diffs: its file and side too. */
   pending: Anchor | null;
@@ -34,14 +37,14 @@ export interface TextFileViewProps {
   diffView?: Omit<DiffViewProps, "pending" | "onLines">;
 }
 
-export function TextFileView({ kind, model, pending, onLines, diffView }: TextFileViewProps) {
+export function TextFileView({ kind, path, model, pending, onLines, diffView }: TextFileViewProps) {
   switch (kind) {
     case "code":
       return <CodeView model={model} marked={pending} onLines={onLines} />;
     case "diff":
       return diffView ? <DiffView {...diffView} pending={pending} onLines={onLines} /> : null;
     default:
-      return <Doc model={model} />;
+      return <Doc model={model} path={path ?? null} />;
   }
 }
 

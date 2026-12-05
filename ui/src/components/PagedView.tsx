@@ -12,7 +12,7 @@
 // comment popover. Images are one page with no text layer.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { MessageSquare } from "lucide-react";
+import { ImageOff, MessageSquare } from "lucide-react";
 import type { StateResponse } from "../../../src/shared/api.ts";
 import type { Anchor, Rect, Thread } from "../../../src/shared/types.ts";
 import { paintHighlights } from "../lib/dom.ts";
@@ -20,7 +20,11 @@ import { spanOnPage, type PageHint } from "../lib/pages.ts";
 import type { LoadedPdf } from "../lib/pdf.ts";
 import { boundsToRect, containsPoint, fitScale, padRect, rectToPixels } from "../lib/rect.ts";
 import { layerText, offsetOf, rangeFor, textInRect } from "../lib/textLayer.ts";
+import { useLinger } from "../lib/linger.ts";
 import { CommentBox } from "./CommentBox.tsx";
+import { Button } from "./ui/button.tsx";
+import { AnchoredPopover } from "./ui/popover.tsx";
+import { Skeleton } from "./ui/skeleton.tsx";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "./marks/history.ts";
 import { strokeAt } from "./marks/hit.ts";
 import { marksBounds, renderStroke } from "./marks/render.ts";
@@ -129,6 +133,9 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
   const [color, setColor] = useState<string>(COLORS[0]);
   const [marks, setMarks] = useState<{ page: number; state: MarksState } | null>(null);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
+  // The popovers keep their last content while they animate out.
+  const textPop = useLinger(textDraft);
+  const marksPop = useLinger(marks && marks.state.strokes.length > 0 ? marks : null);
   /** Goes up whenever a page's text layer is drawn or dropped, so highlights repaint. */
   const [layers, setLayers] = useState(0);
   const bumpLayers = useCallback(() => setLayers((n) => n + 1), []);
@@ -538,11 +545,23 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
         return { ...t, anchor: { ...t.anchor!, ...(rect ? { rect } : {}), hint: { v: "marks", marks: threadMove.marks } satisfies MarksHint } };
       });
 
-  if (error) return <div className="py-16 text-center text-[var(--warn)]">{error}</div>;
+  if (error) {
+    return (
+      <div className="flex flex-col items-center gap-3 py-20 text-center" role="alert">
+        <span className="flex size-10 items-center justify-center rounded-full bg-muted text-destructive">
+          <ImageOff className="size-4.5" />
+        </span>
+        <p className="max-w-[48ch] text-sm text-destructive">{error}</p>
+      </div>
+    );
+  }
+
+  /** Stops a press in a popover from reaching the page under it (drawing, selecting, focusing). */
+  const keep = { onPointerDown: (e: { stopPropagation(): void }) => e.stopPropagation(), onMouseUp: (e: { stopPropagation(): void }) => e.stopPropagation(), onClick: (e: { stopPropagation(): void }) => e.stopPropagation() };
 
   return (
     <div ref={rootRef} className="min-w-0">
-      <div className="sticky top-[60px] z-20 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="sticky top-[64px] z-20 mb-4">
         <Toolbar
           tool={tool}
           withText={isPdf}
@@ -557,91 +576,103 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
               return state.strokes.length === 0 ? null : { ...m, state };
             })
           }
+          hint={
+            isPdf
+              ? tool === "text"
+                ? "Select text to comment on it. Hold Alt (⌥) and drag to mark an area."
+                : "Draw on a page to comment on that area."
+              : "Draw on the image to comment on that area."
+          }
         />
-        <span className="text-[0.75rem] text-[var(--muted)]">
-          {isPdf
-            ? tool === "text"
-              ? "Select text to comment on it. Hold Alt (⌥) and drag to mark an area."
-              : "Draw on a page to comment on that area."
-            : "Draw on the image to comment on that area."}
-        </span>
       </div>
-      {!layout ? (
-        <div className="py-16 text-center text-[var(--ink-soft)]">Loading…</div>
-      ) : (
-        <div className="flex flex-col items-center gap-5 pb-8 lg:items-start">
-          {layout.pages.map((page) => (
-            <PageView
-              key={`${source!.session}:${page.n}`}
-              page={page}
-              scale={layout.scale}
-              source={source!}
-              tool={tool}
-              threads={pageThreads(page)}
-              focusId={focusId}
-              pending={marks?.page === page.n ? marks.state : null}
-              onLayer={bumpLayers}
-              onPointerDown={(e) => onPointerDown(e, page)}
-              onPointerMove={(e) => onPointerMove(e, page)}
-              onPointerUp={(e) => onPointerUp(e, page)}
-              onMouseUp={() => tool === "text" && requestAnimationFrame(readSelection)}
-              onClick={(e) => onPageClick(e, page)}
-            >
-              {marks?.page === page.n && marks.state.strokes.length > 0 && (
-                <MarksPopover page={page} state={marks.state} offline={offline} onSend={sendMarks} onCancel={() => setMarks(null)} />
-              )}
-              {textDraft?.page === page.n && (
-                <div data-popover className="absolute z-40" style={{ top: textDraft.y, left: textDraft.x, width: textDraft.writing ? 320 : undefined }} onMouseUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-                  {textDraft.writing ? (
-                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 shadow-xl">
-                      <blockquote className="mb-2 line-clamp-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] italic text-[var(--ink-soft)]">{textDraft.anchor.quote}</blockquote>
-                      <CommentBox
-                        mode="comment"
-                        autoFocus
-                        offline={offline}
-                        onSend={(text) => {
-                          onCreate(textDraft.anchor, text);
-                          setTextDraft(null);
-                        }}
-                        onCancel={() => setTextDraft(null)}
-                      />
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => {
-                        setTextDraft({ ...textDraft, writing: true });
-                        window.getSelection()?.removeAllRanges();
-                      }}
-                      className="flex items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8rem] font-medium text-[var(--ink)] shadow-lg hover:border-[var(--ink-soft)]"
-                    >
-                      <MessageSquare size={13} /> Comment
-                    </button>
-                  )}
-                </div>
-              )}
-            </PageView>
-          ))}
+      {!source || !layout ? (
+        <div role="status">
+          <span className="sr-only">Loading…</span>
+          <Skeleton className="aspect-[612/792] w-full max-w-[640px] rounded-sm" />
         </div>
+      ) : (
+      <div className="flex flex-col items-center gap-6 pb-8 lg:items-start">
+        {layout.pages.map((page) => (
+          <PageView
+            key={`${source.session}:${page.n}`}
+            page={page}
+            scale={layout.scale}
+            source={source}
+            tool={tool}
+            threads={pageThreads(page)}
+            focusId={focusId}
+            pending={marks?.page === page.n ? marks.state : null}
+            onLayer={bumpLayers}
+            onPointerDown={(e) => onPointerDown(e, page)}
+            onPointerMove={(e) => onPointerMove(e, page)}
+            onPointerUp={(e) => onPointerUp(e, page)}
+            onMouseUp={() => tool === "text" && requestAnimationFrame(readSelection)}
+            onClick={(e) => onPageClick(e, page)}
+          >
+            {marksPop.value?.page === page.n && (
+              <MarksPopover page={page} state={marksPop.value.state} open={marksPop.open} offline={offline} onSend={sendMarks} onCancel={() => setMarks(null)} keep={keep} />
+            )}
+            {textPop.value?.page === page.n && (
+              <AnchoredPopover
+                data-popover
+                open={textPop.open}
+                at={{ top: textPop.value.y, left: textPop.value.x }}
+                className={textPop.value.writing ? "w-80 max-w-[calc(100vw-16px)] p-3" : "p-1"}
+                {...keep}
+              >
+                {textPop.value.writing ? (
+                  <>
+                    <blockquote className="mb-2.5 line-clamp-2 border-l-2 border-highlight pl-2 text-[12.5px] leading-snug text-soft-foreground italic">{textPop.value.anchor.quote}</blockquote>
+                    <CommentBox
+                      mode="comment"
+                      autoFocus
+                      offline={offline}
+                      onSend={(text) => {
+                        if (!textDraft) return;
+                        onCreate(textDraft.anchor, text);
+                        setTextDraft(null);
+                      }}
+                      onCancel={() => setTextDraft(null)}
+                    />
+                  </>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (!textDraft) return;
+                      setTextDraft({ ...textDraft, writing: true });
+                      window.getSelection()?.removeAllRanges();
+                    }}
+                    className="text-foreground"
+                  >
+                    <MessageSquare className="size-3.5" /> Comment
+                  </Button>
+                )}
+              </AnchoredPopover>
+            )}
+          </PageView>
+        ))}
+      </div>
       )}
       <span hidden data-layers={layers} />
     </div>
   );
 }
 
-function MarksPopover({ page, state, offline, onSend, onCancel }: { page: PageBox; state: MarksState; offline: boolean; onSend: (text: string) => void; onCancel: () => void }) {
+type Keep = Record<"onPointerDown" | "onMouseUp" | "onClick", (e: { stopPropagation(): void }) => void>;
+
+function MarksPopover({ page, state, open, offline, onSend, onCancel, keep }: { page: PageBox; state: MarksState; open: boolean; offline: boolean; onSend: (text: string) => void; onCancel: () => void; keep: Keep }) {
   const b = marksBounds(state.strokes);
   if (!b) return null;
   const x = Math.max(0, Math.min(b.x0 * page.w, page.w - 330));
   const y = Math.min(b.y1 * page.w, page.h) + 10;
   return (
-    <div data-popover className="absolute z-40 w-[320px]" style={{ top: y, left: x }} onPointerDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
-      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 shadow-xl">
-        <div className="mb-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] text-[var(--ink-soft)]">Marked area — keep drawing to add marks</div>
-        <CommentBox mode="comment" autoFocus offline={offline} onSend={onSend} onCancel={onCancel} />
-      </div>
-    </div>
+    <AnchoredPopover data-popover open={open} at={{ top: y, left: x }} className="w-80 max-w-[calc(100vw-16px)] p-3" {...keep}>
+      <div className="mb-2.5 border-l-2 border-highlight pl-2 text-[12.5px] leading-snug text-soft-foreground">Marked area — keep drawing to add marks</div>
+      <CommentBox mode="comment" autoFocus offline={offline} onSend={onSend} onCancel={onCancel} />
+    </AnchoredPopover>
   );
 }
 

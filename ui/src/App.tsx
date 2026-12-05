@@ -4,7 +4,7 @@
 // scrolls by itself: only picking a thread in the list moves it.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Clock, MessageSquare, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleAlert, Clock, MessageSquare, PlugZap, X } from "lucide-react";
 import type { Anchor, Thread } from "../../src/shared/types.ts";
 import { submitButton } from "./lib/submit.ts";
 import { anchorFor, locate, type Span } from "./lib/anchor.ts";
@@ -15,8 +15,17 @@ import type { Locate, Located } from "./components/PagedView.tsx";
 import { locateInDiff } from "./components/DiffView.tsx";
 import { CommentBox } from "./components/CommentBox.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
-import { ThreadCard, ThreadsPanel, type ThreadActions } from "./components/ThreadsPanel.tsx";
+import { ThreadCard, ThreadsPanel, threadCounts, Working, type ThreadActions } from "./components/ThreadsPanel.tsx";
 import { ThreadsDrawer } from "./components/ThreadsDrawer.tsx";
+import { Badge } from "./components/ui/badge.tsx";
+import { Button } from "./components/ui/button.tsx";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible.tsx";
+import { AnchoredPopover } from "./components/ui/popover.tsx";
+import { Separator } from "./components/ui/separator.tsx";
+import { Skeleton } from "./components/ui/skeleton.tsx";
+import { cn } from "@/lib/utils.ts";
+import { useLinger } from "./lib/linger.ts";
+import { pulseRects } from "./lib/pulse.ts";
 import { useReview } from "./useReview.ts";
 
 interface PendingSelection {
@@ -227,22 +236,20 @@ export function App() {
     // `located` and `bounds` read the latest layout; spans change when threads move.
   }, [pop, wide, spans]);
 
-  // Escape, or a press anywhere outside it, closes the popover.
+  // The focused passage pulses once (text views; diff rows and marked areas pulse in CSS).
+  // A new thread trading its temporary id for the server's isn't a new focus.
+  const pulsedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!pop) return;
-    const onDown = (e: PointerEvent) => {
-      if (!(e.target as Element | null)?.closest?.("[data-thread-popover]")) closePop();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) closePop();
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [pop, closePop]);
+    const before = pulsedRef.current;
+    pulsedRef.current = focusId;
+    if (!focusId || (before && r.currentId(before) === focusId) || paged || r.loaded?.kind === "diff") return;
+    const frame = requestAnimationFrame(() => {
+      const l = located(focusId);
+      if (l) pulseRects(l.rects);
+    });
+    return () => cancelAnimationFrame(frame);
+    // `located` reads the latest layout.
+  }, [focusId]);
 
   // Wide again: the sidebar takes over from the popover and the drawer.
   useEffect(() => {
@@ -297,30 +304,32 @@ export function App() {
   const finished = r.outcome === "finished" || (state?.finished ?? false);
   const submit = submitButton({ state: state ?? null, queued: r.view?.submitQueued ?? false, finished, offline });
   const openCount = threads.filter((t) => t.state === "open").length;
-  const panel = (onFocus: (id: string | null) => void) =>
-    r.loaded && <ThreadsPanel kind={r.loaded.kind} threads={threads} spans={spans} pending={r.view?.pending ?? new Set()} focusId={focusId} onFocus={onFocus} actions={actions} offline={offline} />;
+  const panel = (onFocus: (id: string | null) => void, heading = true) =>
+    r.loaded && <ThreadsPanel kind={r.loaded.kind} threads={threads} spans={spans} pending={r.view?.pending ?? new Set()} focusId={focusId} onFocus={onFocus} actions={actions} offline={offline} heading={heading} />;
+  // The popovers keep their last content while they animate out.
+  const comment = useLinger(sel);
+  const threadPop = useLinger(!wide && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
 
   return (
     <div className="min-h-screen">
-      <header ref={headerRef} className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--bg)]/90 backdrop-blur">
-        <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} items-center gap-2 px-4 py-2.5 sm:gap-3 sm:px-6`}>
-          <span className="shrink-0 font-semibold tracking-tight text-[var(--accent)]">roast</span>
-          <span className="min-w-0 truncate font-mono text-[0.8rem] text-[var(--ink-soft)]" title={r.loaded?.displayPath}>
+      <header ref={headerRef} className="sticky top-0 z-30 border-b border-border bg-background/88 backdrop-blur-md">
+        <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} h-13 items-center gap-2.5 px-4 sm:gap-3 sm:px-6`}>
+          <span className="shrink-0 font-serif text-[1.15rem] leading-none font-semibold tracking-tight text-primary">roast</span>
+          <Separator orientation="vertical" className="!h-4" />
+          <span className="min-w-0 truncate font-mono text-[12.5px] text-soft-foreground" title={r.loaded?.displayPath}>
             {r.loaded?.displayPath ?? ""}
           </span>
-          {state && <span className="hidden shrink-0 text-[0.72rem] text-[var(--muted)] sm:inline">round {state.round}</span>}
+          {state && (
+            <Badge variant="secondary" className="hidden tabular-nums sm:inline-flex">
+              round {state.round}
+            </Badge>
+          )}
           <div className="ml-auto flex shrink-0 items-center gap-2">
             {!wide && r.loaded && (
-              <button
-                type="button"
-                data-threads-toggle
-                aria-expanded={drawer}
-                onClick={() => setDrawer(true)}
-                className="flex items-center gap-1.5 rounded-md border border-[var(--line)] px-2.5 py-1.5 text-[0.8rem] font-medium whitespace-nowrap text-[var(--ink-soft)] hover:border-[var(--ink-soft)]"
-              >
-                <MessageSquare size={13} />
-                Threads <span className="text-[var(--muted)]">({openCount} open)</span>
-              </button>
+              <Button variant="outline" size="sm" data-threads-toggle aria-expanded={drawer} onClick={() => setDrawer(true)}>
+                <MessageSquare className="size-3.5" />
+                Threads <span className="text-muted-foreground tabular-nums">({openCount} open)</span>
+              </Button>
             )}
             <SubmitButton label={submit.label} disabled={submit.disabled} hint={submit.hint} onSubmit={r.submit} />
           </div>
@@ -329,9 +338,7 @@ export function App() {
       </header>
 
       {!r.loaded ? (
-        <div className="mx-auto max-w-[68ch] px-4 py-24 text-center text-[var(--ink-soft)]">
-          {r.online === false ? "Waiting for roast… The page connects when `roast` is running." : "Loading…"}
-        </div>
+        <Placeholder waiting={r.online === false} />
       ) : (
         <main className={`mx-auto grid ${mainWidth(r.loaded.kind)} gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]`}>
           {paged ? (
@@ -366,6 +373,7 @@ export function App() {
               {r.model && (
                 <TextFileView
                   kind={r.loaded.kind}
+                  path={r.loaded.displayPath}
                   model={r.model}
                   pending={sel?.writing ? sel.anchor : null}
                   onLines={commentOnLines}
@@ -374,24 +382,32 @@ export function App() {
               )}
             </article>
           )}
-          {wide && <aside className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pb-8">{panel(pickFromList)}</aside>}
+          {wide && <aside className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1 pb-8 [scrollbar-width:thin]">{panel(pickFromList)}</aside>}
         </main>
       )}
 
-      {!wide && drawer && r.loaded && <ThreadsDrawer onClose={closeDrawer}>{panel(pickFromList)}</ThreadsDrawer>}
+      {!wide && r.loaded && (
+        <ThreadsDrawer open={drawer} onOpenChange={setDrawer} counts={threadCounts(threads)}>
+          {panel(pickFromList, false)}
+        </ThreadsDrawer>
+      )}
 
-      {!wide && pop && place && popThread && r.loaded && (
-        <div
+      {threadPop.value && (
+        <AnchoredPopover
           data-thread-popover
-          className="absolute z-40"
-          style={{ top: place.top, left: place.left, width: place.width, transform: place.above ? "translateY(-100%)" : undefined }}
+          open={threadPop.open}
+          dismissible
+          onClose={closePop}
+          at={threadPop.value.place}
+          above={threadPop.value.place.above}
+          style={{ width: threadPop.value.place.width }}
         >
-          <div className="overflow-y-auto overscroll-contain rounded-lg shadow-xl" style={{ maxHeight: place.maxHeight }}>
+          <div className="overflow-y-auto overscroll-contain rounded-lg" style={{ maxHeight: threadPop.value.place.maxHeight }}>
             <ThreadCard
               variant="popover"
-              kind={r.loaded.kind}
-              t={popThread}
-              span={spans.get(popThread.id)}
+              kind={threadPop.value.kind}
+              t={threadPop.value.t}
+              span={spans.get(threadPop.value.t.id)}
               pending={r.view?.pending ?? new Set()}
               focused
               onFocus={() => {}}
@@ -400,40 +416,82 @@ export function App() {
               onClose={closePop}
             />
           </div>
-        </div>
+        </AnchoredPopover>
       )}
 
-      {sel && (
-        <div className="absolute z-40" style={{ top: sel.top, left: sel.left, width: sel.writing ? 320 : undefined }} onMouseUp={(e) => e.stopPropagation()}>
-          {sel.writing ? (
-            <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 shadow-xl">
-              <blockquote className="mb-2 line-clamp-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] italic text-[var(--ink-soft)]">{sel.anchor.quote || (sel.anchor.path && `${sel.anchor.path} (whole file)`)}</blockquote>
+      {comment.value && (
+        <AnchoredPopover
+          data-comment-popover
+          open={comment.open}
+          at={comment.value}
+          className={comment.value.writing ? "w-80 max-w-[calc(100vw-16px)] p-3" : "p-1"}
+          onMouseUp={(e) => e.stopPropagation()}
+        >
+          {comment.value.writing ? (
+            <>
+              <blockquote className="mb-2.5 line-clamp-2 border-l-2 border-highlight pl-2 text-[12.5px] leading-snug text-soft-foreground italic">
+                {comment.value.anchor.quote || (comment.value.anchor.path && `${comment.value.anchor.path} (whole file)`)}
+              </blockquote>
               <CommentBox
                 mode="comment"
                 autoFocus
                 offline={offline}
                 onSend={(text) => {
+                  if (!sel) return;
                   created(r.createThread(sel.anchor, text));
                   setSel(null);
                 }}
                 onCancel={() => setSel(null)}
               />
-            </div>
+            </>
           ) : (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="sm"
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
+                if (!sel) return;
                 setSel({ ...sel, writing: true });
                 window.getSelection()?.removeAllRanges();
               }}
-              className="flex items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8rem] font-medium text-[var(--ink)] shadow-lg hover:border-[var(--ink-soft)]"
+              className="text-foreground"
             >
-              <MessageSquare size={13} /> Comment
-            </button>
+              <MessageSquare className="size-3.5" /> Comment
+            </Button>
           )}
-        </div>
+        </AnchoredPopover>
       )}
+    </div>
+  );
+}
+
+/** Before the first state: a page-shaped placeholder, or (roast isn't running) how to bring it up. */
+function Placeholder({ waiting }: { waiting: boolean }) {
+  if (waiting) {
+    return (
+      <div className="roast-arrive mx-auto flex max-w-[44ch] flex-col items-center gap-3 px-4 py-24 text-center" role="status">
+        <span className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <PlugZap className="size-4.5" />
+        </span>
+        <Working className="text-sm font-medium">Waiting for roast…</Working>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
+          The page connects when <code className="rounded bg-muted px-1 py-px font-mono text-[12px] text-soft-foreground">roast</code> is running.
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div className="mx-auto max-w-[1240px] px-4 py-8 sm:px-6" role="status">
+      <span className="sr-only">Loading…</span>
+      <div className="max-w-[70ch] space-y-4">
+        <Skeleton className="h-8 w-3/5" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-11/12" />
+        <Skeleton className="h-4 w-4/5" />
+        <Skeleton className="mt-8 h-6 w-2/5" />
+        <Skeleton className="h-4 w-full" />
+        <Skeleton className="h-4 w-3/4" />
+      </div>
     </div>
   );
 }
@@ -466,42 +524,45 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
   if (!message && queued === 0 && r.notices.length === 0) return null;
 
   return (
-    <div className="border-t border-[var(--line)] bg-[var(--band)]">
-      <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[0.78rem] sm:px-6`}>
-        {message && (
-          <span className={`flex items-center gap-2 font-medium ${tone === "done" ? "text-[var(--ok-ink)]" : "text-[var(--agent)]"}`}>
-            {tone === "work" && offline && (
-              <span className="roast-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-            )}
-            {message}
-          </span>
-        )}
-        {offline && !finished && r.loaded && <span className="text-[var(--muted)]">Keep going: comments, replies and Submit wait here and go out when it's back.</span>}
+    <Collapsible open={showQueue && queued > 0} onOpenChange={setShowQueue} className="roast-arrive border-t border-border bg-muted/70">
+      <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} min-h-8 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-xs sm:px-6`} role="status">
+        {message &&
+          (tone === "done" ? (
+            <span className="flex items-center gap-1.5 font-medium text-ok-foreground">
+              <CheckCircle2 className="size-3.5" />
+              {message}
+            </span>
+          ) : offline || r.outcome === "submitted" ? (
+            <Working className="font-medium">{message}</Working>
+          ) : (
+            <span className="font-medium text-agent">{message}</span>
+          ))}
+        {offline && !finished && r.loaded && <span className="text-muted-foreground">Keep going: comments, replies and Submit wait here and go out when it's back.</span>}
         {queued > 0 && (
-          <button type="button" onClick={() => setShowQueue(!showQueue)} className="flex items-center gap-1 text-[var(--ink-soft)] underline decoration-dotted underline-offset-2">
-            <Clock size={12} /> {queued} change{queued === 1 ? "" : "s"} queued
-          </button>
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" size="xs" className="-mx-1.5 text-soft-foreground underline decoration-dotted underline-offset-2">
+              <Clock className="size-3" /> {queued} change{queued === 1 ? "" : "s"} queued
+              <ChevronDown className={cn("size-3 transition-transform duration-200", showQueue && "rotate-180")} />
+            </Button>
+          </CollapsibleTrigger>
         )}
         {r.notices.map((n, i) => (
-          <span key={i} className="flex items-center gap-1 text-[var(--warn)]">
+          <span key={i} className="roast-arrive flex items-center gap-1 text-destructive">
+            <CircleAlert className="size-3.5" />
             {n}
-            <button type="button" aria-label="Dismiss" onClick={() => r.dismissNotice(i)}>
-              <X size={12} />
-            </button>
+            <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={() => r.dismissNotice(i)} className="text-destructive hover:text-destructive">
+              <X className="size-3" />
+            </Button>
           </span>
         ))}
       </div>
-      {showQueue && queued > 0 && (
-        <ol className={`mx-auto ${mainWidth(r.loaded?.kind)} list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[0.75rem] text-[var(--ink-soft)] sm:px-6 sm:pl-12`}>
+      <CollapsibleContent open={showQueue && queued > 0}>
+        <ol className={`mx-auto ${mainWidth(r.loaded?.kind)} list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[11.5px] text-soft-foreground sm:px-6 sm:pl-12`}>
           {r.queueLines.map((l, i) => (
             <li key={i}>{l}</li>
           ))}
         </ol>
-      )}
-    </div>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

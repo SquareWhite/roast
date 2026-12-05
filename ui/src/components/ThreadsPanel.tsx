@@ -1,16 +1,35 @@
 // The threads sidebar, and the thread card it shares with the thread popover
 // (narrow screens). Written for roast; the indented replies follow
-// Plannotator's packages/ui/components/AnnotationPanel.tsx.
+// Plannotator's packages/ui/components/AnnotationPanel.tsx. Built from the
+// shadcn/ui pieces in ./ui (Badge, Button, Collapsible, Tooltip, Alert Dialog).
 
-import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Clock, FileDiff, FileText, Pencil, RotateCcw, Trash2, Unlink, MessageSquarePlus, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronRight, Clock, FileDiff, FileText, MessageSquarePlus, MessagesSquare, Pencil, RotateCcw, Trash2, Unlink, X } from "lucide-react";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
+import { cn } from "@/lib/utils.ts";
 import { lineLabel, type Span } from "../lib/anchor.ts";
+import { isArrival } from "../lib/arrivals.ts";
+import { useLinger } from "../lib/linger.ts";
 import { diffWhere, groupByFile } from "../lib/diffModel.ts";
 import { pageLabel } from "../lib/pages.ts";
 import { CommentBox } from "./CommentBox.tsx";
 import { ShowCurrentCode } from "./DiffView.tsx";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "./ui/alert-dialog.tsx";
+import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
+import { Tip } from "./ui/tooltip.tsx";
 
 export interface ThreadActions {
   createWhole: (text: string) => void;
@@ -30,6 +49,8 @@ interface Props {
   onFocus: (id: string | null) => void;
   actions: ThreadActions;
   offline: boolean;
+  /** Off in the drawer: its own header names it and counts the threads. */
+  heading?: boolean;
 }
 
 /** The agent owes this thread a reply: your last message went out and nothing came back yet. */
@@ -46,10 +67,10 @@ export function resolvedLabel(t: Thread): string {
 function MessageText({ text }: { text: string }) {
   const parts = text.split(/(@agent\b)/gi);
   return (
-    <p className="whitespace-pre-wrap break-words text-[0.875rem] leading-relaxed text-[var(--ink)]">
+    <p className="text-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
       {parts.map((p, k) =>
         /^@agent$/i.test(p) ? (
-          <span key={k} className="font-medium text-[var(--agent)]">
+          <span key={k} className="font-medium text-agent">
             {p}
           </span>
         ) : (
@@ -72,28 +93,76 @@ function time(iso: string): string {
   return today ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
-function MessageRow({ m, first, pending, actions, offline }: { m: Message; first: boolean; pending: boolean; actions: ThreadActions; offline: boolean }) {
+/** Deleting a draft asks first: it's gone for good (and its thread with it, when it's the thread's only message). */
+function DeleteDraft({ onDelete, last }: { onDelete: () => void; last: boolean }) {
+  const [open, setOpen] = useState(false);
+  // Mounted while open and while it fades out: gone on time, whatever else animates.
+  const mounted = useLinger(open ? true : null, 150);
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <Tip label="Delete draft">
+        <AlertDialogTrigger asChild>
+          <Button variant="ghost" size="icon-xs" aria-label="Delete draft" className="text-muted-foreground hover:text-destructive">
+            <Trash2 className="size-3" />
+          </Button>
+        </AlertDialogTrigger>
+      </Tip>
+      {mounted.value && (
+      <AlertDialogContent forceMount onCloseAutoFocus={(e) => e.preventDefault()}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Delete this draft?</AlertDialogTitle>
+          <AlertDialogDescription>{last ? "It hasn't gone to the agent yet. Its thread goes with it." : "It hasn't gone to the agent yet."}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep it</AlertDialogCancel>
+          <AlertDialogAction onClick={onDelete}>Delete</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+      )}
+    </AlertDialog>
+  );
+}
+
+function MessageRow({ m, first, only, pending, actions, offline }: { m: Message; first: boolean; only: boolean; pending: boolean; actions: ThreadActions; offline: boolean }) {
   const [editing, setEditing] = useState(false);
   const draft = m.status === "draft";
+  // New since the page loaded: fades in. A draft that just went out: a wash of the agent's colour.
+  const [arrive] = useState(() => isArrival(`${m.author}\0${m.text}`));
+  const wasDraft = useRef(draft);
+  const [justSent, setJustSent] = useState(false);
+  useEffect(() => {
+    if (wasDraft.current && !draft) {
+      setJustSent(true);
+      const t = window.setTimeout(() => setJustSent(false), 900);
+      wasDraft.current = draft;
+      return () => window.clearTimeout(t);
+    }
+    wasDraft.current = draft;
+  }, [draft]);
+
   return (
-    <li className={first ? "" : "ml-3 border-l-2 border-[var(--line)] pl-3"}>
-      <div className="mb-0.5 flex items-center gap-1.5 text-[0.72rem]">
-        <span className={`font-semibold ${m.author === "agent" ? "text-[var(--agent)]" : "text-[var(--ink)]"}`}>{m.author}</span>
-        <span className="text-[var(--muted)]">{time(m.createdAt)}</span>
-        {draft && <span className="rounded bg-[var(--draft-bg)] px-1.5 py-px text-[0.65rem] font-medium uppercase tracking-wide text-[var(--draft-ink)]">Draft</span>}
+    <li className={cn("-mx-1.5 rounded-md px-1.5", !first && "ml-1.5 border-l-2 border-border pl-3", arrive && "roast-arrive", justSent && "roast-sent")}>
+      <div className="mb-0.5 flex min-h-6 items-center gap-1.5 text-xs">
+        <span className={cn("font-semibold", m.author === "agent" ? "text-agent" : "text-foreground")}>{m.author}</span>
+        <span className="text-muted-foreground tabular-nums">{time(m.createdAt)}</span>
+        {draft && (
+          <Badge variant="draft">
+            Draft
+          </Badge>
+        )}
         {pending && (
-          <span className="flex items-center gap-0.5 text-[var(--muted)]" title="Queued: goes out when the agent is back">
-            <Clock size={11} /> queued
-          </span>
+          <Badge variant="secondary" title="Queued: goes out when the agent is back">
+            <Clock /> queued
+          </Badge>
         )}
         {draft && !editing && (
           <span className="ml-auto flex gap-0.5">
-            <button type="button" title="Edit draft" onClick={() => setEditing(true)} className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--ink)]">
-              <Pencil size={12} />
-            </button>
-            <button type="button" title="Delete draft" onClick={() => actions.remove(m.id)} className="rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--ink)]">
-              <Trash2 size={12} />
-            </button>
+            <Tip label="Edit draft">
+              <Button variant="ghost" size="icon-xs" aria-label="Edit draft" onClick={() => setEditing(true)} className="text-muted-foreground">
+                <Pencil className="size-3" />
+              </Button>
+            </Tip>
+            <DeleteDraft last={only} onDelete={() => actions.remove(m.id)} />
           </span>
         )}
       </div>
@@ -132,6 +201,20 @@ function revealInPanel(el: HTMLElement): void {
   }
 }
 
+/** "waiting for the agent…": three dots and a light sweep over the words. */
+export function Working({ children, className }: { children: string; className?: string }) {
+  return (
+    <span className={cn("flex items-center gap-2 text-agent", className)}>
+      <span className="roast-dots" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      <span className="roast-shimmer">{children}</span>
+    </span>
+  );
+}
+
 export interface ThreadCardProps {
   kind: FileKind | undefined;
   t: Thread;
@@ -154,6 +237,7 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
   const resolved = t.state === "resolved";
   const lost = t.anchor !== null && span === null;
   const expanded = inPopover || !resolved || open || focused;
+  const [arrive] = useState(() => !inPopover && isArrival(`thread\0${t.anchor?.quote ?? ""}\0${t.messages[0]?.text ?? ""}`));
 
   useEffect(() => {
     if (focused && !inPopover && ref.current) revealInPanel(ref.current);
@@ -161,94 +245,91 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
 
   const header = t.anchor ? (
     <div className="min-w-0 flex-1">
-      <blockquote className={`line-clamp-2 border-l-2 pl-2 text-[0.8rem] italic ${lost ? "border-[var(--muted)] text-[var(--muted)]" : "border-[var(--hl-strong)] text-[var(--ink-soft)]"}`}>
+      <blockquote className={cn("line-clamp-2 border-l-2 pl-2 text-[12.5px] leading-snug italic", lost ? "border-muted-foreground/50 text-muted-foreground" : "border-highlight text-soft-foreground")}>
         {t.anchor.quote || (t.anchor.rect ? <span className="not-italic">Marked area</span> : kind === "diff" ? <span className="not-italic">Whole file</span> : "")}
       </blockquote>
-      <div className="mt-0.5 text-[0.68rem] text-[var(--muted)]">{lost ? `was ${whereLabel(t.anchor, kind, true)}` : whereLabel(t.anchor, kind)}</div>
+      <div className="mt-1 pl-2.5 text-[11px] text-muted-foreground tabular-nums">{lost ? `was ${whereLabel(t.anchor, kind, true)}` : whereLabel(t.anchor, kind)}</div>
       {kind === "diff" && t.changed && !t.lost && <ShowCurrentCode anchor={t.anchor} onPick={() => onFocus(t.id)} />}
     </div>
   ) : (
-    <div className="flex flex-1 items-center gap-1.5 text-[0.78rem] font-medium text-[var(--ink-soft)]">
-      <FileText size={13} /> {kind === "diff" ? "Whole review" : "Whole file"}
+    <div className="flex min-h-6 flex-1 items-center gap-1.5 text-[12.5px] font-medium text-soft-foreground">
+      <FileText className="size-3.5" /> {kind === "diff" ? "Whole review" : "Whole file"}
     </div>
   );
 
   return (
-    <article
-      ref={ref}
-      id={inPopover ? undefined : `thread-${t.id}`}
-      data-thread={t.id}
-      onClick={(e) => {
-        // Buttons and boxes in the card do their own thing (in the drawer, picking the card closes it).
-        if ((e.target as Element).closest("button, textarea")) return;
-        onFocus(t.id);
+    <Collapsible
+      asChild
+      open={expanded}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next && focused) onFocus(null);
       }}
-      className={`rounded-lg border bg-[var(--surface)] p-3 transition-shadow ${
-        inPopover ? "border-[var(--line)]" : focused ? "border-[var(--hl-strong)] shadow-[0_0_0_3px_var(--ring)]" : "border-[var(--line)]"
-      } ${resolved && !expanded ? "opacity-70" : ""}`}
     >
-      <div className="flex items-start gap-2">
-        {resolved && !inPopover && (
-          <button
-            type="button"
-            aria-label={expanded ? "Collapse" : "Expand"}
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(!open);
-              if (open && focused) onFocus(null);
-            }}
-            className="mt-0.5 text-[var(--muted)]"
-          >
-            <ChevronRight size={14} className={`transition-transform ${expanded ? "rotate-90" : ""}`} />
-          </button>
+      <article
+        ref={ref}
+        id={inPopover ? undefined : `thread-${t.id}`}
+        data-thread={t.id}
+        data-state-thread={t.state}
+        onClick={(e) => {
+          // Buttons and boxes in the card do their own thing (in the drawer, picking the card closes it).
+          if ((e.target as Element).closest("button, textarea")) return;
+          onFocus(t.id);
+        }}
+        className={cn(
+          "group/card relative rounded-lg bg-card p-3 transition-[border-color,box-shadow,opacity] duration-200 ease-out",
+          inPopover ? "" : "border shadow-xs",
+          !inPopover && (focused ? "border-highlight shadow-[0_0_0_3px_var(--highlight-glow)]" : "border-border hover:border-foreground/15"),
+          resolved && !expanded && "bg-card/60 opacity-75 hover:opacity-100",
+          arrive && "roast-arrive",
         )}
-        {header}
-        {resolved && (
-          <span className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ok-bg)] px-2 py-0.5 text-[0.68rem] font-medium text-[var(--ok-ink)]">
-            <Check size={11} /> {resolvedLabel(t)}
-          </span>
-        )}
-        {onClose && (
-          <button type="button" aria-label="Close thread" onClick={onClose} className="-mr-1 -mt-1 shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--ink)]">
-            <X size={14} />
-          </button>
-        )}
-      </div>
-
-      {!expanded && (
-        <div className="mt-1 flex items-center pl-6 text-[0.72rem] text-[var(--muted)]">
-          {t.messages.length} message{t.messages.length === 1 ? "" : "s"}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              actions.setState(t.id, "open");
-            }}
-            className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-[0.75rem] font-medium text-[var(--ink-soft)] hover:bg-[var(--hover)]"
-          >
-            <RotateCcw size={12} />
-            Reopen
-          </button>
+      >
+        <div className="flex items-start gap-1.5">
+          {resolved && !inPopover && (
+            <CollapsibleTrigger asChild>
+              <Button variant="ghost" size="icon-xs" aria-label={expanded ? "Collapse" : "Expand"} className="-ml-1 text-muted-foreground">
+                <ChevronRight className={cn("size-3.5 transition-transform duration-200 ease-out", expanded && "rotate-90")} />
+              </Button>
+            </CollapsibleTrigger>
+          )}
+          {header}
+          {resolved && (
+            <Badge variant="ok" className="mt-0.5">
+              <Check /> {resolvedLabel(t)}
+            </Badge>
+          )}
+          {onClose && (
+            <Button variant="ghost" size="icon-xs" aria-label="Close thread" onClick={onClose} className="-mt-0.5 -mr-1 text-muted-foreground">
+              <X className="size-3.5" />
+            </Button>
+          )}
         </div>
-      )}
 
-      {expanded && (
-        <>
+        {!expanded && (
+          <div className="roast-arrive mt-1.5 flex items-center pl-6 text-xs text-muted-foreground">
+            {t.messages.length} message{t.messages.length === 1 ? "" : "s"}
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={(e) => {
+                e.stopPropagation();
+                actions.setState(t.id, "open");
+              }}
+              className="ml-auto"
+            >
+              <RotateCcw className="size-3" />
+              Reopen
+            </Button>
+          </div>
+        )}
+
+        <CollapsibleContent open={expanded}>
           <ul className="mt-2.5 space-y-2.5">
             {t.messages.map((m, k) => (
-              <MessageRow key={m.id} m={m} first={k === 0} pending={pending.has(m.id)} actions={actions} offline={offline} />
+              <MessageRow key={m.id} m={m} first={k === 0} only={t.messages.length === 1} pending={pending.has(m.id)} actions={actions} offline={offline} />
             ))}
           </ul>
-          {waitingForAgent(t) && (
-            <div className="mt-2.5 flex items-center gap-2 text-[0.75rem] text-[var(--agent)]">
-              <span className="roast-dots" aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-              waiting for the agent…
-            </div>
-          )}
+          {waitingForAgent(t) && <Working className="roast-arrive mt-2.5 text-xs">waiting for the agent…</Working>}
           <div className="mt-3" onClick={(e) => e.stopPropagation()}>
             {replying ? (
               <CommentBox
@@ -262,32 +343,39 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
                 onCancel={() => setReplying(false)}
               />
             ) : (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
                   onClick={() => setReplying(true)}
-                  className="flex-1 rounded-md border border-[var(--line)] px-2.5 py-1.5 text-left text-[0.8rem] text-[var(--muted)] hover:border-[var(--ink-soft)]"
+                  className="h-8 flex-1 justify-start px-2.5 font-normal text-muted-foreground shadow-none hover:bg-card hover:text-soft-foreground"
                 >
                   Reply…
-                </button>
-                <button
-                  type="button"
-                  onClick={() => actions.setState(t.id, resolved ? "open" : "resolved")}
-                  className="flex items-center gap-1 rounded-md px-2 py-1.5 text-[0.78rem] font-medium text-[var(--ink-soft)] hover:bg-[var(--hover)]"
-                >
-                  {resolved ? <RotateCcw size={13} /> : <Check size={13} />}
+                </Button>
+                <Button variant="ghost" onClick={() => actions.setState(t.id, resolved ? "open" : "resolved")} className="px-2">
+                  {resolved ? <RotateCcw /> : <Check />}
                   {resolved ? "Reopen" : "Resolve"}
-                </button>
+                </Button>
               </div>
             )}
           </div>
-        </>
-      )}
-    </article>
+        </CollapsibleContent>
+      </article>
+    </Collapsible>
   );
 }
 
-export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline }: Props) {
+/** "2 open · 3 resolved". */
+export function threadCounts(threads: readonly Thread[]): string {
+  const open = threads.filter((t) => t.state === "open").length;
+  return `${open} open · ${threads.length - open} resolved`;
+}
+
+/** A section heading in the list: Lost, Code changed. */
+function SectionHeading({ icon, tone, children }: { icon: ReactNode; tone: "agent" | "muted"; children: string }) {
+  return <h3 className={cn("flex items-center gap-1.5 px-0.5 text-xs font-semibold [&_svg]:size-3", tone === "agent" ? "text-agent" : "text-muted-foreground")}>{icon}{children}</h3>;
+}
+
+export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline, heading = true }: Props) {
   const [writing, setWriting] = useState(false);
   const whole = threads.filter((t) => t.anchor === null);
   const placed = threads
@@ -297,24 +385,23 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
   const changed = threads.filter((t) => t.anchor !== null && t.changed && !t.lost && !spans.get(t.id));
   const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id) && !changed.includes(t));
   const wholeLabel = kind === "diff" ? "whole review" : "whole file";
-  const openCount = threads.filter((t) => t.state === "open").length;
   const card = (t: Thread) => (
     <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} />
   );
 
   return (
     <div className="space-y-3">
-      <div className="flex items-baseline justify-between">
-        <h2 className="text-[0.8rem] font-semibold uppercase tracking-wider text-[var(--ink-soft)]">Threads</h2>
-        <span className="text-[0.72rem] text-[var(--muted)]">
-          {openCount} open · {threads.length - openCount} resolved
-        </span>
-      </div>
+      {heading && (
+        <div className="flex items-baseline justify-between px-0.5">
+          <h2 className="text-[13px] font-semibold text-foreground">Threads</h2>
+          <span className="text-xs text-muted-foreground tabular-nums">{threadCounts(threads)}</span>
+        </div>
+      )}
 
       {writing ? (
-        <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3">
-          <div className="mb-2 flex items-center gap-1.5 text-[0.78rem] font-medium text-[var(--ink-soft)]">
-            <FileText size={13} /> {kind === "diff" ? "Whole review" : "Whole file"}
+        <div className="roast-arrive rounded-lg border border-border bg-card p-3 shadow-xs">
+          <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-soft-foreground">
+            <FileText className="size-3.5" /> {kind === "diff" ? "Whole review" : "Whole file"}
           </div>
           <CommentBox
             mode="comment"
@@ -328,32 +415,33 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
           />
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={() => setWriting(true)}
-          className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--line)] px-3 py-2 text-[0.8rem] text-[var(--ink-soft)] hover:border-[var(--ink-soft)]"
-        >
-          <MessageSquarePlus size={14} /> Comment on the {wholeLabel}
-        </button>
+        <Button variant="outline" onClick={() => setWriting(true)} className="h-9 w-full justify-start border-dashed bg-transparent px-3 font-normal shadow-none">
+          <MessageSquarePlus /> Comment on the {wholeLabel}
+        </Button>
       )}
 
       {threads.length === 0 && (
-        <p className="px-1 text-[0.8rem] leading-relaxed text-[var(--muted)]">
-          {kind === "image"
-            ? "Draw on the image to comment on an area."
-            : kind === "pdf"
-              ? "Select text, or mark an area, to comment on it."
-              : kind === "diff"
-                ? "Click or drag line numbers, or select code, to comment on lines. Comment on file covers a whole file."
-                : "Select any passage in the file to comment on it."}
-        </p>
+        <div className="flex flex-col items-center gap-2 rounded-lg px-4 py-8 text-center">
+          <span className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
+            <MessagesSquare className="size-4" />
+          </span>
+          <p className="max-w-[26ch] text-[13px] leading-relaxed text-muted-foreground">
+            {kind === "image"
+              ? "Draw on the image to comment on an area."
+              : kind === "pdf"
+                ? "Select text, or mark an area, to comment on it."
+                : kind === "diff"
+                  ? "Click or drag line numbers, or select code, to comment on lines. Comment on file covers a whole file."
+                  : "Select any passage in the file to comment on it."}
+          </p>
+        </div>
       )}
 
       {whole.map(card)}
       {kind === "diff"
         ? groupByFile(placed).map((g) => (
             <section key={g.path} className="space-y-3 pt-1">
-              <h3 className="truncate font-mono text-[0.72rem] font-medium text-[var(--ink-soft)]" title={g.path}>
+              <h3 className="truncate px-0.5 font-mono text-[11.5px] font-medium text-soft-foreground" title={g.path}>
                 {g.path}
               </h3>
               {g.threads.map(card)}
@@ -363,18 +451,18 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
 
       {changed.length > 0 && (
         <section className="space-y-3 pt-2">
-          <h3 className="flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-wider text-[var(--agent)]">
-            <FileDiff size={12} /> Code changed · lines rewritten
-          </h3>
+          <SectionHeading icon={<FileDiff />} tone="agent">
+            Code changed · lines rewritten
+          </SectionHeading>
           {changed.map(card)}
         </section>
       )}
 
       {lost.length > 0 && (
         <section className="space-y-3 pt-2">
-          <h3 className="flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-wider text-[var(--muted)]">
-            <Unlink size={12} /> {kind === "diff" ? "Lost · file no longer in the diff" : "Lost · passage no longer in the file"}
-          </h3>
+          <SectionHeading icon={<Unlink />} tone="muted">
+            {kind === "diff" ? "Lost · file no longer in the diff" : "Lost · passage no longer in the file"}
+          </SectionHeading>
           {lost.map(card)}
         </section>
       )}

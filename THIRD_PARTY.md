@@ -5,6 +5,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | roast file | Plannotator source |
 | --- | --- |
 | `ui/src/lib/markdown.ts` | `packages/ui/utils/parser.ts` (block parser, list numbering, `codeDocumentBlocks`: a code file as one code block), cut down |
+| `ui/src/lib/slug.ts` | `packages/ui/utils/slugify.ts` (heading slugs, de-duplicated with `-1`, `-2`) and `packages/ui/utils/anchors.ts` (`decodeAnchorHash`); slugs follow GitHub's rules exactly |
 | `ui/src/lib/anchor.ts` | `packages/ui/hooks/useAnnotationHighlighter.ts` (quote search, nearest copy, restore report) and `packages/editor/restoredAnchors.ts`, reworked onto a plain-text model |
 | `ui/src/components/CodeView.tsx` | `packages/ui/components/CodeSnippetPreview.tsx` (row per line, unselectable number cell, marked rows), rewritten for highlight.js and gutter comments |
 | `ui/src/lib/highlight.ts` (fence labels) | `packages/ui/utils/codeHighlight.ts` (fence label aliases; unlabelled or unknown fences stay plain, no auto-detect), rewritten for highlight.js |
@@ -17,6 +18,10 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/components/marks/Toolbar.tsx` | `packages/ui/components/ImageAnnotator/Toolbar.tsx` (tool buttons, swatches, undo, icons), cut down; adds box and text tools |
 | `ui/src/components/PagedView.tsx` (stroke input, picture compositing) | `packages/ui/components/ImageAnnotator/Canvas.tsx` and `index.tsx`, adapted onto PDF pages and images |
 | `ui/src/components/DiffBits.tsx` | `packages/ui/utils/fileStatusLetter.ts` and `ChangeTypeLetter`/`DiffCounts` in `packages/ui/components/DiffFileTree.tsx` (status letters, +/− counts), `TruncatedPath` in `packages/review-editor/components/FileRowBits.tsx`, `HeaderTotals.tsx` and `BinaryFileNotice.tsx`, cut down and restyled |
+| `ui/src/components/ui/button.tsx` | `packages/ui/components/ui/button.tsx` (13px type, the variant set), on shadcn/ui's Button |
+| `ui/src/components/ui/textarea.tsx` | `packages/ui/components/ui/textarea.tsx` (grows with its text), on shadcn/ui's Textarea |
+| `ui/src/components/ui/tooltip.tsx` (timing) | `packages/ui/components/Tooltip.tsx` (150 ms to open, 400 ms skip), on shadcn/ui's Tooltip (Radix) |
+| `ui/src/components/ui/popover.tsx` (surface, motion) | `packages/ui/components/Popover.tsx` (fade and scale from the anchor, 150 ms ease-out) |
 | `ui/src/lib/gutterDrag.ts` | The gutter pick first written in `ui/src/components/CodeView.tsx` (from `packages/ui/components/CodeSnippetPreview.tsx`), pulled out so the diff view shares it |
 | `src/diff/files.ts` | `packages/core/diff-files.ts` (`parseDiffToFiles`, `countPatchChanges`, `diffHunkLines`), cut down; hunks keep their function-context header |
 | `src/diff/paths.ts` | `packages/core/diff-paths.ts` (`unquoteGitPath`, `parseDiffGitHeader`, the path-line parsers, `isContentlessBinaryPatch`), cut down |
@@ -33,6 +38,12 @@ The tab bundles these into `dist/ui/assets/` (and so `plugin/lib/ui/`). `ui/publ
 | --- | --- | --- |
 | [pdf.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist`), Copyright Mozilla Foundation | Apache-2.0 | Rendering PDF pages and their text layer, loaded only for PDF reviews. The text layer styles in `ui/src/styles.css` are adapted from its `web/pdf_viewer.css`. |
 | [highlight.js](https://github.com/highlightjs/highlight.js), Copyright (c) 2006 Ivan Sagalaev | BSD-3-Clause | Syntax highlighting in code files and markdown fences (licence text below) |
+| [shadcn/ui](https://github.com/shadcn-ui/ui), Copyright (c) 2023 shadcn | MIT | The component sources in `ui/src/components/ui/` (Button, Badge, Tooltip, Sheet, Alert Dialog, Collapsible, Toggle Group, Separator, Textarea, Kbd, Skeleton) and `cn()` in `ui/src/lib/utils.ts`, copied in and adapted, as shadcn/ui intends |
+| [Radix Primitives](https://github.com/radix-ui/primitives) (`radix-ui`), Copyright (c) 2022 WorkOS | MIT | The behaviour under those components: focus, dismissal, keyboard, ARIA. Brings Floating UI (MIT), react-remove-scroll and aria-hidden (MIT), tslib (0BSD) |
+| [class-variance-authority](https://github.com/joe-bell/cva), Copyright 2022 Joe Bell | Apache-2.0 | Component variants |
+| [clsx](https://github.com/lukeed/clsx), Copyright (c) Luke Edwards | MIT | Class names (`cn()`) |
+| [tailwind-merge](https://github.com/dcastil/tailwind-merge), Copyright (c) 2021 Dany Castillo | MIT | Class names (`cn()`): a later Tailwind class wins |
+| [tw-animate-css](https://github.com/Wombosvideo/tw-animate-css), Copyright (c) 2025 Wombosvideo | MIT | Enter and exit animations (CSS only) |
 | [perfect-freehand](https://github.com/steveruizok/perfect-freehand), Copyright (c) 2021 Stephen Ruiz Ltd | MIT | Pen marks on PDF pages and images |
 
 ## highlight.js

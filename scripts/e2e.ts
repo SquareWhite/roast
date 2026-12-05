@@ -449,20 +449,21 @@ const CARD = (quote: string | null) =>
     quote === null ? `!c.querySelector("blockquote")` : `c.querySelector("blockquote")?.textContent.includes(${JSON.stringify(quote)})`
   })`;
 
-/** Waits until nothing scrolls (smooth scrolls from focusing a thread). */
+/** Waits until nothing scrolls (smooth scrolls from focusing a thread) and nothing moves (a card opening or closing). */
 async function settle(): Promise<void> {
   let last = "";
   for (let i = 0; i < 40; i++) {
     const now = await js<string>(`[scrollX, scrollY, ...[...document.querySelectorAll("aside")].map((a) => a.scrollTop)].join()`);
-    if (now === last) return;
+    const moving = await js<boolean>(`document.getAnimations().some((a) => a.playState === "running" && a.effect?.getComputedTiming().iterations !== Infinity)`);
+    if (now === last && !moving) return;
     last = now;
     await sleep(120);
   }
 }
 
-/** Clicks the icon button with this title inside a thread card. */
+/** Clicks the icon button with this label (its tooltip says the same) inside a thread card. */
 async function clickTitled(title: string, card: string | null): Promise<void> {
-  const find = `(() => { const c = (${CARD(card)})(); const b = c?.querySelector('button[title=${JSON.stringify(title)}]'); if (!b) return null; b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+  const find = `(() => { const c = (${CARD(card)})(); const b = c?.querySelector('button[aria-label=${JSON.stringify(title)}]'); if (!b) return null; b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
   await waitFor(`button titled "${title}"`, () => js(find));
   await settle();
   const at = await js<{ x: number; y: number }>(find);
@@ -687,6 +688,7 @@ async function main(): Promise<void> {
   equal("cross-block selections store the lines they span", scratch, across.map(([q, l]) => [`Scratch note on ${q}.`, l]));
   for (const t of stored().threads.slice(4)) {
     await clickTitled("Delete draft", `#thread-${t.id}`);
+    await clickButton("Delete"); // the confirm dialog
     await waitFor("the draft deleted", () => !stored().threads.some((x) => x.id === t.id));
   }
   equal("deleting a thread's only draft deletes the thread", stored().threads.length, 4);
@@ -793,6 +795,8 @@ ${NEXT_ROUND}`,
     (await cards()).filter((c) => c.quote !== Q.volunteers && !c.resolved).every((c) => c.text.includes("\nagent")),
   );
   equal("the agent resolved the thread it fixed", [stored().threads.find((t) => t.id === cost)?.state, stored().threads.find((t) => t.id === cost)?.resolvedBy], ["resolved", "agent"]);
+  // A card folds with a short animation: give it that long.
+  await waitFor("the resolved card folded", async () => (await cardFor(Q.cost))?.collapsed, 2000).catch(() => null);
   const costCard = (await cardFor(Q.cost))!;
   equal("the tab says the agent resolved it", costCard.badge, "Resolved by agent");
   check("the agent-resolved thread is collapsed", costCard.collapsed, costCard);
@@ -987,6 +991,8 @@ ${NEXT_ROUND}`,
   await pdfReview();
   await imageReview();
   await diffReview();
+  await markdownLinks();
+  await markdownTables();
 
   step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
@@ -1057,7 +1063,7 @@ async function codeFile(): Promise<void> {
   await clickButton("Add draft");
   await gutterPick(5, 9);
   equal("a gutter drag marks its lines", await js<number[]>(`[...document.querySelectorAll(".code-row.is-marked")].map((r) => +r.dataset.row)`), [5, 6, 7, 8, 9]);
-  equal("the comment box quotes the lines", (await js<string>(`document.querySelector("div.absolute blockquote")?.textContent ?? ""`)), codeQuote(5, 9));
+  equal("the comment box quotes the lines", (await js<string>(`document.querySelector("[data-comment-popover] blockquote")?.textContent ?? ""`)), codeQuote(5, 9));
   await themedShots("code-1-gutter");
   await type("Split loading from parsing.");
   await clickButton("Add draft");
@@ -1310,7 +1316,7 @@ async function diffReview(): Promise<void> {
   await clickButton("Add draft");
   await diffGutter("src/rota.ts", "old", 4, 5);
   equal("a drag on removed lines marks the old side", await markedRows(), ["src/rota.ts:old 4", "src/rota.ts:old 5"]);
-  equal("the comment box quotes them", await js<string>(`document.querySelector("div.absolute blockquote")?.textContent ?? ""`), DQ.dropped);
+  equal("the comment box quotes them", await js<string>(`document.querySelector("[data-comment-popover] blockquote")?.textContent ?? ""`), DQ.dropped);
   await themedShots("diff-1-gutter");
   await type("Why drop the error here?");
   await clickButton("Add draft");
@@ -1348,7 +1354,7 @@ async function diffReview(): Promise<void> {
     ["1", "1", "2"],
   );
   await themedShots("diff-2-threads");
-  await narrowShots("diff-3-narrow", `document.querySelector("details.diff-filelist").open = true`);
+  await narrowShots("diff-3-narrow", `document.querySelector(".diff-filelist [data-slot=collapsible-trigger]").click()`);
 
   await clickButton("Submit");
   let out = await ended(run, "Submit of the diff");
@@ -1398,6 +1404,7 @@ async function diffReview(): Promise<void> {
   const toggle = (await centreOf("[data-threads-toggle]"))!;
   await clickAt(toggle.x, toggle.y);
   await waitFor("the drawer", () => js<boolean>(`!!document.querySelector("[data-drawer]")`));
+  await settle(); // it slides in
   const headings = await js<string[]>(`[...document.querySelectorAll("[data-drawer] section h3")].map((h) => h.textContent)`);
   check("the drawer groups by file and lists Code changed", headings.includes("src/rota.ts") && headings.some((h) => h.includes("Code changed")), headings);
   await shotHere("diff-6-narrow-drawer");
@@ -1426,6 +1433,225 @@ async function diffReview(): Promise<void> {
     out.stdout,
   );
   workDir = fileDir;
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- links in a markdown review
+
+const filler = (what: string, n = 14) => Array.from({ length: n }, (_, i) => `${what}, note ${i + 1}: lanterns, candles and the tram stop.`).join("\n\n");
+const LINKS_DOC = `# Rollout Notes
+
+## Contents
+
+- [Goals](#goals)
+- [Rollout plan](#rollout-plan)
+- [Risks & fallbacks](#risks--fallbacks)
+- [Nowhere](#no-such-heading)
+
+See [the budget sheet](./budget.md) and [the venue](https://example.invalid/venue).
+
+Read the [walk rollout](#rollout-plan) first.
+
+## Goals
+
+${filler("Goals")}
+
+## Rollout plan
+
+${filler("Rollout")}
+
+## Risks & fallbacks
+
+${filler("Risks", 40)}
+`;
+
+/**
+ * A table of contents scrolls to its headings in place (no reload, the
+ * server path stays), a link to another file stays put, and a drag across a
+ * link's text selects it rather than following it.
+ */
+async function markdownLinks(): Promise<void> {
+  step("12b. Links in a markdown review: a contents list scrolls to its headings; other files' links stay put");
+  fs.writeFileSync(path.join(workDir, "links.md"), LINKS_DOC);
+  const run = await startRoast([], "links.md");
+  await waitFor("the links doc", () => js<boolean>(`!!document.querySelector("article.doc h1[id='rollout-notes']")`));
+  equal(
+    "headings carry GitHub slugs",
+    await js<string[]>(`[...document.querySelectorAll("article.doc [data-heading]")].map((h) => h.id)`),
+    ["rollout-notes", "contents", "goals", "rollout-plan", "risks--fallbacks"],
+  );
+  const page = await js<number>(`performance.timeOrigin`);
+  const where = () => js<{ path: string; hash: string; y: number }>(`({ path: location.pathname, hash: location.hash, y: Math.round(scrollY) })`);
+  // The links sit at the top of the doc: no scrolling needed to reach them.
+  const linkAt = (selector: string) =>
+    js<{ x: number; y: number; left: number; right: number }>(
+      fn(
+        `(selector) => {
+          const r = document.querySelector(selector).getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, right: r.right };
+        }`,
+        selector,
+      ),
+    );
+  await js(`window.scrollTo(0, 0)`);
+  const start = await where();
+
+  // Dragging to comment across a link, or inside its text, never follows it.
+  await selectPassage("Read the walk rollout");
+  await sleep(400);
+  let now = await where();
+  check("a drag that selects into a link doesn't follow it", now.hash === start.hash && now.y === start.y, now);
+  await js(`window.getSelection().removeAllRanges()`);
+  const walk = await linkAt(`article.doc p a[href="#rollout-plan"]`);
+  await mouse("mouseMoved", walk.left + 2, walk.y, { button: "none" });
+  await mouse("mousePressed", walk.left + 2, walk.y, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 5; i++) await mouse("mouseMoved", walk.left + 2 + ((walk.right - walk.left - 4) * i) / 5, walk.y, { buttons: 1 });
+  await mouse("mouseReleased", walk.right - 2, walk.y, { clickCount: 1, buttons: 0 });
+  await sleep(400);
+  now = await where();
+  check("a drag inside a link's text doesn't follow it", now.hash === start.hash && now.y === start.y, now);
+  await js(`window.getSelection().removeAllRanges()`);
+  await settle();
+
+  let at = await linkAt(`article.doc a[href="#risks--fallbacks"]`);
+  await clickAt(at.x, at.y);
+  await waitFor("the scroll to start", async () => (await where()).y > start.y, 5000).catch(() => null);
+  await settle();
+  const after = await where();
+  check("a contents link scrolls the page", after.y > start.y, after);
+  const gap = await js<number>(
+    `document.getElementById("risks--fallbacks").getBoundingClientRect().top - document.querySelector("header").getBoundingClientRect().bottom`,
+  );
+  check("the heading lands just below the sticky header", gap >= 0 && gap < 40, gap);
+  equal("the server path stays, the hash names the heading", [after.path, after.hash], [start.path, "#risks--fallbacks"]);
+  check("no reload", (await js<number>(`performance.timeOrigin`)) === page);
+
+  await js(`window.scrollTo(0, 0)`);
+  await settle();
+  at = await linkAt(`article.doc a[href="#no-such-heading"]`);
+  await clickAt(at.x, at.y);
+  await sleep(400);
+  equal("an unknown heading does nothing", await where(), { ...start, hash: "#risks--fallbacks" });
+
+  equal(
+    "a link to another file shows its target and has nowhere to go",
+    await js(`(() => { const a = document.querySelector('article.doc a[title="./budget.md"]'); return a && [a.hasAttribute("href"), a.textContent]; })()`),
+    [false, "the budget sheet"],
+  );
+  at = await linkAt(`article.doc a[title="./budget.md"]`);
+  await clickAt(at.x, at.y);
+  await sleep(400);
+  equal("clicking it stays on the review", (await where()).path, start.path);
+  check("and doesn't reload", (await js<number>(`performance.timeOrigin`)) === page);
+  equal(
+    "a web link opens a new tab, without an opener",
+    await js(`(() => { const a = document.querySelector('article.doc a[href^="https:"]'); return a && [a.target, a.rel]; })()`),
+    ["_blank", "noopener noreferrer"],
+  );
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+}
+
+// ---------------------------------------------------------------- resizable table columns
+
+const TABLES_DOC = `# Kiln Table
+
+| Item | Cost | Notes |
+| --- | ---: | --- |
+| Lanterns | 240 | Volunteers hang the lanterns along the canal path, then light them row by row at dusk. |
+| Candles | 60 | Spare boxes wait at the tram stop shelter in case the first batch burns down early. |
+`;
+
+/**
+ * Drag a header cell's handle: the column resizes, nothing gets selected, the
+ * width survives a reload; selections in cells still store the right lines; a
+ * wide table scrolls inside its wrapper; a double-click fits a column.
+ */
+async function markdownTables(): Promise<void> {
+  step("12c. Tables: drag a column's edge to resize it; the width persists; comments in cells keep their lines");
+  reviewFile = "tables.md";
+  fs.writeFileSync(path.join(workDir, reviewFile), TABLES_DOC);
+  const run = await startRoast([], reviewFile);
+  const ready = () => waitFor("the table", () => js<boolean>(`!!document.querySelector("article.doc table .doc-col-handle") && document.body.innerText.includes("Kiln Table")`));
+  await ready();
+  const width = (col: number) => js<number>(`document.querySelectorAll("article.doc table th")[${col}].getBoundingClientRect().width`);
+  const pageScrollsSideways = () => js<boolean>(`document.documentElement.scrollWidth > window.innerWidth`);
+  const handleAt = (col: number) =>
+    js<{ x: number; y: number }>(
+      fn(
+        `(col) => {
+          const el = document.querySelectorAll("article.doc table .doc-col-handle")[col];
+          el.scrollIntoView({ block: "center", inline: "nearest" });
+          const r = el.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }`,
+        col,
+      ),
+    );
+  const dragHandle = async (col: number, dx: number) => {
+    const at = await handleAt(col);
+    await mouse("mouseMoved", at.x, at.y, { button: "none" });
+    await mouse("mousePressed", at.x, at.y, { clickCount: 1, buttons: 1 });
+    for (let i = 1; i <= 6; i++) await mouse("mouseMoved", at.x + (dx * i) / 6, at.y, { buttons: 1 });
+    await mouse("mouseReleased", at.x + dx, at.y, { clickCount: 1, buttons: 0 });
+  };
+
+  check("short cells stay on one line", await js<boolean>(`[...document.querySelectorAll("article.doc td")].filter((c) => c.textContent === "240" || c.textContent === "Lanterns").every((c) => getComputedStyle(c).whiteSpace === "nowrap")`));
+  check("the page doesn't scroll sideways", !(await pageScrollsSideways()));
+
+  const before = await width(0);
+  await dragHandle(0, 150);
+  await sleep(200);
+  const after = await width(0);
+  check("dragging the first column's handle widens it by the drag", Math.abs(after - before - 150) <= 3, { before, after });
+  check("the drag selects nothing", await js<boolean>(`window.getSelection().isCollapsed`));
+  check("and opens no comment box", !(await js<boolean>(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Comment")`)));
+  check("the table switches to fixed layout", await js<boolean>(`document.querySelector("article.doc table").style.tableLayout === "fixed"`));
+
+  await cdp.send("Page.reload", {});
+  await ready();
+  await sleep(200);
+  const reloaded = await width(0);
+  check("the width survives a reload", Math.abs(reloaded - after) <= 1, { after, reloaded });
+
+  // The widened table now runs past the doc column: comment on a passage in view.
+  await commentOn("Spare boxes wait", "Order more candles.");
+  await waitFor("the cell comment stored", async () => stored().threads.length === 1 && (await queuedCount()) === 0);
+  const [t] = stored().threads;
+  equal("a comment in a resized table's cell stores its line", [t!.anchor?.quote, t!.anchor?.startLine, t!.anchor?.endLine], ["Spare boxes wait", 6, 6]);
+  await js(`window.getSelection().removeAllRanges()`);
+
+  await dragHandle(1, 700);
+  await sleep(200);
+  check("a table wider than the column scrolls in its wrapper", await js<boolean>(`(() => { const w = document.querySelector("article.doc .doc-table-wrap"); return w.scrollWidth > w.clientWidth; })()`));
+  check("and the page still doesn't scroll sideways", !(await pageScrollsSideways()));
+
+  const fit = await handleAt(2);
+  await mouse("mouseMoved", fit.x, fit.y, { button: "none" });
+  await mouse("mousePressed", fit.x, fit.y, { clickCount: 1, buttons: 1 });
+  await mouse("mouseReleased", fit.x, fit.y, { clickCount: 1, buttons: 0 });
+  await mouse("mousePressed", fit.x, fit.y, { clickCount: 2, buttons: 1 });
+  await mouse("mouseReleased", fit.x, fit.y, { clickCount: 2, buttons: 0 });
+  await sleep(200);
+  const lines = await js<number[]>(`[...document.querySelectorAll("article.doc tr")].map((tr) => {
+    const tops = new Set();
+    const walker = document.createTreeWalker(tr.cells[2], NodeFilter.SHOW_TEXT);
+    for (let n; (n = walker.nextNode()); ) {
+      const r = document.createRange();
+      r.selectNodeContents(n);
+      for (const b of r.getClientRects()) if (b.width > 0) tops.add(Math.round(b.top));
+    }
+    return tops.size;
+  })`);
+  equal("a double-click fits the column: every cell in it on one line", lines, [1, 1, 1]);
+  check("within the fit cap", (await width(2)) <= 640, await width(2));
+  check("the double-click selects nothing", await js<boolean>(`window.getSelection().isCollapsed`));
+  await mouse("mouseMoved", fit.x, fit.y, { button: "none" });
+  await themedShots("table-resized");
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
   reviewFile = "doc.md";
 }
 
@@ -1620,6 +1846,7 @@ async function pdfReview(): Promise<void> {
   check("and its picture is made again", !fs.readFileSync(movedPic).equals(before));
   for (const t of [movedT, undone]) {
     await clickTitled("Delete draft", `#thread-${t.id}`);
+    await clickButton("Delete"); // the confirm dialog
     await waitFor("the draft deleted", () => !storedOf(file).threads.some((x) => x.id === t.id));
   }
   await clickLabelled("Select text");
@@ -1849,6 +2076,7 @@ async function narrowScreen(): Promise<void> {
   const toggle = (await centreOf("[data-threads-toggle]"))!;
   await clickAt(toggle.x, toggle.y);
   await waitFor("the drawer", () => js<boolean>(`!!document.querySelector("[data-drawer]")`));
+  await settle(); // it slides in
   equal("the drawer lists every thread", await js<number>(`document.querySelectorAll('[data-drawer] article[id^="thread-"]').length`), stored().threads.length);
   await themedShots("narrow-2-drawer");
   const volunteersId = stored().threads.find((t) => t.anchor?.quote === Q.volunteers)!.id;
@@ -1884,7 +2112,7 @@ async function imageReview(): Promise<void> {
   fs.writeFileSync(path.join(workDir, file), makePng(200, 100, (x) => (x < 100 ? [210, 30, 30] : [30, 60, 210])));
   const run = await startRoast([], file);
   await waitFor("the image", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete`));
-  check("no text tool on an image", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Box"][aria-pressed="true"]')`));
+  check("no text tool on an image", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Box"][aria-checked="true"]')`));
   await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
   await type("Soften this red.");
   await clickButton("Add draft");
