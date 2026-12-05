@@ -1,9 +1,13 @@
 // Opening the review in an Azulejo browser tile, next to the terminal tile the
 // agent runs in, and closing that tile when the review finishes.
 //
-// roast is inside Azulejo when the environment has both AZULEJO_TILE_ID and
-// AZULEJO_SOCKET (a terminal tile sets them; Claude Code's Bash tool inherits
-// them). `ROAST_AZULEJO=0` turns this off and uses the system browser.
+// roast counts as inside Azulejo when the environment has AZULEJO_TILE_ID or
+// HERDR_PANE_ID. Azulejo sets AZULEJO_TILE_ID only in terminal panes it made
+// itself; a pane it adopted from herdr (say after a relaunch) has only herdr's
+// HERDR_PANE_ID, and `azj` resolves the caller tile from that too. AZULEJO_SOCKET
+// isn't needed: `azj` falls back to its default socket. In plain herdr without
+// Azulejo, `azj` fails and roast uses the system browser. Claude Code's Bash
+// tool inherits all of these. `ROAST_AZULEJO=0` turns this off.
 //
 // The tile roast opened is remembered per review in a hidden sidecar next to
 // the state file, `.roast/.<basename>.azulejo.json`, so a later round can find
@@ -18,13 +22,13 @@ import path from "node:path";
 const AZJ_TIMEOUT_MS = 5000;
 
 export function inAzulejo(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.AZULEJO_TILE_ID && env.AZULEJO_SOCKET) && env.ROAST_AZULEJO !== "0";
+  return env.ROAST_AZULEJO !== "0" && Boolean(env.AZULEJO_TILE_ID || env.HERDR_PANE_ID);
 }
 
 interface AzjResult {
   ok: boolean;
   stdout: string;
-  /** Why it failed, short: "not on PATH or in Azulejo.app", "exit 1", "timed out". */
+  /** Why it failed, short: "not found", "exit 1", "timed out". */
   why?: string;
 }
 
@@ -78,7 +82,7 @@ export function resetAzjCache(): void {
 function azj(args: string[]): Promise<AzjResult> {
   return new Promise((resolve) => {
     const bin = azjPath();
-    if (!bin) return resolve({ ok: false, stdout: "", why: "not on PATH or in Azulejo.app" });
+    if (!bin) return resolve({ ok: false, stdout: "", why: "not found" });
     try {
       execFile(bin, args, { timeout: AZJ_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         if (!err) return resolve({ ok: true, stdout: String(stdout) });

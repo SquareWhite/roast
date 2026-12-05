@@ -57,7 +57,7 @@ The agent waits in the background, so it uses nothing while you read. Each `roas
 
 ### Azulejo
 
-When `roast` runs inside an Azulejo terminal tile (`AZULEJO_TILE_ID` and `AZULEJO_SOCKET` set), it opens the review in a browser tile right of the agent's tile with `azj browser open`, and closes that tile when the review finishes. It only closes a tile that still shows the review, so a tile you browsed elsewhere stays. `roast` looks for `azj` at `ROAST_AZJ` (a path) if set, then on `PATH`, then inside `Azulejo.app` in `/Applications` or `~/Applications`. If `azj` is missing or fails, `roast` falls back to your browser.
+When `roast` runs inside Azulejo (`AZULEJO_TILE_ID` or `HERDR_PANE_ID` set), it opens the review in a browser tile right of the agent's tile with `azj browser open`, and closes that tile when the review finishes. It only closes a tile that still shows the review, so a tile you browsed elsewhere stays. `roast` looks for `azj` at `ROAST_AZJ` (a path) if set, then on `PATH`, then inside `Azulejo.app` in `/Applications` or `~/Applications`. If `azj` is missing or fails (say in plain herdr without Azulejo, or with Azulejo not running), `roast` falls back to your browser.
 
 Set `ROAST_AZULEJO=0` to use your browser inside Azulejo anyway. `ROAST_NO_BROWSER=1` opens nothing at all.
 

@@ -10,7 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { azjPath, bundleCandidates, findAzj, resetAzjCache } from "../src/cli/azulejo.ts";
+import { azjPath, bundleCandidates, findAzj, inAzulejo, resetAzjCache } from "../src/cli/azulejo.ts";
 import { request, runCli, tempDir, writeFile } from "./helpers.ts";
 
 const SPEC = "# Spec\n\nrevenue grew 40% year on year\n";
@@ -124,14 +124,78 @@ test("azj fails: falls back to the system browser with one stderr line", async (
   assert.match(out.stderr, /roast: couldn't open an Azulejo tile \(azj exit 1\); using the system browser\n/);
 });
 
-test("azj missing: falls back to the system browser", async (t) => {
+test("azj missing everywhere (no ROAST_AZJ, not on PATH, no bundle): falls back to the system browser", async (t) => {
   const r = rig(t, { azj: false });
   const run = runCli(t, ["spec.md"], { cwd: r.dir, env: r.env });
   const port = await run.port;
   await until(() => r.openLog().length > 0);
   assert.deepEqual(r.openLog(), [`http://127.0.0.1:${port}/`]);
   run.child.kill("SIGTERM");
-  assert.match((await run.done).stderr, /couldn't open an Azulejo tile \(azj not on PATH or in Azulejo\.app\); using the system browser\n/);
+  assert.match((await run.done).stderr, /roast: couldn't open an Azulejo tile \(azj not found\); using the system browser\n/);
+});
+
+/** `env` without the given keys. */
+const without = (env: Record<string, string>, ...keys: string[]) =>
+  Object.fromEntries(Object.entries(env).filter(([k]) => !keys.includes(k)));
+
+test("inAzulejo: AZULEJO_TILE_ID or HERDR_PANE_ID, no socket needed; ROAST_AZULEJO=0 turns it off", () => {
+  assert.equal(inAzulejo({ AZULEJO_TILE_ID: "tile_a" }), true);
+  assert.equal(inAzulejo({ HERDR_PANE_ID: "pane_a" }), true);
+  assert.equal(inAzulejo({ AZULEJO_TILE_ID: "tile_a", AZULEJO_SOCKET: "/x.sock" }), true);
+  assert.equal(inAzulejo({ AZULEJO_SOCKET: "/x.sock", HERDR_WORKSPACE_ID: "ws_a" }), false);
+  assert.equal(inAzulejo({}), false);
+  assert.equal(inAzulejo({ HERDR_PANE_ID: "pane_a", ROAST_AZULEJO: "0" }), false);
+  assert.equal(inAzulejo({ AZULEJO_TILE_ID: "", HERDR_PANE_ID: "" }), false);
+});
+
+test("a herdr pane (HERDR_PANE_ID only): opens a tile", async (t) => {
+  const r = rig(t);
+  const env = { ...without(r.env, "AZULEJO_TILE_ID", "AZULEJO_SOCKET"), HERDR_PANE_ID: "pane_caller", HERDR_WORKSPACE_ID: "ws_test" };
+  const run = runCli(t, ["spec.md"], { cwd: r.dir, env });
+  const port = await run.port;
+  await until(() => fs.existsSync(r.sidecar));
+  assert.deepEqual(r.azjLog(), [`browser open --url http://127.0.0.1:${port}/`]);
+  assert.deepEqual(r.openLog(), []);
+  run.child.kill("SIGTERM");
+  assert.doesNotMatch((await run.done).stderr, /system browser/);
+});
+
+test("AZULEJO_TILE_ID without AZULEJO_SOCKET: opens a tile", async (t) => {
+  const r = rig(t);
+  const run = runCli(t, ["spec.md"], { cwd: r.dir, env: without(r.env, "AZULEJO_SOCKET") });
+  const port = await run.port;
+  await until(() => fs.existsSync(r.sidecar));
+  assert.deepEqual(r.azjLog(), [`browser open --url http://127.0.0.1:${port}/`]);
+  assert.deepEqual(r.openLog(), []);
+  run.child.kill("SIGTERM");
+  assert.doesNotMatch((await run.done).stderr, /system browser/);
+});
+
+test("neither AZULEJO_TILE_ID nor HERDR_PANE_ID: the system browser, azj never runs", async (t) => {
+  const r = rig(t);
+  const run = runCli(t, ["spec.md"], { cwd: r.dir, env: without(r.env, "AZULEJO_TILE_ID") });
+  const port = await run.port;
+  await until(() => r.openLog().length > 0);
+  assert.deepEqual(r.openLog(), [`http://127.0.0.1:${port}/`]);
+  await delay(200);
+  assert.deepEqual(r.azjLog(), []);
+  assert.ok(!fs.existsSync(r.sidecar));
+  run.child.kill("SIGTERM");
+  assert.doesNotMatch((await run.done).stderr, /Azulejo/);
+});
+
+test("ROAST_AZJ names azj when it isn't on PATH: opens a tile with it", async (t) => {
+  const r = rig(t, { azj: false });
+  const explicit = path.join(r.dir, "elsewhere", "azj");
+  fs.mkdirSync(path.dirname(explicit), { recursive: true });
+  fs.writeFileSync(explicit, FAKE_AZJ, { mode: 0o755 });
+  const run = runCli(t, ["spec.md"], { cwd: r.dir, env: { ...r.env, ROAST_AZJ: explicit } });
+  const port = await run.port;
+  await until(() => fs.existsSync(r.sidecar));
+  assert.deepEqual(r.azjLog(), [`browser open --url http://127.0.0.1:${port}/`]);
+  assert.deepEqual(r.openLog(), []);
+  run.child.kill("SIGTERM");
+  assert.doesNotMatch((await run.done).stderr, /system browser/);
 });
 
 test("azj only in the app bundle: opens a tile with it", async (t) => {

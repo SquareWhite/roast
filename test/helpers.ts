@@ -67,7 +67,9 @@ export function request(
 /** process.env without anything that would point roast at a real Azulejo. */
 export function baseEnv(): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const key of Object.keys(env)) if (key.startsWith("AZULEJO_") || key.startsWith("ROAST_AZ")) delete env[key];
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("AZULEJO_") || key.startsWith("HERDR_") || key.startsWith("ROAST_AZ")) delete env[key];
+  }
   // No app-bundle candidates: a test never finds the real Azulejo.app's azj.
   env.ROAST_AZJ_CANDIDATES = "";
   return env;

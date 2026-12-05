@@ -1810,7 +1810,7 @@ import os from "node:os";
 import path6 from "node:path";
 var AZJ_TIMEOUT_MS = 5e3;
 function inAzulejo(env = process.env) {
-  return Boolean(env.AZULEJO_TILE_ID && env.AZULEJO_SOCKET) && env.ROAST_AZULEJO !== "0";
+  return env.ROAST_AZULEJO !== "0" && Boolean(env.AZULEJO_TILE_ID || env.HERDR_PANE_ID);
 }
 function bundleCandidates(env = process.env) {
   const override = env.ROAST_AZJ_CANDIDATES;
@@ -1842,7 +1842,7 @@ function azjPath() {
 function azj(args) {
   return new Promise((resolve) => {
     const bin = azjPath();
-    if (!bin) return resolve({ ok: false, stdout: "", why: "not on PATH or in Azulejo.app" });
+    if (!bin) return resolve({ ok: false, stdout: "", why: "not found" });
     try {
       execFile3(bin, args, { timeout: AZJ_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => {
         if (!err) return resolve({ ok: true, stdout: String(stdout) });
