@@ -6,15 +6,14 @@ import type { StateResponse } from "../../src/shared/api.ts";
 import { buildDocModel, type DocModel } from "./lib/docModel.ts";
 import { reanchor } from "./lib/anchor.ts";
 import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
+import { tabStore } from "./lib/tabStore.ts";
 import {
   applyOps,
   describeOp,
   enqueue,
   flushQueue,
   HttpError,
-  loadQueue,
   retargetQueued,
-  saveQueue,
   tempId,
   type KeyValueStore,
   type Op,
@@ -31,26 +30,18 @@ function storage(): KeyValueStore | null {
   }
 }
 
-// The port is derived from the reviewed file's path, so the host names the review.
-const KEY = `roast:${location.host}`;
-const QUEUE_KEY = `${KEY}:queue`;
-const STATE_KEY = `${KEY}:state`;
+// Outbox and cached state, per reviewed file: another file's review can come
+// up on this port (see tabStore.ts).
+const tabs = tabStore(storage(), location.host);
 
-function loadCachedState(): StateResponse | null {
-  try {
-    const raw = storage()?.getItem(STATE_KEY);
-    return raw ? (JSON.parse(raw) as StateResponse) : null;
-  } catch {
-    return null;
-  }
-}
-
-function cacheState(s: StateResponse) {
-  try {
-    storage()?.setItem(STATE_KEY, JSON.stringify(s));
-  } catch {
-    // Storage full or blocked: the tab still works, it just won't remember after a reload.
-  }
+/**
+ * Runs `fn` unless another tab of this browser is running it under the same
+ * name: then resolves null at once. Without the Web Locks API it just runs.
+ */
+async function oneTabAtATime<T>(name: string, fn: () => Promise<T>): Promise<T | null> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (!locks?.request) return fn();
+  return locks.request(name, { ifAvailable: true }, (lock) => (lock ? fn() : null));
 }
 
 export type Outcome = "submitted" | "finished" | null;
@@ -75,9 +66,11 @@ export interface Review {
 }
 
 export function useReview(): Review {
-  const [loaded, setLoaded] = useState<StateResponse | null>(loadCachedState);
+  /** The reviewed file (absolute path) the tab shows; its outbox and cache are the ones in use. */
+  const pathRef = useRef<string | null>(tabs.current());
+  const [loaded, setLoaded] = useState<StateResponse | null>(() => tabs.loadState(pathRef.current));
   const [online, setOnline] = useState<boolean | null>(null);
-  const [queue, setQueueState] = useState<Op[]>(() => loadQueue(storage(), QUEUE_KEY));
+  const [queue, setQueueState] = useState<Op[]>(() => tabs.loadQueue(pathRef.current));
   const [outcome, setOutcome] = useState<Outcome>(null);
   const [notices, setNotices] = useState<string[]>([]);
 
@@ -92,8 +85,22 @@ export function useReview(): Review {
 
   const setQueue = useCallback((ops: Op[]) => {
     queueRef.current = ops;
-    saveQueue(storage(), QUEUE_KEY, ops);
+    tabs.saveQueue(pathRef.current, ops);
     setQueueState(ops);
+  }, []);
+
+  /**
+   * The outbox as stored. Another tab on this review (say `roast` opened a
+   * new one while this one slept) shares it and may have sent or added ops
+   * since, so every change starts from here, never from a stale copy.
+   */
+  const readQueue = useCallback((): Op[] => {
+    const shared = tabs.peekQueue(pathRef.current);
+    if (shared && JSON.stringify(shared) !== JSON.stringify(queueRef.current)) {
+      queueRef.current = shared;
+      setQueueState(shared);
+    }
+    return queueRef.current;
   }, []);
 
   const modelCache = useRef<{ md: string; model: DocModel } | null>(null);
@@ -105,7 +112,7 @@ export function useReview(): Review {
   const accept = useCallback((s: StateResponse) => {
     loadedRef.current = s;
     setLoaded(s);
-    cacheState(s);
+    tabs.saveState(pathRef.current, s);
   }, []);
 
   /** Fetch the state, re-attach threads to this version of the file, record what moved. */
@@ -140,6 +147,21 @@ export function useReview(): Review {
       setOnline(false);
       return;
     }
+    if (health.path !== pathRef.current) {
+      // Another file's review answers on this port (or the first one ever):
+      // show that file, with its own outbox. The other file's queue waits in
+      // storage for its own `roast`.
+      pathRef.current = health.path;
+      tabs.setCurrent(health.path);
+      const cached = tabs.loadState(health.path);
+      loadedRef.current = cached;
+      setLoaded(cached);
+      queueRef.current = tabs.loadQueue(health.path);
+      setQueueState(queueRef.current);
+      endedSession.current = null;
+      setOutcome(null);
+      setNotices([]);
+    }
     const cur = loadedRef.current;
     const fresh = !cur || cur.session !== health.session;
     let mustLoad = fresh || cur.rev !== health.rev;
@@ -149,7 +171,8 @@ export function useReview(): Review {
     setOnline(!ended);
     if (cur && fresh) setOutcome(null);
 
-    if (!ended && queueRef.current.length > 0) {
+    const queued = readQueue().length > 0; // also picks up what another tab sent or added
+    if (!ended && queued) {
       // A new session may bring a new version of the file: re-attach threads
       // and point queued comments at it first, so a replayed Submit (which
       // ends the wait) hands the agent today's line numbers.
@@ -160,18 +183,23 @@ export function useReview(): Review {
           setOnline(false);
           return;
         }
-        if (modelCache.current) setQueue(retargetQueued(modelCache.current.model, queueRef.current));
       }
-      const res = await flushQueue(() => queueRef.current, setQueue, sendOp);
-      if (res.sent > 0) mustLoad = true;
-      if (res.submitOutcome) setOutcome(res.submitOutcome);
-      if (res.refused.length > 0) {
-        setNotices((n) => [...n, ...res.refused.map((r) => `Not sent — ${describeOp(r.op)}: ${r.reason}`)]);
-        mustLoad = true;
-      }
-      if (res.offline || res.waitEnded) {
-        endedSession.current = health.session;
-        setOnline(false);
+      // One tab at a time sends the shared outbox; the others skip this turn.
+      const res = await oneTabAtATime(`roast-outbox:${location.host}:${pathRef.current}`, async () => {
+        if (fresh && modelCache.current) setQueue(retargetQueued(modelCache.current.model, readQueue()));
+        return flushQueue(readQueue, setQueue, sendOp);
+      });
+      if (res) {
+        if (res.sent > 0) mustLoad = true;
+        if (res.submitOutcome) setOutcome(res.submitOutcome);
+        if (res.refused.length > 0) {
+          setNotices((n) => [...n, ...res.refused.map((r) => `Not sent — ${describeOp(r.op)}: ${r.reason}`)]);
+          mustLoad = true;
+        }
+        if (res.offline || res.waitEnded) {
+          endedSession.current = health.session;
+          setOnline(false);
+        }
       }
     }
 
@@ -182,7 +210,7 @@ export function useReview(): Review {
         setOnline(false);
       }
     }
-  }, [load, setQueue]);
+  }, [load, setQueue, readQueue]);
 
   /** Run a step now, or right after the one in flight. */
   const kick = useCallback(() => {
@@ -208,10 +236,10 @@ export function useReview(): Review {
 
   const push = useCallback(
     (op: Op) => {
-      setQueue(enqueue(queueRef.current, op));
+      setQueue(enqueue(readQueue(), op));
       kick();
     },
-    [kick, setQueue],
+    [kick, setQueue, readQueue],
   );
 
   const now = () => new Date().toISOString();
