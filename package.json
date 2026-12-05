@@ -1,0 +1,27 @@
+{
+  "name": "roast",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A review loop for agent-made files: comment in the browser, the agent replies in place.",
+  "author": "SquareWhite",
+  "type": "module",
+  "bin": {
+    "roast": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "roast": "node src/cli/main.ts",
+    "build": "npm run build:ui && npm run build:cli",
+    "build:ui": "vite build --config ui/vite.config.ts",
+    "build:cli": "esbuild src/cli/main.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  }
+}

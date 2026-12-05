@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.roast/
+.claude-last-session
+.claude/worktrees/
+*.log
+.DS_Store

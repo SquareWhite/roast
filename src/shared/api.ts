@@ -1,0 +1,99 @@
+// The HTTP contract between the tab and the local server (and `roast reply`).
+//
+// One `roast <file>` process serves one file, on 127.0.0.1 only, on a port
+// derived from the file's absolute path (see `server/port.ts`), so a tab that
+// stays open reconnects to the same URL when the next `roast` starts.
+// The server answers only when the Host header is `127.0.0.1:<port>` or
+// `localhost:<port>`, and refuses a non-GET request whose Origin is set and
+// isn't that same origin.
+//
+// All bodies are JSON. Errors: `{ error: string }` with a 4xx/5xx status.
+
+import type { Anchor, ReviewState, Thread } from "./types.ts";
+
+/** GET /api/health. The tab polls this about once a second. */
+export interface HealthResponse {
+  /** Changes every time a new `roast` process starts. The tab refetches state when it changes. */
+  session: string;
+  /** Goes up on every state change in this process. The tab refetches state when it changes. */
+  rev: number;
+  /** Absolute path of the reviewed file. `roast` uses it to spot a server for another file on its port. */
+  path: string;
+}
+
+/** GET /api/state */
+export interface StateResponse {
+  session: string;
+  rev: number;
+  /** Path of the file as the user gave it, for display. */
+  displayPath: string;
+  /** The current file contents. */
+  markdown: string;
+  state: ReviewState;
+}
+
+/**
+ * POST /api/threads: start a thread.
+ * The first message is a draft, unless it tags @agent: then it's sent at once
+ * and this `roast` process ends with the question output.
+ */
+export interface CreateThreadRequest {
+  anchor: Anchor | null;
+  text: string;
+}
+export interface ThreadResponse {
+  rev: number;
+  thread: Thread;
+}
+
+/** POST /api/threads/:id/messages: your reply. Draft or @agent, like above. Also reopens a resolved thread. */
+export interface ReplyRequest {
+  text: string;
+}
+// -> ThreadResponse
+
+/**
+ * PATCH /api/threads/:id: resolve, reopen, or record a re-anchor.
+ * The tab sends `anchor` and `lost` after it re-attaches threads to a new
+ * version of the file.
+ */
+export interface UpdateThreadRequest {
+  state?: "open" | "resolved";
+  anchor?: Anchor;
+  lost?: boolean;
+}
+// -> ThreadResponse
+
+/** PATCH /api/messages/:id: edit a draft. DELETE /api/messages/:id: delete a draft (a thread left with no messages is deleted). */
+export interface EditMessageRequest {
+  text: string;
+}
+// -> ThreadResponse, or `{ rev, thread: null }` when the thread was deleted
+
+/**
+ * POST /api/submit, no body.
+ * - Drafts exist: they're sent, the round closes, `roast` ends with the round's output.
+ * - No drafts and every thread resolved: the review is finished, `roast` ends with the finished line.
+ * - Otherwise: 409, nothing to send. The tab greys Submit out in this case.
+ */
+export interface SubmitResponse {
+  rev: number;
+  outcome: "submitted" | "finished";
+}
+
+/**
+ * POST /api/agent-replies: used by `roast reply` when a `roast` server for the
+ * file is running. When none is, `roast reply` writes the state file directly.
+ */
+export interface AgentReplyRequest {
+  threadId: string;
+  text: string;
+}
+// -> ThreadResponse
+
+/** True when Submit would do something. The tab and the server use the same rule. */
+export function canSubmit(state: ReviewState): boolean {
+  const hasDrafts = state.threads.some((t) => t.messages.some((m) => m.status === "draft"));
+  if (hasDrafts) return true;
+  return state.threads.every((t) => t.state === "resolved");
+}
