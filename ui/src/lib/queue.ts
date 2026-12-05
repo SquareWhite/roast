@@ -114,13 +114,18 @@ export function applyOps(base: ReviewState, ops: readonly Op[]): QueuedView {
         if (!t) break;
         t.messages.push(message(op.messageId, op.text, op.at));
         t.state = "open";
+        delete t.resolvedBy;
         pending.add(op.messageId);
         break;
       }
       case "update": {
         const t = threads.find((x) => x.id === op.threadId);
         if (!t) break;
-        if (op.body.state) t.state = op.body.state;
+        if (op.body.state) {
+          t.state = op.body.state;
+          if (op.body.state === "resolved") t.resolvedBy = "you";
+          else delete t.resolvedBy;
+        }
         if (op.body.anchor) t.anchor = op.body.anchor;
         if (op.body.lost !== undefined) t.lost = op.body.lost;
         pending.add(op.threadId);

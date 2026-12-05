@@ -217,7 +217,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     }
     if (route("POST", "agent-replies")) {
       const body = await readJson(req);
-      const thread = mutate(() => addAgentReply(state, field(body, "threadId"), field(body, "text")));
+      const thread = mutate(() => addAgentReply(state, field(body, "threadId"), field(body, "text"), field(body, "resolve") ?? false));
       return sendJson(res, 200, threadResponse(thread));
     }
     throw new HttpError(404, `no such endpoint: ${method} ${pathname}`);

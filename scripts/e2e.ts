@@ -215,15 +215,18 @@ async function ended(run: Run, what: string, timeoutMs = 15000): Promise<{ code:
   return r;
 }
 
-function roastReply(threadId: string, text: string): void {
-  const r = spawnSync(process.execPath, [CLI, "reply", threadId, text], { cwd: workDir, env: roastEnv(), encoding: "utf8" });
-  check(`roast reply ${threadId}`, r.status === 0 && r.stdout.trim() === `Replied to ${threadId} on doc.md.`, r.stderr || r.stdout);
+function roastReply(threadId: string, text: string, resolve = false): void {
+  const args = [CLI, "reply", threadId, text, ...(resolve ? ["--resolve"] : [])];
+  const r = spawnSync(process.execPath, args, { cwd: workDir, env: roastEnv(), encoding: "utf8" });
+  const said = `Replied to ${threadId} on doc.md${resolve ? " and resolved it" : ""}.`;
+  check(`roast reply ${threadId}${resolve ? " --resolve" : ""}`, r.status === 0 && r.stdout.trim() === said, r.stderr || r.stdout);
 }
 
 interface StoredThread {
   id: string;
   anchor: { quote: string; startLine: number; endLine: number } | null;
   state: string;
+  resolvedBy?: string;
   lost: boolean;
   messages: { author: string; text: string; status: string; round?: number }[];
 }
@@ -499,6 +502,10 @@ interface Card {
   drafts: number;
   lost: boolean;
   resolved: boolean;
+  /** The resolved badge's text: "Resolved by agent", "Resolved", or "" while open. */
+  badge: string;
+  /** A resolved card folded to its message count. */
+  collapsed: boolean;
 }
 const cards = () =>
   js<Card[]>(`[...document.querySelectorAll('article[id^="thread-"]')].map((c) => ({
@@ -508,6 +515,8 @@ const cards = () =>
     drafts: [...c.querySelectorAll("span")].filter((s) => s.textContent === "Draft").length,
     lost: !!c.closest("section")?.querySelector("h3")?.textContent.includes("Lost"),
     resolved: c.innerText.includes("Resolved"),
+    badge: [...c.querySelectorAll("span")].find((s) => s.textContent.trim().startsWith("Resolved"))?.textContent.trim() ?? "",
+    collapsed: !c.querySelector("ul") && /\\d+ messages?/.test(c.innerText),
   }))`);
 const cardFor = async (quote: string | null) => (await cards()).find((c) => (quote === null ? c.quote === null : c.quote?.includes(quote)));
 const submitButton = () => js<{ label: string; disabled: boolean }>(`(() => { const b = [...document.querySelectorAll("header button")].pop(); return { label: b.textContent.trim(), disabled: b.disabled }; })()`);
@@ -533,7 +542,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(path.join(workDir, "doc.md"), DOC);
   reviewPort = await freePort();
   await launchChrome();
-  const NEXT_ROUND = `Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast doc.md\` again.`;
+  const NEXT_ROUND = `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast doc.md\` again.`;
   const pageId = () => js<number>(`performance.timeOrigin`);
 
   step("1. First load: three passage comments and a whole-file note wait as drafts");
@@ -578,6 +587,8 @@ async function main(): Promise<void> {
   }
   equal("deleting a thread's only draft deletes the thread", stored().threads.length, 4);
   equal("the tab shows four Draft badges", (await cards()).map((c) => c.drafts), [1, 1, 1, 1]);
+  equal("Submit reads just Submit with drafts waiting", await submitButton(), { label: "Submit", disabled: false });
+  check("the hint counts the drafts", (await bodyText()).includes("Sends 4 drafts"));
 
   step("2. @agent: roast wakes for that thread only; the reply shows up without a reload");
   await commentOn(Q.cost, "@agent where does the 240 come from?");
@@ -648,7 +659,7 @@ ${NEXT_ROUND}`,
   await waitFor("the comment queued", async () => (await queuedCount()) === 1);
   roastReply(whole, "Will add one next round.");
   roastReply(minutes, "Dropped the time target.");
-  roastReply(cost, "Cited it.");
+  roastReply(cost, "Cited it.", true); // fixed: the agent resolves it (no server up: a direct write)
   roastReply(spacing, "Yes, tested at the pier.");
   roastReply(rain, "Added a wind note; a fallback route needs a map.");
   fs.writeFileSync(path.join(workDir, "doc.md"), DOC_V2);
@@ -671,10 +682,18 @@ ${NEXT_ROUND}`,
     [cost]: [14, 14, false],
     [volunteers]: [31, 31, false],
   });
-  check("every round-1 thread shows the agent's reply", (await cards()).filter((c) => c.quote !== Q.volunteers).every((c) => c.text.includes("\nagent")));
+  check(
+    "every open round-1 thread shows the agent's reply",
+    (await cards()).filter((c) => c.quote !== Q.volunteers && !c.resolved).every((c) => c.text.includes("\nagent")),
+  );
+  equal("the agent resolved the thread it fixed", [stored().threads.find((t) => t.id === cost)?.state, stored().threads.find((t) => t.id === cost)?.resolvedBy], ["resolved", "agent"]);
+  const costCard = (await cardFor(Q.cost))!;
+  equal("the tab says the agent resolved it", costCard.badge, "Resolved by agent");
+  check("the agent-resolved thread is collapsed", costCard.collapsed, costCard);
+  equal("threads the agent pushed back on stay open", (await cards()).filter((c) => c.resolved).length, 1);
   await shot("2-lost-thread", "aside section");
 
-  step("5. Another @agent mid-round, then resolve some, push back on one, Submit round 2");
+  step("5. Another @agent mid-round, then resolve some, reopen the one the agent resolved, push back on one, Submit round 2");
   await replyTo(null, "@agent when will the timeline land?");
   out = await ended(run, "the second @agent");
   sameText(
@@ -694,7 +713,14 @@ Next: reply with \`roast reply ${whole} "..."\`, then run \`roast doc.md\` to ke
   await waitFor("the second answer in the tab", async () => ((await cardFor(null))?.text ?? "").includes("Next round, after the budget."));
   await waitFor("the tab back online", async () => !(await bodyText()).includes("Agent is working"));
   await clickButton("Resolve", null);
-  await clickButton("Resolve", Q.cost);
+  check("the agent-resolved thread is still collapsed", (await cardFor(Q.cost))?.collapsed === true);
+  await clickButton("Reopen", Q.cost); // one click, straight from the collapsed card
+  await waitFor("the reopen stored", () => {
+    const t = stored().threads.find((x) => x.id === cost);
+    return t?.state === "open" && !("resolvedBy" in t);
+  });
+  equal("the reopened thread shows no badge", (await cardFor(Q.cost))?.badge, "");
+  await replyTo(Q.cost, "Add the quote date too.");
   await replyTo(Q.spacing, "Fine, thanks.");
   await clickButton("Resolve", Q.spacing);
   await replyTo(Q.rain, "A map is fine, add it.");
@@ -704,13 +730,20 @@ Next: reply with \`roast reply ${whole} "..."\`, then run \`roast doc.md\` to ke
   sameText(
     "round 2 output",
     out.stdout,
-    `Review of doc.md: round 2 submitted, 4 threads
+    `Review of doc.md: round 2 submitted, 5 threads
 
 [${whole}] whole file (resolved, already answered)
   you: Add a timeline section.
   agent: Will add one next round.
   you: @agent when will the timeline land?
   agent: Next round, after the budget.
+
+[${cost}] line 14: "240"
+  you: @agent where does the 240 come from?
+  agent: From the supplier quote in March.
+  you: Thanks. Cite the supplier in the table.
+  agent: Cited it.
+  you: Add the quote date too.
 
 [${spacing}] line 20: "${Q.spacing}" (resolved)
   you: Is 2m spacing enough for the wind?
@@ -734,25 +767,31 @@ ${NEXT_ROUND}`,
   step("6. Every thread resolved: Submit finishes the review");
   roastReply(volunteers, "The crew lead, now in the Risks section.");
   roastReply(minutes, "Merged into the Goals intro.");
+  roastReply(cost, "Added the date.", true);
   run = await startRoast();
   await waitFor("the tab back online", async () => !(await bodyText()).includes("Agent is working"));
   const sb = await submitButton();
   check("Submit greyed out: nothing new, threads open", sb.disabled && sb.label === "Submit", sb);
-  roastReply(rain, "Added the map link."); // with roast running: goes over HTTP, the tab picks it up
-  await waitFor("the agent's reply over HTTP", async () => ((await cardFor(Q.rain))?.text ?? "").includes("Added the map link."));
-  await clickButton("Resolve", Q.rain);
+  const directResolve = await waitFor("the direct-write resolve in the tab", async () => (await cardFor(Q.cost))?.badge === "Resolved by agent", 5000).catch(() => false);
+  check("the agent's direct-write resolve shows in the tab", directResolve, await cardFor(Q.cost));
+  roastReply(rain, "Added the map link.", true); // with roast running: goes over HTTP, the tab picks it up
+  await waitFor("the agent's resolve over HTTP", async () => (await cardFor(Q.rain))?.badge === "Resolved by agent");
+  const rainStored = stored().threads.find((t) => t.id === rain);
+  equal("stored: the reply, resolved by the agent", [rainStored?.messages.at(-1)?.text, rainStored?.resolvedBy], ["Added the map link.", "agent"]);
   await clickButton("Resolve", Q.volunteers);
   await clickButton("Resolve", Q.minutes);
-  await waitFor("Finish review offered", async () => {
+  equal("your resolve shows a plain badge", (await cardFor(Q.volunteers))?.badge, "Resolved");
+  await waitFor("Submit offered to finish", async () => {
     const b = await submitButton();
-    return b.label === "Finish review" && !b.disabled;
+    return b.label === "Submit" && !b.disabled && (await bodyText()).includes("Submit finishes the review");
   });
-  await doubleClickButton("Finish review"); // an impatient double-click must not queue a second Submit
+  await doubleClickButton("Submit"); // an impatient double-click must not queue a second Submit
   out = await ended(run, "the final Submit");
   equal("finished line", out.stdout.trim(), "The review of doc.md is finished: every thread is resolved. Carry on with your task.");
   await waitText("the finished status", "Review finished");
   await sleep(1500);
   check("finished stays shown after roast exits", (await bodyText()).includes("Review finished"));
+  equal("after finishing, Submit is just disabled", await submitButton(), { label: "Submit", disabled: true });
   equal("nothing left queued", await queuedCount(), 0);
   await shot("3-finished");
 
@@ -760,7 +799,7 @@ ${NEXT_ROUND}`,
   run = await startRoast(["--timeout", "2"]);
   await waitFor("the review reopened", async () => {
     const b = await submitButton();
-    return b.label === "Finish review" && !b.disabled && !(await bodyText()).includes("Review finished");
+    return b.label === "Submit" && !b.disabled && !(await bodyText()).includes("Review finished");
   });
   check("state file reopened", stored().finished === false);
   out = await ended(run, "the timeout", 10000);

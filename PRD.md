@@ -30,7 +30,7 @@ The user works with a coding agent such as Claude Code on a Mac and asks it for 
 2. The spec opens in your browser, rendered. You highlight three passages and comment on each, and add one note about the whole doc. These wait as drafts.
 3. On a fourth passage you write "@agent where does the 200 ms target come from?". Within a minute the agent's answer appears under your comment. The file doesn't change.
 4. You click Submit. The agent gets the four untagged comments, each with the passage it refers to. It answers each one ("Changed to 31%, matching the appendix", "Kept this section: the API team needs it, see line 40") and edits the file.
-5. The agent runs `roast spec.md` again. The same tab updates with the edited spec, each thread showing the agent's reply under your comment. You resolve two, push back on one, and click Submit.
+5. The agent runs `roast spec.md` again. The same tab updates with the edited spec, each thread showing the agent's reply under your comment. The agent resolved the three it fixed and left open the one it pushed back on. You reopen one of the three, reply to both open threads, and click Submit.
 6. After one more round every thread is resolved. You click Submit, the agent is told the review is finished, and it carries on with the task.
 
 ## The review loop
@@ -61,13 +61,13 @@ v0 covers markdown files only. All thirteen requirements are must-haves.
 | R3 | A comment or reply without @agent stays a draft until you press Submit | You |
 | R4 | A comment or reply that tags @agent reaches the agent at once, and its answer appears in the thread without a Submit; the agent can't edit the file in answer to it | You, agent |
 | R5 | You see every thread, with the agent's replies under your comments | You |
-| R6 | You can reply to, resolve and reopen any thread | You |
+| R6 | You can reply to, resolve and reopen any thread; replying to a resolved thread reopens it | You |
 | R7 | One click on Submit sends the round; the agent gets only what is new since the last Submit, each with the passage it refers to, and only then may edit the file | You, agent |
 | R8 | Submitting with every thread resolved finishes the review, and the agent is told so; there's no separate Approve button. Submit is greyed out when nothing is new and threads are still open | You |
-| R9 | The agent can reply to any thread from the command line | Agent |
+| R9 | The agent can reply to any thread from the command line, and resolve it in the same command when it has addressed the comment; it leaves open what it pushed back on or asked about | Agent |
 | R10 | Comments carry over to the edited file in the next round; a comment whose passage is gone is listed as lost, with its original text, never dropped | You |
 | R11 | A long review never breaks the agent: if nothing happens within its command time limit, the command ends cleanly and the agent can wait again | Agent |
-| R12 | Claude Code knows the loop after install: run `roast` in the background, answer @agent threads at once, on Submit reply to every thread and edit, review again until every thread is resolved | Agent |
+| R12 | Claude Code knows the loop after install: run `roast` in the background, answer @agent threads at once, on Submit reply to every thread, edit, and resolve what it fixed, review again until every thread is resolved | Agent |
 | R13 | Nothing leaves your machine, and nothing runs in the background: `roast` serves the tab only while it waits; review history is kept next to the file | You |
 
 ## What the agent receives
@@ -86,7 +86,7 @@ Review of spec.md: round 2 submitted, 2 open threads
 [c_9b21] lines 88-90: "## Rollout"
   you: Rollout needs a fallback if the beta slips.
 
-Next: reply to each thread with `roast reply <id> "..."`, edit the file, then run `roast spec.md` again.
+Next: reply to each thread with `roast reply <id> "..."`, add `--resolve` when you did what it asked, edit the file, then run `roast spec.md` again.
 ```
 
 The Submit output also lists @agent threads with activity since the last Submit, marked as already answered, so the agent can turn what came out of them into edits without answering them again.

@@ -6,7 +6,6 @@ import fs5 from "node:fs";
 import path4 from "node:path";
 
 // src/output/format.ts
-var QUOTE_MAX = 80;
 function shellArg(arg) {
   if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
   return `'${arg.replace(/'/g, `'\\''`)}'`;
@@ -14,13 +13,8 @@ function shellArg(arg) {
 function plural(n, word) {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
-function shortQuote(quote, max = QUOTE_MAX) {
-  const flat = quote.replace(/\s+/g, " ").trim();
-  if (flat.length <= max) return flat;
-  let cut = flat.slice(0, max - 1);
-  const space = cut.lastIndexOf(" ");
-  if (space >= max * 0.6) cut = cut.slice(0, space);
-  return `${cut.replace(/[\s.,;:]+$/, "")}\u2026`;
+function flatQuote(quote) {
+  return quote.replace(/\s+/g, " ").trim();
 }
 function lineLabel(anchor) {
   return anchor.startLine === anchor.endLine ? `line ${anchor.startLine}` : `lines ${anchor.startLine}-${anchor.endLine}`;
@@ -30,7 +24,7 @@ function threadHeader(thread, notes = []) {
   if (thread.anchor === null) head = `[${thread.id}] whole file`;
   else {
     const where = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
-    head = `[${thread.id}] ${where}: "${shortQuote(thread.anchor.quote)}"`;
+    head = `[${thread.id}] ${where}: "${flatQuote(thread.anchor.quote)}"`;
   }
   return notes.length ? `${head} (${notes.join(", ")})` : head;
 }
@@ -82,7 +76,7 @@ function formatRound(state, closedRound, displayPath) {
   }
   out.push(
     "",
-    `Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast ${shellArg(displayPath)}\` again.`
+    `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast ${shellArg(displayPath)}\` again.`
   );
   return out.join("\n");
 }
@@ -384,12 +378,17 @@ function createThread(state, anchor, text) {
   state.threads.push(thread);
   return { thread, question: message.mentionsAgent };
 }
+function setThreadState(thread, next, by) {
+  thread.state = next;
+  if (next === "resolved") thread.resolvedBy = by;
+  else delete thread.resolvedBy;
+}
 function replyToThread(state, threadId, text) {
   const body = cleanText(text);
   const thread = findThread(state, threadId);
   const message = yourMessage(state, body);
   thread.messages.push(message);
-  thread.state = "open";
+  setThreadState(thread, "open", "you");
   return { thread, question: message.mentionsAgent };
 }
 function updateThread(state, threadId, patch) {
@@ -401,7 +400,7 @@ function updateThread(state, threadId, patch) {
   }
   if (p.lost !== void 0 && typeof p.lost !== "boolean") throw new ReviewError(400, "lost must be a boolean");
   const anchor = p.anchor === void 0 ? void 0 : validateAnchor(p.anchor);
-  if (p.state !== void 0) thread.state = p.state;
+  if (p.state !== void 0) setThreadState(thread, p.state, "you");
   if (anchor !== void 0) {
     if (thread.anchor === null) throw new ReviewError(400, "a whole-file thread has no anchor to move");
     thread.anchor = anchor;
@@ -450,8 +449,9 @@ function submit(state) {
   state.round = closedRound + 1;
   return { outcome: "submitted", closedRound };
 }
-function addAgentReply(state, threadId, text) {
+function addAgentReply(state, threadId, text, resolve = false) {
   if (typeof threadId !== "string") throw new ReviewError(400, "threadId must be a string");
+  if (typeof resolve !== "boolean") throw new ReviewError(400, "resolve must be a boolean");
   const body = cleanText(text);
   const thread = findThread(state, threadId);
   thread.messages.push({
@@ -463,6 +463,7 @@ function addAgentReply(state, threadId, text) {
     mentionsAgent: false,
     round: state.round
   });
+  if (resolve) setThreadState(thread, "resolved", "agent");
   return thread;
 }
 
@@ -700,7 +701,7 @@ function createRoastServer(opts) {
     }
     if (route("POST", "agent-replies")) {
       const body = await readJson(req);
-      const thread = mutate(() => addAgentReply(state, field(body, "threadId"), field(body, "text")));
+      const thread = mutate(() => addAgentReply(state, field(body, "threadId"), field(body, "text"), field(body, "resolve") ?? false));
       return sendJson(res, 200, threadResponse(thread));
     }
     throw new HttpError(404, `no such endpoint: ${method} ${pathname}`);
@@ -799,9 +800,13 @@ function readStates(statePaths) {
 var DEFAULT_TIMEOUT_SECONDS = 6600;
 var BROWSER_WAIT_MS = 2500;
 var FLUSH_MS = 300;
+var REPLY_USAGE = `roast reply <thread-id> "<text>" [--resolve] [--file <path>]`;
 var USAGE = `Usage:
   roast <file.md> [--timeout <seconds>]
-  roast reply <thread-id> "<text>" [--file <path>]
+      Open the file for review in the browser and wait for the user.
+  ${REPLY_USAGE}
+      Reply to a thread. --resolve also resolves it: use it when you did what
+      the comment asked; leave it off when you pushed back or asked a question.
 `;
 var CliError = class extends Error {
   code;
@@ -810,9 +815,10 @@ var CliError = class extends Error {
     this.code = code;
   }
 };
-function parseArgs(argv, valueOptions) {
+function parseArgs(argv, valueOptions, flagOptions = []) {
   const positionals = [];
   const options = /* @__PURE__ */ new Map();
+  const flags = /* @__PURE__ */ new Set();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") {
@@ -822,13 +828,18 @@ function parseArgs(argv, valueOptions) {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      if (flagOptions.includes(name)) {
+        if (eq !== -1) throw new CliError(`--${name} takes no value`);
+        flags.add(name);
+        continue;
+      }
       if (!valueOptions.includes(name)) throw new CliError(`unknown option --${name}`);
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
       if (value === void 0) throw new CliError(`--${name} needs a value`);
       options.set(name, value);
     } else positionals.push(arg);
   }
-  return { positionals, options };
+  return { positionals, options, flags };
 }
 function displayPathFor(arg, cwd = process.cwd()) {
   if (!path4.isAbsolute(arg)) return arg;
@@ -972,12 +983,14 @@ function findByThreadId(threadId, file) {
   );
 }
 async function reply(argv) {
-  const { positionals, options } = parseArgs(argv, ["file"]);
+  const { positionals, options, flags } = parseArgs(argv, ["file"], ["resolve"]);
   const [threadId, ...words] = positionals;
   const text = words.join(" ");
-  if (!threadId || text.trim() === "") throw new CliError(`usage: roast reply <thread-id> "<text>" [--file <path>]`);
+  if (!threadId || text.trim() === "") throw new CliError(`usage: ${REPLY_USAGE}`);
+  const resolve = flags.has("resolve");
   const found = findByThreadId(threadId, options.get("file"));
   const shown = displayPathFor(found.absPath);
+  const done = `Replied to ${threadId} on ${shown}${resolve ? " and resolved it" : ""}.`;
   let port;
   try {
     port = await findRunningServer(found.absPath);
@@ -986,8 +999,9 @@ async function reply(argv) {
   }
   if (port !== null) {
     try {
-      const res = await requestJson(port, "POST", "/api/agent-replies", { threadId, text });
-      if (res.status === 200) return `Replied to ${threadId} on ${shown}.`;
+      const body = resolve ? { threadId, text, resolve } : { threadId, text };
+      const res = await requestJson(port, "POST", "/api/agent-replies", body);
+      if (res.status === 200) return done;
       if (res.status !== 503) {
         const error = res.body?.error ?? `HTTP ${res.status}`;
         throw new CliError(`the roast server refused the reply: ${error}`);
@@ -998,12 +1012,12 @@ async function reply(argv) {
   }
   const state = readState(found.statePath) ?? found.state;
   try {
-    addAgentReply(state, threadId, text);
+    addAgentReply(state, threadId, text, resolve);
   } catch (err) {
     throw new CliError(err.message);
   }
   saveState(found.statePath, state);
-  return `Replied to ${threadId} on ${shown}.`;
+  return done;
 }
 async function main(argv) {
   try {

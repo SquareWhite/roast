@@ -78,6 +78,24 @@ test("a queued Submit sends drafts in the view, or finishes when all is resolved
   assert.equal(withDraft.state.finished, false);
 });
 
+test("queued resolve, reopen and reply track resolvedBy like the server does", () => {
+  const byAgent: Thread = { ...sentThread, state: "resolved", resolvedBy: "agent" };
+  const reopened = applyOps(base([byAgent]), [{ kind: "update", opId: "o1", threadId: "c_aaaa", body: { state: "open" } }]);
+  assert.equal(reopened.state.threads[0]!.state, "open");
+  assert.equal("resolvedBy" in reopened.state.threads[0]!, false);
+  assert.equal(byAgent.resolvedBy, "agent", "the base state isn't touched");
+
+  const replied = applyOps(base([byAgent]), [{ kind: "reply", opId: "o1", threadId: "c_aaaa", messageId: "tmp_m1", text: "Not quite", at: AT }]);
+  assert.equal(replied.state.threads[0]!.state, "open");
+  assert.equal("resolvedBy" in replied.state.threads[0]!, false);
+
+  const mine = applyOps(base([sentThread]), [{ kind: "update", opId: "o1", threadId: "c_aaaa", body: { state: "resolved" } }]);
+  assert.equal(mine.state.threads[0]!.resolvedBy, "you");
+
+  const moved = applyOps(base([byAgent]), [{ kind: "update", opId: "o1", threadId: "c_aaaa", body: { lost: true } }]);
+  assert.equal(moved.state.threads[0]!.resolvedBy, "agent", "a re-anchor leaves it alone");
+});
+
 function fakeServer() {
   let n = 0;
   const seen: Op[] = [];

@@ -3,7 +3,7 @@
 // mutates the state it gets; callers save it.
 
 import { canSubmit } from "../shared/api.ts";
-import { mentionsAgent, type Anchor, type Message, type ReviewState, type Thread } from "../shared/types.ts";
+import { mentionsAgent, type Anchor, type Author, type Message, type ReviewState, type Thread } from "../shared/types.ts";
 import { newMessageId, newThreadId } from "./state.ts";
 
 /** A refused action. `status` is the HTTP status the server answers with. */
@@ -82,13 +82,20 @@ export function createThread(state: ReviewState, anchor: unknown, text: unknown)
   return { thread, question: message.mentionsAgent };
 }
 
+/** Sets a thread's state. Resolving records who did it; reopening clears that. */
+function setThreadState(thread: Thread, next: "open" | "resolved", by: Author): void {
+  thread.state = next;
+  if (next === "resolved") thread.resolvedBy = by;
+  else delete thread.resolvedBy;
+}
+
 /** Your reply. Reopens a resolved thread. */
 export function replyToThread(state: ReviewState, threadId: string, text: unknown): YourMessageResult {
   const body = cleanText(text);
   const thread = findThread(state, threadId);
   const message = yourMessage(state, body);
   thread.messages.push(message);
-  thread.state = "open";
+  setThreadState(thread, "open", "you");
   return { thread, question: message.mentionsAgent };
 }
 
@@ -101,7 +108,7 @@ export function updateThread(state: ReviewState, threadId: string, patch: unknow
   }
   if (p.lost !== undefined && typeof p.lost !== "boolean") throw new ReviewError(400, "lost must be a boolean");
   const anchor = p.anchor === undefined ? undefined : validateAnchor(p.anchor);
-  if (p.state !== undefined) thread.state = p.state;
+  if (p.state !== undefined) setThreadState(thread, p.state, "you");
   if (anchor !== undefined) {
     if (thread.anchor === null) throw new ReviewError(400, "a whole-file thread has no anchor to move");
     thread.anchor = anchor;
@@ -163,9 +170,14 @@ export function submit(state: ReviewState): SubmitResult {
   return { outcome: "submitted", closedRound };
 }
 
-/** The agent's reply, sent with the round in progress. Doesn't change the thread's open/resolved state. */
-export function addAgentReply(state: ReviewState, threadId: unknown, text: unknown): Thread {
+/**
+ * The agent's reply, sent with the round in progress. With `resolve`, it also
+ * resolves the thread (`resolvedBy: "agent"`); without it, the thread's
+ * open/resolved state stays as it is.
+ */
+export function addAgentReply(state: ReviewState, threadId: unknown, text: unknown, resolve: unknown = false): Thread {
   if (typeof threadId !== "string") throw new ReviewError(400, "threadId must be a string");
+  if (typeof resolve !== "boolean") throw new ReviewError(400, "resolve must be a boolean");
   const body = cleanText(text);
   const thread = findThread(state, threadId);
   thread.messages.push({
@@ -177,5 +189,6 @@ export function addAgentReply(state: ReviewState, threadId: unknown, text: unkno
     mentionsAgent: false,
     round: state.round,
   });
+  if (resolve) setThreadState(thread, "resolved", "agent");
   return thread;
 }

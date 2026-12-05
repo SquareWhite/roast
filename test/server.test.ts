@@ -189,6 +189,33 @@ test("agent replies: author agent, sent, current round; resolved stays resolved"
   assert.equal(r.body.thread.state, "resolved");
 });
 
+test("resolvedBy over HTTP: tab PATCH sets and clears it, agent-replies resolve, your reply clears it", async (t) => {
+  const { port, statePath } = await setup(t);
+  const id = (await request(port, "POST", "/api/threads", { body: { anchor: null, text: "plain" } })).body.thread.id;
+
+  const resolved = await request(port, "PATCH", `/api/threads/${id}`, { body: { state: "resolved" } });
+  assert.deepEqual([resolved.body.thread.state, resolved.body.thread.resolvedBy], ["resolved", "you"]);
+  assert.equal(readJsonFile(statePath).threads[0].resolvedBy, "you");
+  const reopened = await request(port, "PATCH", `/api/threads/${id}`, { body: { state: "open" } });
+  assert.equal(reopened.body.thread.state, "open");
+  assert.equal("resolvedBy" in reopened.body.thread, false);
+
+  const plain = await request(port, "POST", "/api/agent-replies", { body: { threadId: id, text: "Thinking." } });
+  assert.equal(plain.body.thread.state, "open", "no resolve: state untouched");
+  const byAgent = await request(port, "POST", "/api/agent-replies", { body: { threadId: id, text: "Fixed.", resolve: true } });
+  assert.equal(byAgent.status, 200);
+  assert.deepEqual([byAgent.body.thread.state, byAgent.body.thread.resolvedBy], ["resolved", "agent"]);
+  assert.equal(readJsonFile(statePath).threads[0].resolvedBy, "agent");
+
+  const yours = await request(port, "POST", `/api/threads/${id}/messages`, { body: { text: "Not quite." } });
+  assert.equal(yours.body.thread.state, "open");
+  assert.equal("resolvedBy" in yours.body.thread, false);
+  assert.equal("resolvedBy" in readJsonFile(statePath).threads[0], false);
+
+  const bad = await request(port, "POST", "/api/agent-replies", { body: { threadId: id, text: "x", resolve: "yes" } });
+  assert.equal(bad.status, 400);
+});
+
 test("static: placeholder when the tab isn't built", async (t) => {
   const { port } = await setup(t);
   const r = await request(port, "GET", "/");

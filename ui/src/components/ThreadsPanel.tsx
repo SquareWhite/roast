@@ -31,6 +31,11 @@ export function waitingForAgent(t: Thread): boolean {
   return t.state === "open" && last?.author === "you" && last.status === "sent";
 }
 
+/** The badge on a resolved thread: who resolved it. Yours (or unknown, from an older review) is just "Resolved". */
+export function resolvedLabel(t: Thread): string {
+  return t.resolvedBy === "agent" ? "Resolved by agent" : "Resolved";
+}
+
 function MessageText({ text }: { text: string }) {
   const parts = text.split(/(@agent\b)/gi);
   return (
@@ -167,12 +172,27 @@ function ThreadCard({
         {header}
         {resolved && (
           <span className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ok-bg)] px-2 py-0.5 text-[0.68rem] font-medium text-[var(--ok-ink)]">
-            <Check size={11} /> Resolved
+            <Check size={11} /> {resolvedLabel(t)}
           </span>
         )}
       </div>
 
-      {!expanded && <div className="mt-1 pl-6 text-[0.72rem] text-[var(--muted)]">{t.messages.length} message{t.messages.length === 1 ? "" : "s"}</div>}
+      {!expanded && (
+        <div className="mt-1 flex items-center pl-6 text-[0.72rem] text-[var(--muted)]">
+          {t.messages.length} message{t.messages.length === 1 ? "" : "s"}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              actions.setState(t.id, "open");
+            }}
+            className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-[0.75rem] font-medium text-[var(--ink-soft)] hover:bg-[var(--hover)]"
+          >
+            <RotateCcw size={12} />
+            Reopen
+          </button>
+        </div>
+      )}
 
       {expanded && (
         <>

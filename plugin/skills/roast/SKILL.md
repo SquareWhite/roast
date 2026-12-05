@@ -15,7 +15,7 @@ Run `roast <file.md>` with the Bash tool, `run_in_background: true` and `timeout
 
 ## Act on the output
 
-- **`Review of <file>: round N submitted`**: reply to every listed thread with `roast reply <id> "..."`, one line each: what you changed, or why you didn't. Threads marked `(already answered)` need no new reply, only the edits that came out of them. Threads marked `(resolved)` need no reply; do any last request in them. Then edit the file, then wait again.
+- **`Review of <file>: round N submitted`**: reply to every listed thread with `roast reply <id> "..."`, one line each: what you changed, or why you didn't. Add `--resolve` when you did what the comment asked; leave it off when you pushed back, disagree or asked a question, so the thread stays open. Threads marked `(already answered)`: don't answer again; make the edits that came out of them and say what you changed. Threads marked `(resolved)` need no reply; do any last request in them. Then edit the file, then wait again.
 - **`Lost:`** (inside a round): reply to each lost thread saying where its passage went, or why you cut it.
 - **`Question on <file>`**: reply with `roast reply <id> "..."`. Never edit the file for a question. Then wait again.
 - **`Nothing new on <file> yet`**: wait again.

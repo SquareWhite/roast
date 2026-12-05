@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Clock, MessageSquare, X } from "lucide-react";
 import type { Anchor } from "../../src/shared/types.ts";
-import { canSubmit } from "../../src/shared/api.ts";
+import { submitButton } from "./lib/submit.ts";
 import { anchorFor, locate, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { Doc } from "./components/Doc.tsx";
@@ -134,23 +134,9 @@ export function App() {
   }, [r.view, focusId]);
 
   const state = r.view?.state;
-  const drafts = threads.reduce((n, t) => n + t.messages.filter((m) => m.status === "draft").length, 0);
-  const allResolved = threads.every((t) => t.state === "resolved");
   const finished = r.outcome === "finished" || (state?.finished ?? false);
-  const submitDisabled = !state || !canSubmit(state) || (r.view?.submitQueued ?? false) || (finished && drafts === 0);
-  const submitLabel =
-    drafts > 0 ? `Submit ${drafts} draft${drafts === 1 ? "" : "s"}` : finished ? "Finished" : allResolved ? "Finish review" : "Submit";
-  const submitHint = r.view?.submitQueued
-    ? "Submit queued"
-    : finished && drafts === 0
-      ? "Review finished"
-      : submitDisabled
-        ? "Nothing new to send"
-        : drafts > 0
-          ? offline
-            ? "Goes out when the agent is back"
-            : "The agent replies and edits the file"
-          : "Everything's resolved: this ends the review";
+  const submit = submitButton({ state: state ?? null, queued: r.view?.submitQueued ?? false, finished, offline });
+  const submitHint = submit.hint;
 
   return (
     <div className="min-h-screen">
@@ -165,12 +151,12 @@ export function App() {
             <span className="hidden text-right text-[0.72rem] text-[var(--muted)] md:block">{submitHint}</span>
             <button
               type="button"
-              disabled={submitDisabled}
+              disabled={submit.disabled}
               onClick={r.submit}
               title={submitHint}
               className="rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-[0.82rem] font-semibold text-[var(--on-accent)] shadow-sm transition-opacity disabled:cursor-not-allowed disabled:opacity-35"
             >
-              {submitLabel}
+              {submit.label}
             </button>
           </div>
         </div>

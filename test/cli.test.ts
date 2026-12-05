@@ -44,7 +44,7 @@ test("Submit: drafts go out, the round closes, stdout carries only the round out
 [${id}] line 3: "revenue grew 40% year on year"
   you: Check this number.
 
-Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast docs/spec.md\` again.
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast docs/spec.md\` again.
 `,
   );
   assert.match(out.stderr, /waiting for your review of docs\/spec\.md at http:\/\/127\.0\.0\.1:\d+\//);
@@ -199,4 +199,47 @@ test("roast reply with the server up posts to it", async (t) => {
   assert.equal(readJsonFile(statePathFor(file)).threads[0].messages.length, 2);
   run.child.kill("SIGTERM");
   await run.done;
+});
+
+test("roast reply --resolve with no server: replies and resolves in the state file", async (t) => {
+  const dir = tempDir(t);
+  const file = seedState(dir, "spec.md", "c_7f3a");
+  const out = await runCliToEnd(t, ["reply", "c_7f3a", "--resolve", "Changed to 31%."], { cwd: dir });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.stdout, "Replied to c_7f3a on spec.md and resolved it.\n");
+  const saved = readJsonFile(statePathFor(file)).threads[0];
+  assert.deepEqual([saved.state, saved.resolvedBy], ["resolved", "agent"]);
+  assert.equal(saved.messages.at(-1).text, "Changed to 31%.");
+
+  // without --resolve the state stays as it is
+  const plain = await runCliToEnd(t, ["reply", "c_7f3a", "One more thing."], { cwd: dir });
+  assert.equal(plain.stdout, "Replied to c_7f3a on spec.md.\n");
+  const after = readJsonFile(statePathFor(file)).threads[0];
+  assert.deepEqual([after.state, after.resolvedBy, after.messages.length], ["resolved", "agent", 3]);
+
+  const bad = await runCliToEnd(t, ["reply", "c_7f3a", "x", "--resolve=yes"], { cwd: dir });
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /--resolve takes no value/);
+});
+
+test("roast reply --resolve with the server up posts resolve: true", async (t) => {
+  const dir = tempDir(t);
+  const file = seedState(dir, "spec.md", "c_7f3a");
+  const run = runCli(t, ["spec.md"], { cwd: dir });
+  const port = await run.port;
+  const out = await runCliToEnd(t, ["reply", "c_7f3a", "Fixed.", "--resolve"], { cwd: dir, env: { ROAST_PORT: String(port) } });
+  assert.equal(out.code, 0, out.stderr);
+  assert.equal(out.stdout, "Replied to c_7f3a on spec.md and resolved it.\n");
+  const live = (await request(port, "GET", "/api/state")).body.state.threads[0];
+  assert.deepEqual([live.state, live.resolvedBy, live.messages.at(-1).text], ["resolved", "agent", "Fixed."]);
+  assert.equal(readJsonFile(statePathFor(file)).threads[0].resolvedBy, "agent");
+  run.child.kill("SIGTERM");
+  await run.done;
+});
+
+test("--help documents reply --resolve", async (t) => {
+  const dir = tempDir(t);
+  const out = await runCliToEnd(t, ["--help"], { cwd: dir });
+  assert.equal(out.code, 0);
+  assert.match(out.stdout, /roast reply <thread-id> "<text>" \[--resolve\] \[--file <path>\]/);
 });

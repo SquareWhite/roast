@@ -59,6 +59,7 @@ export interface ReplyRequest {
 
 /**
  * PATCH /api/threads/:id: resolve, reopen, or record a re-anchor.
+ * Resolving from the tab sets `resolvedBy: "you"`; reopening clears `resolvedBy`.
  * The tab sends `anchor` and `lost` after it re-attaches threads to a new
  * version of the file.
  */
@@ -97,6 +98,8 @@ export interface SubmitResponse {
 export interface AgentReplyRequest {
   threadId: string;
   text: string;
+  /** `roast reply --resolve`: also resolve the thread (`resolvedBy: "agent"`). Without it, an agent reply leaves the thread's state alone. */
+  resolve?: boolean;
 }
 // -> ThreadResponse
 

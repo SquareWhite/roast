@@ -1,7 +1,7 @@
 // roast: the CLI.
 //
 //   roast <file.md> [--timeout <seconds>]       wait for the review, print what the agent should do
-//   roast reply <thread-id> "<text>" [--file <path>]
+//   roast reply <thread-id> "<text>" [--resolve] [--file <path>]
 //
 // stdout carries only the final output for the agent; everything else goes to stderr.
 
@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { formatFinished, formatQuestion, formatRound, formatTimeout } from "../output/format.ts";
 import { requestJson } from "../server/client.ts";
+import type { AgentReplyRequest } from "../shared/api.ts";
 import { findRunningServer, listenForFile } from "../server/port.ts";
 import { createRoastServer, type WakeReason } from "../server/server.ts";
 import { resolveUiDir } from "../server/static.ts";
@@ -21,9 +22,14 @@ const DEFAULT_TIMEOUT_SECONDS = 6600; // 110 min, under Claude Code's 2-hour lim
 const BROWSER_WAIT_MS = 2500;
 const FLUSH_MS = 300;
 
+const REPLY_USAGE = `roast reply <thread-id> "<text>" [--resolve] [--file <path>]`;
+
 const USAGE = `Usage:
   roast <file.md> [--timeout <seconds>]
-  roast reply <thread-id> "<text>" [--file <path>]
+      Open the file for review in the browser and wait for the user.
+  ${REPLY_USAGE}
+      Reply to a thread. --resolve also resolves it: use it when you did what
+      the comment asked; leave it off when you pushed back or asked a question.
 `;
 
 class CliError extends Error {
@@ -37,11 +43,13 @@ class CliError extends Error {
 interface ParsedArgs {
   positionals: string[];
   options: Map<string, string>;
+  flags: Set<string>;
 }
 
-function parseArgs(argv: string[], valueOptions: string[]): ParsedArgs {
+function parseArgs(argv: string[], valueOptions: string[], flagOptions: string[] = []): ParsedArgs {
   const positionals: string[] = [];
   const options = new Map<string, string>();
+  const flags = new Set<string>();
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === "--") {
@@ -51,13 +59,18 @@ function parseArgs(argv: string[], valueOptions: string[]): ParsedArgs {
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      if (flagOptions.includes(name)) {
+        if (eq !== -1) throw new CliError(`--${name} takes no value`);
+        flags.add(name);
+        continue;
+      }
       if (!valueOptions.includes(name)) throw new CliError(`unknown option --${name}`);
       const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
       if (value === undefined) throw new CliError(`--${name} needs a value`);
       options.set(name, value);
     } else positionals.push(arg);
   }
-  return { positionals, options };
+  return { positionals, options, flags };
 }
 
 /** The path as the user typed it; an absolute path inside the current folder is shown relative to it. */
@@ -231,13 +244,15 @@ function findByThreadId(threadId: string, file: string | undefined): LoadedState
 }
 
 async function reply(argv: string[]): Promise<string> {
-  const { positionals, options } = parseArgs(argv, ["file"]);
+  const { positionals, options, flags } = parseArgs(argv, ["file"], ["resolve"]);
   const [threadId, ...words] = positionals;
   const text = words.join(" ");
-  if (!threadId || text.trim() === "") throw new CliError(`usage: roast reply <thread-id> "<text>" [--file <path>]`);
+  if (!threadId || text.trim() === "") throw new CliError(`usage: ${REPLY_USAGE}`);
+  const resolve = flags.has("resolve");
 
   const found = findByThreadId(threadId, options.get("file"));
   const shown = displayPathFor(found.absPath);
+  const done = `Replied to ${threadId} on ${shown}${resolve ? " and resolved it" : ""}.`;
 
   let port: number | null;
   try {
@@ -247,8 +262,9 @@ async function reply(argv: string[]): Promise<string> {
   }
   if (port !== null) {
     try {
-      const res = await requestJson(port, "POST", "/api/agent-replies", { threadId, text });
-      if (res.status === 200) return `Replied to ${threadId} on ${shown}.`;
+      const body: AgentReplyRequest = resolve ? { threadId, text, resolve } : { threadId, text };
+      const res = await requestJson(port, "POST", "/api/agent-replies", body);
+      if (res.status === 200) return done;
       if (res.status !== 503) {
         const error = (res.body as { error?: string } | undefined)?.error ?? `HTTP ${res.status}`;
         throw new CliError(`the roast server refused the reply: ${error}`);
@@ -262,12 +278,12 @@ async function reply(argv: string[]): Promise<string> {
 
   const state = readState(found.statePath) ?? found.state;
   try {
-    addAgentReply(state, threadId, text);
+    addAgentReply(state, threadId, text, resolve);
   } catch (err) {
     throw new CliError((err as Error).message);
   }
   saveState(found.statePath, state);
-  return `Replied to ${threadId} on ${shown}.`;
+  return done;
 }
 
 async function main(argv: string[]): Promise<number> {

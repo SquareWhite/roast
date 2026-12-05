@@ -41,6 +41,8 @@ export interface Thread {
   id: string;
   anchor: Anchor | null;
   state: "open" | "resolved";
+  /** Who resolved it. Unset while open; cleared on reopen. */
+  resolvedBy?: Author;
   /** The tab couldn't find the anchor's quote in the current file. The thread keeps its old anchor. */
   lost: boolean;
   messages: Message[];

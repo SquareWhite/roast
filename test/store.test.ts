@@ -126,6 +126,66 @@ test("deleting a thread's only draft deletes the thread; an edit adding @agent s
   assert.equal(b.thread.messages[0]!.status, "sent");
 });
 
+test("resolvedBy: you resolve, the agent resolves, reopen and your reply clear it", () => {
+  const s = newState("/x/spec.md");
+  const { thread } = createThread(s, null, "Fix the title");
+
+  updateThread(s, thread.id, { state: "resolved" });
+  assert.equal(thread.resolvedBy, "you");
+  updateThread(s, thread.id, { state: "open" });
+  assert.equal(thread.state, "open");
+  assert.ok(!("resolvedBy" in thread), "reopen clears resolvedBy");
+
+  addAgentReply(s, thread.id, "Noted.");
+  assert.equal(thread.state, "open", "a plain agent reply leaves the state alone");
+  assert.ok(!("resolvedBy" in thread));
+
+  addAgentReply(s, thread.id, "Fixed.", true);
+  assert.equal(thread.state, "resolved");
+  assert.equal(thread.resolvedBy, "agent");
+  addAgentReply(s, thread.id, "One more note.");
+  assert.deepEqual([thread.state, thread.resolvedBy], ["resolved", "agent"], "a plain agent reply leaves it resolved");
+
+  replyToThread(s, thread.id, "Not quite.");
+  assert.equal(thread.state, "open", "your reply reopens");
+  assert.ok(!("resolvedBy" in thread), "your reply clears resolvedBy");
+
+  // an anchor-only patch leaves the state and resolvedBy alone
+  addAgentReply(s, thread.id, "Now fixed.", true);
+  updateThread(s, thread.id, { lost: true });
+  assert.deepEqual([thread.state, thread.resolvedBy], ["resolved", "agent"]);
+  updateThread(s, thread.id, { state: "resolved" });
+  assert.equal(thread.resolvedBy, "you", "resolving again from the tab makes it yours");
+
+  assert.throws(() => addAgentReply(s, thread.id, "x", "yes"), (e: ReviewError) => e.status === 400);
+});
+
+test("an older state file without resolvedBy still loads and works", (t) => {
+  const dir = tempDir(t);
+  const file = writeFile(dir, "spec.md", "# hi\n");
+  const old = {
+    version: 1,
+    file: "spec.md",
+    round: 2,
+    finished: false,
+    threads: [
+      {
+        id: "c_0a0a",
+        anchor: null,
+        state: "resolved",
+        lost: false,
+        messages: [{ id: "m_00000001", author: "you", text: "x", createdAt: "2026-01-01T00:00:00.000Z", status: "sent", mentionsAgent: false, round: 1 }],
+      },
+    ],
+  };
+  writeFile(dir, ".roast/spec.md.json", JSON.stringify(old));
+  const s = loadState(file);
+  assert.equal(s.threads[0]!.state, "resolved");
+  assert.equal(s.threads[0]!.resolvedBy, undefined);
+  replyToThread(s, "c_0a0a", "again");
+  assert.equal(s.threads[0]!.state, "open");
+});
+
 test("bad input is refused with 400/404", () => {
   const s = newState("/x/spec.md");
   assert.throws(() => createThread(s, null, "  "), (e: ReviewError) => e.status === 400);

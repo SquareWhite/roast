@@ -3,8 +3,6 @@
 
 import type { Anchor, Message, ReviewState, Thread } from "../shared/types.ts";
 
-const QUOTE_MAX = 80;
-
 /** Quotes a path for the shell when it needs it, so the agent can paste the command as is. */
 export function shellArg(arg: string): string {
   if (/^[\w@%+=:,./-]+$/.test(arg)) return arg;
@@ -15,14 +13,12 @@ function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
 }
 
-/** Collapses whitespace and shortens long quotes at a word boundary, with an ellipsis. */
-export function shortQuote(quote: string, max = QUOTE_MAX): string {
-  const flat = quote.replace(/\s+/g, " ").trim();
-  if (flat.length <= max) return flat;
-  let cut = flat.slice(0, max - 1);
-  const space = cut.lastIndexOf(" ");
-  if (space >= max * 0.6) cut = cut.slice(0, space);
-  return `${cut.replace(/[\s.,;:]+$/, "")}…`;
+/**
+ * The whole quote on one line: whitespace collapsed, never cut. The agent may
+ * need the exact words ("quote what I highlighted").
+ */
+export function flatQuote(quote: string): string {
+  return quote.replace(/\s+/g, " ").trim();
 }
 
 function lineLabel(anchor: Anchor): string {
@@ -35,7 +31,7 @@ export function threadHeader(thread: Thread, notes: string[] = []): string {
   if (thread.anchor === null) head = `[${thread.id}] whole file`;
   else {
     const where = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
-    head = `[${thread.id}] ${where}: "${shortQuote(thread.anchor.quote)}"`;
+    head = `[${thread.id}] ${where}: "${flatQuote(thread.anchor.quote)}"`;
   }
   return notes.length ? `${head} (${notes.join(", ")})` : head;
 }
@@ -108,7 +104,7 @@ export function formatRound(state: ReviewState, closedRound: number, displayPath
 
   out.push(
     "",
-    `Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast ${shellArg(displayPath)}\` again.`,
+    `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast ${shellArg(displayPath)}\` again.`,
   );
   return out.join("\n");
 }

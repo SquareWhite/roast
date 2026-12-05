@@ -5,8 +5,8 @@ import {
   formatQuestion,
   formatRound,
   formatTimeout,
+  flatQuote,
   shellArg,
-  shortQuote,
 } from "../src/output/format.ts";
 import type { Message, ReviewState, Thread } from "../src/shared/types.ts";
 
@@ -61,7 +61,7 @@ test("round output: PRD example shape, file order, whole history", () => {
 [c_9b21] lines 88-90: "## Rollout"
   you: Rollout needs a fallback if the beta slips.
 
-Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast spec.md\` again.`,
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast spec.md\` again.`,
   );
 });
 
@@ -106,7 +106,7 @@ test("round output: whole-file first, single line, lost, multi-line, already ans
 Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask.
 [c_5555] lost, was lines 5-6: "gone earlier"
 
-Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast docs/spec.md\` again.`,
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast docs/spec.md\` again.`,
   );
 });
 
@@ -125,7 +125,7 @@ test("round output: an unanswered @agent message isn't marked answered; one thre
          line
   you: @agent and?
 
-Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast 'my spec.md'\` again.`,
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast 'my spec.md'\` again.`,
   );
 });
 
@@ -165,14 +165,34 @@ test("timeout and finished lines", () => {
   assert.equal(formatFinished("spec.md"), "The review of spec.md is finished: every thread is resolved. Carry on with your task.");
 });
 
-test("long quotes are cut at a word with an ellipsis", () => {
-  const long = "word ".repeat(40);
-  const q = shortQuote(long);
-  assert.ok(q.length <= 80, q);
-  assert.ok(q.endsWith("word…"), q);
-  assert.equal(shortQuote("a\n  b"), "a b");
-  const s = state([thread("c_1234", { quote: long, startLine: 1, endLine: 9 }, [msg("you", "x", 1)])], 2);
-  assert.match(formatRound(s, 1, "x.md").split("\n")[2]!, /^\[c_1234\] lines 1-9: "(word ){14,}word…"$/);
+test("long quotes come out whole, whitespace collapsed, in every output", () => {
+  const long = "The rollout plan assumes the beta ships on time,\n  and the fallback   is a manual switch that ops flips by hand when the error rate tops 2% for ten minutes.";
+  const flat =
+    "The rollout plan assumes the beta ships on time, and the fallback is a manual switch that ops flips by hand when the error rate tops 2% for ten minutes.";
+  assert.equal(flatQuote(long), flat);
+  assert.equal(flatQuote("  a\n  b\t"), "a b");
+
+  const listed = thread("c_1234", { quote: long, startLine: 1, endLine: 9 }, [msg("you", "x", 1)]);
+  const lost = thread("c_5678", { quote: long, startLine: 20, endLine: 21 }, [msg("you", "y", 0)], { lost: true });
+  const round = formatRound(state([listed, lost], 2), 1, "x.md").split("\n");
+  assert.equal(round[2], `[c_1234] lines 1-9: "${flat}"`);
+  assert.ok(round.includes(`[c_5678] lost, was lines 20-21: "${flat}"`), round.join("\n"));
+
+  const question = thread("c_9abc", { quote: long, startLine: 3, endLine: 4 }, [msg("you", "@agent quote it back?", 1)]);
+  assert.equal(formatQuestion(question, "x.md").split("\n")[2], `[c_9abc] lines 3-4: "${flat}"`);
+});
+
+test("round output: a thread the agent resolved and you resolved again keeps the (resolved) note", () => {
+  const s = state(
+    [
+      thread("c_7777", { quote: "q", startLine: 4, endLine: 4 }, [msg("you", "Fix", 1), msg("agent", "Fixed.", 2), msg("you", "Thanks", 2)], {
+        state: "resolved",
+        resolvedBy: "you",
+      }),
+    ],
+    3,
+  );
+  assert.equal(formatRound(s, 2, "x.md").split("\n")[2], `[c_7777] line 4: "q" (resolved)`);
 });
 
 test("shellArg quotes only when needed", () => {
