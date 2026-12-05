@@ -314,7 +314,7 @@ export function App() {
     <div className="min-h-screen">
       <header ref={headerRef} className="sticky top-0 z-30 border-b border-border bg-background/88 backdrop-blur-md">
         <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} h-13 items-center gap-2.5 px-4 sm:gap-3 sm:px-6`}>
-          <span className="shrink-0 font-serif text-[1.15rem] leading-none font-semibold tracking-tight text-primary">roast</span>
+          <span className="shrink-0 font-serif text-[1.15rem] leading-none font-semibold tracking-tight text-primary"><span aria-hidden="true" className="mr-1 font-sans">🔥</span>roast</span>
           <Separator orientation="vertical" className="!h-4" />
           <span className="min-w-0 truncate font-mono text-[12.5px] text-soft-foreground" title={r.loaded?.displayPath}>
             {r.loaded?.displayPath ?? ""}
