@@ -23,11 +23,14 @@ import {
   submit,
   updateThread,
 } from "../store/review.ts";
+import { decodePicture, removePicture, savePicture } from "../store/picture.ts";
 import { saveState } from "../store/state.ts";
 import { PROBE_HEADER } from "./port.ts";
-import { serveStatic } from "./static.ts";
+import { contentTypeFor, serveStatic } from "./static.ts";
 
 const MAX_BODY = 1024 * 1024;
+/** POST /api/threads may carry a 2 MB picture, base64: about 2.7 MB. */
+const MAX_THREAD_BODY = 3 * 1024 * 1024;
 
 export type WakeReason =
   | { kind: "question"; threadId: string }
@@ -79,13 +82,13 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(text);
 }
 
-function readJson(req: http.IncomingMessage): Promise<unknown> {
+function readJson(req: http.IncomingMessage, limit = MAX_BODY): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         reject(new HttpError(413, "body too large"));
         req.resume();
         return;
@@ -93,7 +96,7 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (size > MAX_BODY) return;
+      if (size > limit) return;
       const raw = Buffer.concat(chunks).toString("utf8");
       if (raw.trim() === "") return resolve(undefined);
       try {
@@ -182,9 +185,39 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       const body: StateResponse = { session, rev, displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
       return sendJson(res, 200, body);
     }
+    if (route("GET", "file")) {
+      let bytes: Buffer;
+      try {
+        bytes = fs.readFileSync(opts.absPath);
+      } catch {
+        throw new HttpError(500, "can't read the reviewed file");
+      }
+      res.writeHead(200, {
+        "content-type": contentTypeFor(opts.absPath),
+        "content-length": bytes.length,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+      });
+      res.end(bytes);
+      return;
+    }
     if (route("POST", "threads")) {
-      const body = await readJson(req);
-      const { thread, question } = mutate(() => createThread(state, field(body, "anchor") ?? null, field(body, "text")));
+      const body = await readJson(req, MAX_THREAD_BODY);
+      const rawPicture = field(body, "picture");
+      let picture: Buffer | null = null;
+      if (rawPicture !== undefined) {
+        const anchor = field(body, "anchor");
+        if (isTextKind((fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind)) {
+          throw new HttpError(400, "pictures are for PDF and image reviews");
+        }
+        if (field(anchor, "rect") === undefined) throw new HttpError(400, "a picture goes with a region comment (anchor.rect)");
+        picture = decodePicture(rawPicture);
+      }
+      const { thread, question } = mutate(() => {
+        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"));
+        if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
+        return made;
+      });
       sendJson(res, 200, threadResponse(thread));
       if (question) endWait({ kind: "question", threadId: thread.id });
       return;
@@ -209,7 +242,10 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       return;
     }
     if (route("DELETE", "messages", "*")) {
+      const owner = state.threads.find((t) => t.messages.some((m) => m.id === parts[1]));
+      const picture = owner?.anchor?.picture;
       const thread = mutate(() => deleteDraft(state, parts[1]!));
+      if (owner && thread === null) removePicture(opts.absPath, picture); // the thread went with its only draft
       return sendJson(res, 200, threadResponse(thread));
     }
     if (route("POST", "submit")) {

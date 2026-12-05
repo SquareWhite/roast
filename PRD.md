@@ -106,7 +106,7 @@ Next: reply with `roast reply c_4d10 "..."`, then run `roast spec.md` to keep wa
 
 ## Later
 
-Everything below is out of scope for v0. The order is the order of adding it, and each step starts only once the loop works well on the previous one.
+Everything below is out of scope for v0. Item 1 and the plain-text and code half of item 2 are built (see [docs/file-types.md](docs/file-types.md)): code and text files, PDFs and images, with box, arrow, circle and pen marks. The order is the order of adding it, and each step starts only once the loop works well on the previous one.
 
 1. **PDF and images.** Comments on a region (a box, an arrow, a freehand mark) as well as on text, with a picture of the marked area sent to the agent.
 2. **HTML and plain-text files.** HTML shown as the real page, not converted.

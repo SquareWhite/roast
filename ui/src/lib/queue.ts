@@ -10,7 +10,7 @@ import { linesOf, locate, type Hint } from "./anchor.ts";
 import type { DocModel } from "./docModel.ts";
 
 export type Op =
-  | { kind: "create"; opId: string; threadId: string; messageId: string; anchor: Anchor | null; text: string; at: string }
+  | { kind: "create"; opId: string; threadId: string; messageId: string; anchor: Anchor | null; text: string; at: string; picture?: string }
   | { kind: "reply"; opId: string; threadId: string; messageId: string; text: string; at: string }
   | { kind: "update"; opId: string; threadId: string; body: UpdateThreadRequest }
   | { kind: "edit"; opId: string; messageId: string; text: string }

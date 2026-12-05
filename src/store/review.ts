@@ -3,7 +3,7 @@
 // mutates the state it gets; callers save it.
 
 import { canSubmit } from "../shared/api.ts";
-import { mentionsAgent, type Anchor, type Author, type Message, type ReviewState, type Thread } from "../shared/types.ts";
+import { mentionsAgent, type Anchor, type Author, type Message, type Rect, type ReviewState, type Thread } from "../shared/types.ts";
 import { newMessageId, newThreadId } from "./state.ts";
 
 /** A refused action. `status` is the HTTP status the server answers with. */
@@ -34,14 +34,41 @@ function cleanText(text: unknown): string {
   return text;
 }
 
+const EDGE = 1e-6;
+
+function validateRect(rect: unknown): Rect {
+  if (typeof rect !== "object" || rect === null) throw new ReviewError(400, "anchor.rect must be an object");
+  const r = rect as Record<string, unknown>;
+  const frac = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
+  if (!frac(r.x) || !frac(r.y) || !frac(r.w) || !frac(r.h) || r.w === 0 || r.h === 0 || r.x + r.w > 1 + EDGE || r.y + r.h > 1 + EDGE) {
+    throw new ReviewError(400, "anchor.rect needs x, y, w, h as fractions of the page, inside it, with w and h above 0");
+  }
+  return { x: r.x, y: r.y, w: r.w, h: r.h };
+}
+
+/**
+ * Checks an anchor from the tab. Text files: 1-based `startLine <= endLine`.
+ * PDF and images: a 1-based `page`, lines 0, and for a region a `rect`.
+ * `picture` is never taken from the tab: the server sets it.
+ */
 export function validateAnchor(anchor: unknown): Anchor {
   if (typeof anchor !== "object" || anchor === null) throw new ReviewError(400, "anchor must be an object");
   const a = anchor as Record<string, unknown>;
-  const isLine = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1;
-  if (typeof a.quote !== "string" || !isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
-    throw new ReviewError(400, "anchor needs a quote and 1-based startLine <= endLine");
+  if (typeof a.quote !== "string") throw new ReviewError(400, "anchor needs a quote");
+  let out: Anchor;
+  if (a.page !== undefined) {
+    if (typeof a.page !== "number" || !Number.isInteger(a.page) || a.page < 1) throw new ReviewError(400, "anchor.page must be a 1-based page number");
+    if (a.startLine !== 0 || a.endLine !== 0) throw new ReviewError(400, "a page anchor has startLine and endLine 0");
+    out = { quote: a.quote, startLine: 0, endLine: 0, page: a.page };
+    if (a.rect !== undefined) out.rect = validateRect(a.rect);
+  } else {
+    const isLine = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1;
+    if (!isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
+      throw new ReviewError(400, "anchor needs a quote and 1-based startLine <= endLine");
+    }
+    if (a.rect !== undefined) throw new ReviewError(400, "anchor.rect needs a page");
+    out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
   }
-  const out: Anchor = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
   if ("hint" in a) out.hint = a.hint;
   return out;
 }
@@ -111,6 +138,8 @@ export function updateThread(state: ReviewState, threadId: string, patch: unknow
   if (p.state !== undefined) setThreadState(thread, p.state, "you");
   if (anchor !== undefined) {
     if (thread.anchor === null) throw new ReviewError(400, "a whole-file thread has no anchor to move");
+    // The picture stays with the thread: a re-attach moves the anchor, not what you marked.
+    if (thread.anchor.picture !== undefined) anchor.picture = thread.anchor.picture;
     thread.anchor = anchor;
   }
   if (p.lost !== undefined) thread.lost = p.lost;

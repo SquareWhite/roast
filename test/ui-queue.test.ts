@@ -273,3 +273,25 @@ test("queued comments are pointed at the new version of the file before replay",
   // Gone from the file: left as it was.
   assert.deepEqual(retargetQueued(buildDocModel("Intro."), [op]), [op]);
 });
+
+test("a queued marked-area comment keeps its picture through an edit, a retarget and replay", async () => {
+  const anchor = { quote: "", startLine: 0, endLine: 0, page: 2, rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } };
+  const picture = "data:image/png;base64,AAAA";
+  let ops: Op[] = enqueue([], { kind: "create", opId: "o1", threadId: "tmp_c1", messageId: "tmp_m1", anchor, text: "Too dark", at: AT, picture });
+  ops = enqueue(ops, { kind: "edit", opId: "o2", messageId: "tmp_m1", text: "Far too dark" });
+  ops = retargetQueued(buildDocModel(""), ops); // a PDF has no text model: nothing to retarget
+  assert.equal(ops.length, 1);
+  const op = ops[0]!;
+  assert.ok(op.kind === "create" && op.picture === picture && op.text === "Far too dark" && op.anchor === anchor);
+  const sent: Op[] = [];
+  await flushQueue(
+    () => ops,
+    (next) => (ops = next),
+    async (o) => {
+      sent.push(o);
+      return { rev: 2, thread: { id: "c_0001", anchor, state: "open", lost: false, messages: [] } } satisfies OpResult;
+    },
+  );
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0]!.kind === "create" && sent[0]!.picture, picture);
+});

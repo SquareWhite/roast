@@ -2,8 +2,73 @@
 
 // src/cli/main.ts
 import { spawn } from "node:child_process";
-import fs5 from "node:fs";
-import path4 from "node:path";
+import fs6 from "node:fs";
+import path5 from "node:path";
+
+// src/shared/fileKinds.ts
+var CODE = {
+  ts: "typescript",
+  tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  mjs: "javascript",
+  cjs: "javascript",
+  py: "python",
+  rb: "ruby",
+  go: "go",
+  rs: "rust",
+  java: "java",
+  kt: "kotlin",
+  swift: "swift",
+  c: "c",
+  h: "c",
+  cc: "cpp",
+  cpp: "cpp",
+  hpp: "cpp",
+  cs: "csharp",
+  php: "php",
+  sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  fish: "bash",
+  sql: "sql",
+  css: "css",
+  scss: "scss",
+  html: "xml",
+  xml: "xml",
+  svg: "xml",
+  json: "json",
+  jsonc: "json",
+  yaml: "yaml",
+  yml: "yaml",
+  toml: "ini",
+  ini: "ini",
+  lua: "lua",
+  r: "r",
+  scala: "scala",
+  dart: "dart",
+  ex: "elixir",
+  exs: "elixir",
+  txt: "text",
+  log: "text",
+  csv: "text"
+};
+var IMAGE = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+function fileTypeFor(path6) {
+  const name = path6.split(/[\\/]/).pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+  if (ext === "md" || ext === "markdown") return { kind: "markdown" };
+  if (ext === "pdf") return { kind: "pdf" };
+  if (IMAGE.has(ext)) return { kind: "image" };
+  if (ext in CODE) return { kind: "code", language: CODE[ext] };
+  return null;
+}
+function isTextKind(kind) {
+  return kind === "markdown" || kind === "code";
+}
 
 // src/output/format.ts
 function shellArg(arg) {
@@ -19,12 +84,26 @@ function flatQuote(quote) {
 function lineLabel(anchor) {
   return anchor.startLine === anchor.endLine ? `line ${anchor.startLine}` : `lines ${anchor.startLine}-${anchor.endLine}`;
 }
-function threadHeader(thread, notes = []) {
+function whereFor(displayPath) {
+  const kind = fileTypeFor(displayPath)?.kind ?? "markdown";
+  const slash = Math.max(displayPath.lastIndexOf("/"), displayPath.lastIndexOf("\\"));
+  return { kind, dir: slash === -1 ? "" : displayPath.slice(0, slash + 1) };
+}
+var TEXT_WHERE = { kind: "markdown", dir: "" };
+function pageLabel(anchor, where) {
+  const page = where.kind === "image" ? null : `page ${anchor.page}`;
+  if (!anchor.rect) return `${page ?? `page ${anchor.page}`}: "${flatQuote(anchor.quote)}"`;
+  const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
+  return `${page ? `${page}, ` : ""}marked area${picture}`;
+}
+function threadHeader(thread, notes = [], where = TEXT_WHERE) {
   let head;
   if (thread.anchor === null) head = `[${thread.id}] whole file`;
-  else {
-    const where = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
-    head = `[${thread.id}] ${where}: "${flatQuote(thread.anchor.quote)}"`;
+  else if (thread.anchor.page !== void 0) {
+    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
+  } else {
+    const where2 = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
+    head = `[${thread.id}] ${where2}: "${flatQuote(thread.anchor.quote)}"`;
   }
   return notes.length ? `${head} (${notes.join(", ")})` : head;
 }
@@ -34,16 +113,13 @@ function messageLines(message) {
   const lines = message.text.replace(/\r\n?/g, "\n").trimEnd().split("\n");
   return lines.map((line, i) => i === 0 ? prefix + line : line === "" ? "" : pad + line).join("\n");
 }
-function threadBlock(thread, notes = []) {
+function threadBlock(thread, notes = [], where = TEXT_WHERE) {
   const sent = thread.messages.filter((m) => m.status === "sent");
-  return [threadHeader(thread, notes), ...sent.map(messageLines)].join("\n");
+  return [threadHeader(thread, notes, where), ...sent.map(messageLines)].join("\n");
 }
 function inFileOrder(threads) {
-  return threads.map((thread, index) => ({ thread, index })).sort((a, b) => {
-    const la = a.thread.anchor === null ? 0 : a.thread.anchor.startLine;
-    const lb = b.thread.anchor === null ? 0 : b.thread.anchor.startLine;
-    return la - lb || a.index - b.index;
-  }).map((x) => x.thread);
+  const key = (t) => t.anchor === null ? [0, 0, 0] : [t.anchor.page ?? 0, t.anchor.startLine, t.anchor.rect?.y ?? 0];
+  return threads.map((thread, index) => ({ thread, index, key: key(thread) })).sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.index - b.index).map((x) => x.thread);
 }
 function onlyAnsweredQuestions(thread, round) {
   const msgs = thread.messages;
@@ -53,6 +129,7 @@ function onlyAnsweredQuestions(thread, round) {
   });
 }
 function formatRound(state, closedRound, displayPath) {
+  const where = whereFor(displayPath);
   const listed = inFileOrder(
     state.threads.filter((t) => t.messages.some((m) => m.author === "you" && m.status === "sent" && m.round === closedRound))
   );
@@ -63,7 +140,7 @@ function formatRound(state, closedRound, displayPath) {
     const notes = [];
     if (thread.state === "resolved") notes.push("resolved");
     if (onlyAnsweredQuestions(thread, closedRound)) notes.push("already answered");
-    out.push("", threadBlock(thread, notes));
+    out.push("", threadBlock(thread, notes, where));
   }
   const listedIds = new Set(listed.map((t) => t.id));
   const lost = inFileOrder(state.threads.filter((t) => t.lost && t.state === "open" && !listedIds.has(t.id)));
@@ -72,11 +149,12 @@ function formatRound(state, closedRound, displayPath) {
       "",
       lost.length === 1 ? "Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask." : `Lost: ${lost.length} open threads' passages are gone from the file. Reply to each to say where it went, or ask.`
     );
-    for (const thread of lost) out.push(threadHeader(thread));
+    for (const thread of lost) out.push(threadHeader(thread, [], where));
   }
+  const again = `\`roast ${shellArg(displayPath)}\``;
   out.push(
     "",
-    `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast ${shellArg(displayPath)}\` again.`
+    where.kind === "pdf" || where.kind === "image" ? `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked. If you made this file from a source, edit the source and regenerate the file. Then run ${again} again.` : `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run ${again} again.`
   );
   return out.join("\n");
 }
@@ -84,7 +162,7 @@ function formatQuestion(thread, displayPath) {
   return [
     `Question on ${displayPath}: answer now, don't edit the file`,
     "",
-    threadBlock(thread),
+    threadBlock(thread, [], whereFor(displayPath)),
     "",
     `Next: reply with \`roast reply ${thread.id} "..."\`, then run \`roast ${shellArg(displayPath)}\` to keep waiting.`
   ].join("\n");
@@ -98,7 +176,7 @@ function formatFinished(displayPath) {
 
 // src/server/client.ts
 import http from "node:http";
-function requestJson(port, method, path5, body, timeoutMs = 5e3) {
+function requestJson(port, method, path6, body, timeoutMs = 5e3) {
   return new Promise((resolve, reject) => {
     const payload = body === void 0 ? void 0 : JSON.stringify(body);
     const req = http.request(
@@ -106,7 +184,7 @@ function requestJson(port, method, path5, body, timeoutMs = 5e3) {
         host: "127.0.0.1",
         port,
         method,
-        path: path5,
+        path: path6,
         timeout: timeoutMs,
         headers: payload === void 0 ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
       },
@@ -225,7 +303,7 @@ async function listenForFile(server, absPath, envPort = process.env.ROAST_PORT) 
 
 // src/server/server.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
-import fs3 from "node:fs";
+import fs4 from "node:fs";
 import http3 from "node:http";
 
 // src/shared/api.ts
@@ -340,14 +418,34 @@ function cleanText(text) {
   if (typeof text !== "string" || text.trim() === "") throw new ReviewError(400, "text must be a non-empty string");
   return text;
 }
+var EDGE = 1e-6;
+function validateRect(rect) {
+  if (typeof rect !== "object" || rect === null) throw new ReviewError(400, "anchor.rect must be an object");
+  const r = rect;
+  const frac = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
+  if (!frac(r.x) || !frac(r.y) || !frac(r.w) || !frac(r.h) || r.w === 0 || r.h === 0 || r.x + r.w > 1 + EDGE || r.y + r.h > 1 + EDGE) {
+    throw new ReviewError(400, "anchor.rect needs x, y, w, h as fractions of the page, inside it, with w and h above 0");
+  }
+  return { x: r.x, y: r.y, w: r.w, h: r.h };
+}
 function validateAnchor(anchor) {
   if (typeof anchor !== "object" || anchor === null) throw new ReviewError(400, "anchor must be an object");
   const a = anchor;
-  const isLine = (n) => typeof n === "number" && Number.isInteger(n) && n >= 1;
-  if (typeof a.quote !== "string" || !isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
-    throw new ReviewError(400, "anchor needs a quote and 1-based startLine <= endLine");
+  if (typeof a.quote !== "string") throw new ReviewError(400, "anchor needs a quote");
+  let out;
+  if (a.page !== void 0) {
+    if (typeof a.page !== "number" || !Number.isInteger(a.page) || a.page < 1) throw new ReviewError(400, "anchor.page must be a 1-based page number");
+    if (a.startLine !== 0 || a.endLine !== 0) throw new ReviewError(400, "a page anchor has startLine and endLine 0");
+    out = { quote: a.quote, startLine: 0, endLine: 0, page: a.page };
+    if (a.rect !== void 0) out.rect = validateRect(a.rect);
+  } else {
+    const isLine = (n) => typeof n === "number" && Number.isInteger(n) && n >= 1;
+    if (!isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
+      throw new ReviewError(400, "anchor needs a quote and 1-based startLine <= endLine");
+    }
+    if (a.rect !== void 0) throw new ReviewError(400, "anchor.rect needs a page");
+    out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
   }
-  const out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
   if ("hint" in a) out.hint = a.hint;
   return out;
 }
@@ -403,6 +501,7 @@ function updateThread(state, threadId, patch) {
   if (p.state !== void 0) setThreadState(thread, p.state, "you");
   if (anchor !== void 0) {
     if (thread.anchor === null) throw new ReviewError(400, "a whole-file thread has no anchor to move");
+    if (thread.anchor.picture !== void 0) anchor.picture = thread.anchor.picture;
     thread.anchor = anchor;
   }
   if (p.lost !== void 0) thread.lost = p.lost;
@@ -467,9 +566,70 @@ function addAgentReply(state, threadId, text, resolve = false) {
   return thread;
 }
 
-// src/server/static.ts
+// src/store/picture.ts
 import fs2 from "node:fs";
 import path2 from "node:path";
+import zlib from "node:zlib";
+var MAX_PICTURE_BYTES = 2 * 1024 * 1024;
+var PREFIX = "data:image/png;base64,";
+var SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+function isPng(buf) {
+  if (buf.length < SIGNATURE.length + 12 * 2 + 13 || !buf.subarray(0, 8).equals(SIGNATURE)) return false;
+  let at = 8;
+  let first = true;
+  while (at + 12 <= buf.length) {
+    const length = buf.readUInt32BE(at);
+    const type = buf.toString("latin1", at + 4, at + 8);
+    const end = at + 12 + length;
+    if (end > buf.length) return false;
+    if (first) {
+      if (type !== "IHDR" || length !== 13) return false;
+      if (buf.readUInt32BE(at + 8) === 0 || buf.readUInt32BE(at + 12) === 0) return false;
+      first = false;
+    }
+    const crc = buf.readUInt32BE(end - 4);
+    if (zlib.crc32(buf.subarray(at + 4, end - 4)) !== crc) return false;
+    if (type === "IEND") return end === buf.length;
+    at = end;
+  }
+  return false;
+}
+function decodePicture(value) {
+  if (typeof value !== "string" || !value.startsWith(PREFIX)) {
+    throw new ReviewError(400, "picture must be a data:image/png;base64 URL");
+  }
+  const b64 = value.slice(PREFIX.length);
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 !== 0) throw new ReviewError(400, "picture isn't valid base64");
+  if (b64.length / 4 * 3 > MAX_PICTURE_BYTES + 2) throw new ReviewError(413, "picture is larger than 2 MB");
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length > MAX_PICTURE_BYTES) throw new ReviewError(413, "picture is larger than 2 MB");
+  if (!isPng(buf)) throw new ReviewError(400, "picture isn't a PNG");
+  return buf;
+}
+function pictureRelPath(absFile, threadId) {
+  return `${STATE_DIR}/${path2.basename(absFile)}.pictures/${threadId}.png`;
+}
+function savePicture(absFile, threadId, png) {
+  const rel = pictureRelPath(absFile, threadId);
+  const abs = path2.join(path2.dirname(absFile), ...rel.split("/"));
+  fs2.mkdirSync(path2.dirname(abs), { recursive: true });
+  fs2.writeFileSync(abs, png);
+  return rel;
+}
+function removePicture(absFile, rel) {
+  if (!rel) return;
+  const dir = path2.join(path2.dirname(absFile), STATE_DIR, `${path2.basename(absFile)}.pictures`);
+  const abs = path2.resolve(path2.dirname(absFile), rel);
+  if (path2.dirname(abs) !== dir) return;
+  try {
+    fs2.rmSync(abs, { force: true });
+  } catch {
+  }
+}
+
+// src/server/static.ts
+import fs3 from "node:fs";
+import path3 from "node:path";
 import { fileURLToPath } from "node:url";
 var CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -488,16 +648,17 @@ var CONTENT_TYPES = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
-  ".txt": "text/plain; charset=utf-8"
+  ".txt": "text/plain; charset=utf-8",
+  ".pdf": "application/pdf"
 };
 function contentTypeFor(file) {
-  return CONTENT_TYPES[path2.extname(file).toLowerCase()] ?? "application/octet-stream";
+  return CONTENT_TYPES[path3.extname(file).toLowerCase()] ?? "application/octet-stream";
 }
 function resolveUiDir(env = process.env, moduleUrl = import.meta.url) {
-  if (env.ROAST_UI_DIR) return path2.resolve(env.ROAST_UI_DIR);
-  const here = path2.dirname(fileURLToPath(moduleUrl));
-  for (const candidate of [path2.join(here, "ui"), path2.join(here, "..", "..", "dist", "ui")]) {
-    if (fs2.existsSync(path2.join(candidate, "index.html"))) return candidate;
+  if (env.ROAST_UI_DIR) return path3.resolve(env.ROAST_UI_DIR);
+  const here = path3.dirname(fileURLToPath(moduleUrl));
+  for (const candidate of [path3.join(here, "ui"), path3.join(here, "..", "..", "dist", "ui")]) {
+    if (fs3.existsSync(path3.join(candidate, "index.html"))) return candidate;
   }
   return null;
 }
@@ -521,9 +682,9 @@ function serveStatic(uiDir, pathname, req, res) {
     });
     res.end(head ? void 0 : body);
   };
-  const indexPath = uiDir ? path2.join(uiDir, "index.html") : null;
+  const indexPath = uiDir ? path3.join(uiDir, "index.html") : null;
   if (pathname === "/" || pathname === "/index.html") {
-    if (indexPath && fs2.existsSync(indexPath)) send(200, CONTENT_TYPES[".html"], fs2.readFileSync(indexPath));
+    if (indexPath && fs3.existsSync(indexPath)) send(200, CONTENT_TYPES[".html"], fs3.readFileSync(indexPath));
     else send(200, CONTENT_TYPES[".html"], PLACEHOLDER_HTML);
     return;
   }
@@ -538,15 +699,15 @@ function serveStatic(uiDir, pathname, req, res) {
     send(400, "text/plain; charset=utf-8", "bad path\n");
     return;
   }
-  const root = path2.resolve(uiDir);
-  const file = path2.resolve(root, "." + decoded);
-  if (decoded.includes("\0") || !file.startsWith(root + path2.sep)) {
+  const root = path3.resolve(uiDir);
+  const file = path3.resolve(root, "." + decoded);
+  if (decoded.includes("\0") || !file.startsWith(root + path3.sep)) {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
   }
   let stat;
   try {
-    stat = fs2.statSync(file);
+    stat = fs3.statSync(file);
   } catch {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
@@ -555,11 +716,12 @@ function serveStatic(uiDir, pathname, req, res) {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
   }
-  send(200, contentTypeFor(file), fs2.readFileSync(file));
+  send(200, contentTypeFor(file), fs3.readFileSync(file));
 }
 
 // src/server/server.ts
 var MAX_BODY = 1024 * 1024;
+var MAX_THREAD_BODY = 3 * 1024 * 1024;
 var HttpError = class extends Error {
   status;
   constructor(status, message) {
@@ -577,13 +739,13 @@ function sendJson(res, status, body) {
   });
   res.end(text);
 }
-function readJson(req) {
+function readJson(req, limit = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY) {
+      if (size > limit) {
         reject(new HttpError(413, "body too large"));
         req.resume();
         return;
@@ -591,7 +753,7 @@ function readJson(req) {
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (size > MAX_BODY) return;
+      if (size > limit) return;
       const raw = Buffer.concat(chunks).toString("utf8");
       if (raw.trim() === "") return resolve(void 0);
       try {
@@ -653,18 +815,51 @@ function createRoastServer(opts) {
       return sendJson(res, 200, body);
     }
     if (route("GET", "state")) {
-      let markdown;
+      const type = fileTypeFor(opts.absPath) ?? { kind: "markdown" };
+      let text = "";
+      if (isTextKind(type.kind)) {
+        try {
+          text = fs4.readFileSync(opts.absPath, "utf8");
+        } catch {
+          throw new HttpError(500, "can't read the reviewed file");
+        }
+      }
+      const body = { session, rev, displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
+      return sendJson(res, 200, body);
+    }
+    if (route("GET", "file")) {
+      let bytes;
       try {
-        markdown = fs3.readFileSync(opts.absPath, "utf8");
+        bytes = fs4.readFileSync(opts.absPath);
       } catch {
         throw new HttpError(500, "can't read the reviewed file");
       }
-      const body = { session, rev, displayPath: opts.displayPath, markdown, state };
-      return sendJson(res, 200, body);
+      res.writeHead(200, {
+        "content-type": contentTypeFor(opts.absPath),
+        "content-length": bytes.length,
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff"
+      });
+      res.end(bytes);
+      return;
     }
     if (route("POST", "threads")) {
-      const body = await readJson(req);
-      const { thread, question } = mutate(() => createThread(state, field(body, "anchor") ?? null, field(body, "text")));
+      const body = await readJson(req, MAX_THREAD_BODY);
+      const rawPicture = field(body, "picture");
+      let picture = null;
+      if (rawPicture !== void 0) {
+        const anchor = field(body, "anchor");
+        if (isTextKind((fileTypeFor(opts.absPath) ?? { kind: "markdown" }).kind)) {
+          throw new HttpError(400, "pictures are for PDF and image reviews");
+        }
+        if (field(anchor, "rect") === void 0) throw new HttpError(400, "a picture goes with a region comment (anchor.rect)");
+        picture = decodePicture(rawPicture);
+      }
+      const { thread, question } = mutate(() => {
+        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"));
+        if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
+        return made;
+      });
       sendJson(res, 200, threadResponse(thread));
       if (question) endWait({ kind: "question", threadId: thread.id });
       return;
@@ -689,7 +884,10 @@ function createRoastServer(opts) {
       return;
     }
     if (route("DELETE", "messages", "*")) {
+      const owner = state.threads.find((t) => t.messages.some((m) => m.id === parts[1]));
+      const picture = owner?.anchor?.picture;
       const thread = mutate(() => deleteDraft(state, parts[1]));
+      if (owner && thread === null) removePicture(opts.absPath, picture);
       return sendJson(res, 200, threadResponse(thread));
     }
     if (route("POST", "submit")) {
@@ -750,21 +948,21 @@ function createRoastServer(opts) {
 }
 
 // src/store/find.ts
-import fs4 from "node:fs";
-import path3 from "node:path";
+import fs5 from "node:fs";
+import path4 from "node:path";
 var MAX_SEARCH_DEPTH = 6;
 function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
   const found = [];
   const walk = (dir, depth) => {
     let entries;
     try {
-      entries = fs4.readdirSync(dir, { withFileTypes: true });
+      entries = fs5.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const full = path3.join(dir, entry.name);
+      const full = path4.join(dir, entry.name);
       if (entry.name === STATE_DIR) {
         found.push(...stateFilesIn(full));
         continue;
@@ -778,7 +976,7 @@ function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
 }
 function stateFilesIn(dir) {
   try {
-    return fs4.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path3.join(dir, e.name));
+    return fs5.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path4.join(dir, e.name));
   } catch {
     return [];
   }
@@ -842,9 +1040,9 @@ function parseArgs(argv, valueOptions, flagOptions = []) {
   return { positionals, options, flags };
 }
 function displayPathFor(arg, cwd = process.cwd()) {
-  if (!path4.isAbsolute(arg)) return arg;
-  const rel = path4.relative(cwd, arg);
-  return rel && !rel.startsWith("..") && !path4.isAbsolute(rel) ? rel : arg;
+  if (!path5.isAbsolute(arg)) return arg;
+  const rel = path5.relative(cwd, arg);
+  return rel && !rel.startsWith("..") && !path5.isAbsolute(rel) ? rel : arg;
 }
 function parseTimeout(value, source) {
   const n = Number(value);
@@ -868,12 +1066,12 @@ async function review(argv) {
   const { positionals, options } = parseArgs(argv, ["timeout"]);
   if (positionals.length !== 1) throw new CliError(positionals.length ? "give one file to review" : USAGE.trimEnd());
   const arg = positionals[0];
-  const absPath = path4.resolve(arg);
+  const absPath = path5.resolve(arg);
   const displayPath = displayPathFor(arg);
-  if (!/\.(md|markdown)$/i.test(absPath)) throw new CliError(`${displayPath} isn't a markdown file (.md or .markdown)`);
+  if (!fileTypeFor(absPath)) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, PDFs and images`);
   let stat;
   try {
-    stat = fs5.statSync(absPath);
+    stat = fs6.statSync(absPath);
   } catch {
     throw new CliError(`${displayPath} doesn't exist`);
   }
@@ -888,7 +1086,7 @@ async function review(argv) {
     throw err;
   }
   state.finished = false;
-  state.file = path4.basename(absPath);
+  state.file = path5.basename(absPath);
   let signalled = false;
   let onSignal = () => {
     signalled = true;
@@ -956,7 +1154,7 @@ async function review(argv) {
 function findByThreadId(threadId, file) {
   let loaded;
   if (file !== void 0) {
-    const absPath = path4.resolve(file);
+    const absPath = path5.resolve(file);
     const statePath = statePathFor(absPath);
     let state;
     try {

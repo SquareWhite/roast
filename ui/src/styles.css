@@ -262,6 +262,160 @@ body {
   }
 }
 
+/* ---- code and plain-text files (CodeView.tsx) ---- */
+
+:root {
+  --tok-keyword: #a0412d;
+  --tok-string: #2f6b3a;
+  --tok-number: #1f5f8b;
+  --tok-title: #7a3e9d;
+  --tok-builtin: #96461a;
+  --tok-tag: #2f6b3a;
+  --tok-attr: #1f5f8b;
+  --tok-meta: #6b5d2a;
+  --ln-ink: #b3aa9e;
+  --mark-bg: rgb(217 119 6 / 0.12);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tok-keyword: #f0a08a;
+    --tok-string: #9fd3a8;
+    --tok-number: #8cc4e0;
+    --tok-title: #d3b0f0;
+    --tok-builtin: #f2c66d;
+    --tok-tag: #9fd3a8;
+    --tok-attr: #8cc4e0;
+    --tok-meta: #d8c98a;
+    --ln-ink: #5f584f;
+    --mark-bg: rgb(245 158 11 / 0.12);
+  }
+}
+
+.doc.doc-code {
+  max-width: none;
+}
+.code-view {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.6;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.6em 0;
+  tab-size: 4;
+}
+.code-row {
+  display: flex;
+  align-items: flex-start;
+}
+/* The number cell: text from CSS, so it's never selected or quoted. Long lines
+   wrap; the number stays on the row's first visual line. */
+.code-ln {
+  flex: none;
+  box-sizing: content-box;
+  width: calc(var(--ln-digits, 2) * 1ch);
+  padding: 0 0.9em 0 1em;
+  margin-right: 0.9em;
+  text-align: right;
+  color: var(--ln-ink);
+  border-right: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
+.code-ln::before {
+  content: attr(data-ln);
+}
+.code-ln:hover {
+  color: var(--accent);
+}
+.code-row.is-marked .code-ln {
+  color: var(--accent);
+  background: var(--mark-bg);
+  border-right-color: var(--hl-strong);
+}
+.code-text {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.6em;
+  padding-right: 1em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.code-nl {
+  display: none;
+}
+
+/* Syntax colours (highlight.js classes). */
+.code-view .hljs-comment,
+.code-view .hljs-quote {
+  color: var(--muted);
+  font-style: italic;
+}
+.code-view .hljs-keyword,
+.code-view .hljs-doctag,
+.code-view .hljs-template-tag,
+.code-view .hljs-selector-tag,
+.code-view .hljs-type {
+  color: var(--tok-keyword);
+}
+.code-view .hljs-string,
+.code-view .hljs-regexp,
+.code-view .hljs-char,
+.code-view .hljs-meta .hljs-string {
+  color: var(--tok-string);
+}
+.code-view .hljs-number,
+.code-view .hljs-literal,
+.code-view .hljs-symbol,
+.code-view .hljs-variable.language_,
+.code-view .hljs-operator {
+  color: var(--tok-number);
+}
+.code-view .hljs-title,
+.code-view .hljs-section,
+.code-view .hljs-selector-id,
+.code-view .hljs-selector-class {
+  color: var(--tok-title);
+}
+.code-view .hljs-built_in,
+.code-view .hljs-template-variable {
+  color: var(--tok-builtin);
+}
+.code-view .hljs-name,
+.code-view .hljs-bullet {
+  color: var(--tok-tag);
+}
+.code-view .hljs-attr,
+.code-view .hljs-attribute,
+.code-view .hljs-property,
+.code-view .hljs-selector-attr,
+.code-view .hljs-selector-pseudo {
+  color: var(--tok-attr);
+}
+.code-view .hljs-meta,
+.code-view .hljs-meta .hljs-keyword {
+  color: var(--tok-meta);
+}
+.code-view .hljs-params {
+  color: inherit;
+}
+.code-view .hljs-section,
+.code-view .hljs-strong {
+  font-weight: 650;
+}
+.code-view .hljs-emphasis {
+  font-style: italic;
+}
+.code-view .hljs-addition {
+  color: var(--ok-ink);
+}
+.code-view .hljs-deletion {
+  color: var(--warn);
+}
+
 /* ---- the "working" dots ---- */
 
 .roast-dots {
@@ -297,4 +451,99 @@ body {
     animation: none;
     opacity: 0.6;
   }
+}
+
+/* ---- PDF pages and images (components/PagedView.tsx) ---- */
+
+.roast-page {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  touch-action: pinch-zoom;
+}
+
+/* Marked areas: open ones outlined, the focused one ringed. */
+.roast-region {
+  outline: 1.5px dashed rgb(217 119 6 / 0.75);
+  outline-offset: 1px;
+}
+.roast-region-focus {
+  outline: 2.5px solid #d97706;
+  outline-offset: 1px;
+  background: rgb(245 158 11 / 0.12);
+}
+
+/*
+ * pdf.js's text layer, adapted from pdfjs-dist web/pdf_viewer.css (.textLayer),
+ * cut down. Copyright Mozilla Foundation. Licence: Apache-2.0.
+ */
+.roast-page .textLayer {
+  color-scheme: only light;
+  position: absolute;
+  text-align: initial;
+  inset: 0;
+  overflow: clip;
+  opacity: 1;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  caret-color: CanvasText;
+  z-index: 1;
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+.roast-page .textLayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+}
+.roast-page .textLayer > :not(.markedContent),
+.roast-page .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1;
+  --font-height: 0;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1;
+  --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.roast-page .textLayer .markedContent {
+  display: contents;
+}
+.roast-page .textLayer span[role="img"] {
+  user-select: none;
+  cursor: default;
+}
+.roast-page .textLayer ::selection {
+  background: rgb(59 130 246 / 0.3);
+  color: transparent;
+}
+.roast-page .textLayer br::selection {
+  background: transparent;
+}
+.roast-page .textLayer .endOfContent {
+  display: block;
+  position: absolute;
+  inset: 100% 0 0;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+}
+.roast-page .textLayer.selecting .endOfContent {
+  top: 0;
+}
+.roast-page [data-main-rotation="90"] {
+  transform: rotate(90deg) translateY(-100%);
+}
+.roast-page [data-main-rotation="180"] {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+.roast-page [data-main-rotation="270"] {
+  transform: rotate(270deg) translateX(-100%);
 }

@@ -3,8 +3,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronRight, Clock, FileText, Pencil, RotateCcw, Trash2, Unlink, MessageSquarePlus } from "lucide-react";
-import type { Message, Thread } from "../../../src/shared/types.ts";
+import type { FileKind } from "../../../src/shared/fileKinds.ts";
+import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
 import { lineLabel, type Span } from "../lib/anchor.ts";
+import { pageLabel } from "../lib/pages.ts";
 import { CommentBox } from "./CommentBox.tsx";
 
 export interface ThreadActions {
@@ -16,6 +18,8 @@ export interface ThreadActions {
 }
 
 interface Props {
+  /** The reviewed file's kind: PDF and image anchors are labelled by page and marked area. */
+  kind?: FileKind;
   threads: Thread[];
   spans: Map<string, Span | null>;
   pending: Set<string>;
@@ -51,6 +55,10 @@ function MessageText({ text }: { text: string }) {
       )}
     </p>
   );
+}
+
+function whereLabel(anchor: Anchor, kind: FileKind | undefined): string {
+  return anchor.page !== undefined ? pageLabel(anchor, kind) : lineLabel(anchor);
 }
 
 function time(iso: string): string {
@@ -105,6 +113,7 @@ function MessageRow({ m, first, pending, actions, offline }: { m: Message; first
 }
 
 function ThreadCard({
+  kind,
   t,
   span,
   pending,
@@ -113,6 +122,7 @@ function ThreadCard({
   actions,
   offline,
 }: {
+  kind: FileKind | undefined;
   t: Thread;
   span: Span | null | undefined;
   pending: Set<string>;
@@ -135,9 +145,9 @@ function ThreadCard({
   const header = t.anchor ? (
     <div className="min-w-0 flex-1">
       <blockquote className={`line-clamp-2 border-l-2 pl-2 text-[0.8rem] italic ${lost ? "border-[var(--muted)] text-[var(--muted)]" : "border-[var(--hl-strong)] text-[var(--ink-soft)]"}`}>
-        {t.anchor.quote}
+        {t.anchor.quote || (t.anchor.rect ? <span className="not-italic">Marked area</span> : "")}
       </blockquote>
-      <div className="mt-0.5 text-[0.68rem] text-[var(--muted)]">{lost ? `was ${lineLabel(t.anchor)}` : lineLabel(t.anchor)}</div>
+      <div className="mt-0.5 text-[0.68rem] text-[var(--muted)]">{lost ? `was ${whereLabel(t.anchor, kind)}` : whereLabel(t.anchor, kind)}</div>
     </div>
   ) : (
     <div className="flex flex-1 items-center gap-1.5 text-[0.78rem] font-medium text-[var(--ink-soft)]">
@@ -249,7 +259,7 @@ function ThreadCard({
   );
 }
 
-export function ThreadsPanel({ threads, spans, pending, focusId, onFocus, actions, offline }: Props) {
+export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline }: Props) {
   const [writing, setWriting] = useState(false);
   const whole = threads.filter((t) => t.anchor === null);
   const placed = threads
@@ -258,7 +268,7 @@ export function ThreadsPanel({ threads, spans, pending, focusId, onFocus, action
   const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id));
   const openCount = threads.filter((t) => t.state === "open").length;
   const card = (t: Thread) => (
-    <ThreadCard key={t.id} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} />
+    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} />
   );
 
   return (
@@ -297,7 +307,9 @@ export function ThreadsPanel({ threads, spans, pending, focusId, onFocus, action
       )}
 
       {threads.length === 0 && (
-        <p className="px-1 text-[0.8rem] leading-relaxed text-[var(--muted)]">Select any passage in the file to comment on it.</p>
+        <p className="px-1 text-[0.8rem] leading-relaxed text-[var(--muted)]">
+          {kind === "image" ? "Draw on the image to comment on an area." : kind === "pdf" ? "Select text, or mark an area, to comment on it." : "Select any passage in the file to comment on it."}
+        </p>
       )}
 
       {whole.map(card)}

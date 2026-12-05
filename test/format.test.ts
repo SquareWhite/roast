@@ -199,3 +199,82 @@ test("shellArg quotes only when needed", () => {
   assert.equal(shellArg("docs/spec.md"), "docs/spec.md");
   assert.equal(shellArg("it's here.md"), `'it'\\''s here.md'`);
 });
+
+function pdfState(threads: Thread[], round: number, file = "report.pdf"): ReviewState {
+  return { version: 1, file, round, finished: false, threads };
+}
+
+const PDF_NEXT = (cmd: string) =>
+  `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked. If you made this file from a source, edit the source and regenerate the file. Then run \`roast ${cmd}\` again.`;
+
+test("round output, PDF: text on a page, marked areas with pictures, page order, lost pages", () => {
+  const rect = { x: 0.1, y: 0.5, w: 0.3, h: 0.2 };
+  const s = pdfState(
+    [
+      thread("c_3333", { quote: "", startLine: 0, endLine: 0, page: 3, rect, picture: ".roast/report.pdf.pictures/c_3333.png" }, [msg("you", "Bars need labels.", 1)]),
+      thread("c_1111", { quote: "Revenue  grew\n40%", startLine: 0, endLine: 0, page: 1 }, [msg("you", "Source?", 1)]),
+      thread(
+        "c_2222",
+        { quote: "Q3 total", startLine: 0, endLine: 0, page: 3, rect: { ...rect, y: 0.1 }, picture: ".roast/report.pdf.pictures/c_2222.png" },
+        [msg("you", "Is this to scale?", 1)],
+        { state: "resolved" },
+      ),
+      thread("c_4444", { quote: "Appendix B", startLine: 0, endLine: 0, page: 9 }, [msg("you", "x", 0)], { lost: true }),
+      thread("c_5555", { quote: "", startLine: 0, endLine: 0, page: 7, rect }, [msg("you", "y", 0)], { lost: true }),
+    ],
+    2,
+  );
+  assert.equal(
+    formatRound(s, 1, "report.pdf"),
+    `Review of report.pdf: round 1 submitted, 3 threads
+
+[c_1111] page 1: "Revenue grew 40%"
+  you: Source?
+
+[c_2222] page 3, marked area (picture: .roast/report.pdf.pictures/c_2222.png) (resolved)
+  you: Is this to scale?
+
+[c_3333] page 3, marked area (picture: .roast/report.pdf.pictures/c_3333.png)
+  you: Bars need labels.
+
+Lost: 2 open threads' passages are gone from the file. Reply to each to say where it went, or ask.
+[c_5555] lost, was page 7, marked area
+[c_4444] lost, was page 9: "Appendix B"
+
+${PDF_NEXT("report.pdf")}`,
+  );
+});
+
+test("round output, image in a subfolder: no page, picture path from the agent's folder", () => {
+  const s = pdfState(
+    [
+      thread("c_1a2b", { quote: "", startLine: 0, endLine: 0, page: 1, rect: { x: 0, y: 0, w: 0.5, h: 0.5 }, picture: ".roast/chart.png.pictures/c_1a2b.png" }, [
+        msg("you", "Wrong colour.", 1),
+      ]),
+    ],
+    2,
+    "chart.png",
+  );
+  assert.equal(
+    formatRound(s, 1, "out/chart.png"),
+    `Review of out/chart.png: round 1 submitted, 1 open thread
+
+[c_1a2b] marked area (picture: out/.roast/chart.png.pictures/c_1a2b.png)
+  you: Wrong colour.
+
+${PDF_NEXT("out/chart.png")}`,
+  );
+});
+
+test("question output, PDF: the page header", () => {
+  const t = thread("c_9f00", { quote: "Net margin", startLine: 0, endLine: 0, page: 4 }, [msg("you", "@agent which year?", 1)]);
+  assert.equal(
+    formatQuestion(t, "report.pdf"),
+    `Question on report.pdf: answer now, don't edit the file
+
+[c_9f00] page 4: "Net margin"
+  you: @agent which year?
+
+Next: reply with \`roast reply c_9f00 "..."\`, then run \`roast report.pdf\` to keep waiting.`,
+  );
+});

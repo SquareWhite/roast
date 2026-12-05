@@ -1,0 +1,669 @@
+// PDF pages and images: render them, select text, draw marks, show threads.
+// Marking (boxes, arrows, circles, pen) reuses Plannotator's ImageAnnotator
+// pieces in ./marks; the stroke handling here (pointer capture, a stroke from
+// down to up) and the picture (the image, then its marks scaled to its own
+// pixels) are adapted from Plannotator's
+// packages/ui/components/ImageAnnotator/Canvas.tsx and index.tsx.
+// Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
+// The rest is written for roast; pdf.js loads on demand (lib/pdf.ts).
+//
+// A PDF page stacks: the rendered canvas, pdf.js's text layer (selection),
+// the marks canvas (saved and pending marks), region outlines, and the
+// comment popover. Images are one page with no text layer.
+
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { MessageSquare } from "lucide-react";
+import type { StateResponse } from "../../../src/shared/api.ts";
+import type { Anchor, Rect, Thread } from "../../../src/shared/types.ts";
+import { paintHighlights } from "../lib/dom.ts";
+import { spanOnPage, type PageHint } from "../lib/pages.ts";
+import type { LoadedPdf } from "../lib/pdf.ts";
+import { boundsToRect, containsPoint, fitScale, padRect, rectToPixels } from "../lib/rect.ts";
+import { layerText, offsetOf, rangeFor, textInRect } from "../lib/textLayer.ts";
+import { CommentBox } from "./CommentBox.tsx";
+import { EMPTY_MARKS, recordStroke, undoStroke, type MarksState } from "./marks/history.ts";
+import { marksBounds, renderStroke } from "./marks/render.ts";
+import { Toolbar, type PageTool } from "./marks/Toolbar.tsx";
+import { COLORS, STROKE_PX, type Point, type Stroke, type Tool } from "./marks/types.ts";
+
+export interface PagedViewProps {
+  loaded: StateResponse;
+  threads: Thread[];
+  focusId: string | null;
+  onFocus: (id: string | null) => void;
+  /** Starts a thread; `picture` for a marked area. */
+  onCreate: (anchor: Anchor, text: string, picture?: string) => void;
+  offline: boolean;
+}
+
+/** What roast keeps in a marked area's `hint`: the marks, in page widths, so the tab can draw them again. */
+interface MarksHint {
+  v: "marks";
+  marks: Stroke[];
+}
+
+function isMarksHint(x: unknown): x is MarksHint {
+  return typeof x === "object" && x !== null && (x as MarksHint).v === "marks" && Array.isArray((x as MarksHint).marks);
+}
+
+/** The marks, rounded and thinned so the hint stays small. */
+function compactMarks(strokes: Stroke[]): Stroke[] {
+  const q = (n: number) => Math.round(n * 1e4) / 1e4;
+  return strokes.map((s) => {
+    const step = Math.max(1, Math.ceil(s.points.length / 120));
+    const pts = s.points.filter((_, i) => i % step === 0 || i === s.points.length - 1);
+    return { ...s, size: q(s.size), points: pts.map((p) => ({ x: q(p.x), y: q(p.y), ...(p.pressure !== undefined ? { pressure: q(p.pressure) } : {}) })) };
+  });
+}
+
+const PICTURE_MAX_SIDE = 2000;
+const PICTURE_MAX_BYTES = 2 * 1024 * 1024;
+/** Context around a marked area in its picture, in CSS pixels on the page. */
+const PICTURE_PAD_PX = 12;
+
+type Source =
+  | { kind: "pdf"; session: string; pdf: LoadedPdf; sizes: { w: number; h: number }[] }
+  | { kind: "image"; session: string; url: string; img: HTMLImageElement; sizes: { w: number; h: number }[] };
+
+interface PageBox {
+  n: number;
+  w: number;
+  h: number;
+}
+
+/** A PNG data URL of the marked area with its marks, within 2 MB. */
+function makePicture(src: CanvasImageSource, srcW: number, srcH: number, rect: Rect, pageW: number, pageH: number, strokes: Stroke[]): string | undefined {
+  const padded = padRect(rect, PICTURE_PAD_PX / pageW, PICTURE_PAD_PX / pageH);
+  const { sx, sy, sw, sh } = rectToPixels(padded, srcW, srcH);
+  for (let k = fitScale(sw, sh, PICTURE_MAX_SIDE); k > 0.02; k *= 0.7) {
+    const out = document.createElement("canvas");
+    out.width = Math.max(1, Math.round(sw * k));
+    out.height = Math.max(1, Math.round(sh * k));
+    const ctx = out.getContext("2d");
+    if (!ctx) return undefined;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.scale(out.width / sw, out.height / sh);
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
+    ctx.translate(-sx, -sy);
+    for (const s of strokes) renderStroke(ctx, s, srcW);
+    const url = out.toDataURL("image/png");
+    if (((url.length - 22) * 3) / 4 <= PICTURE_MAX_BYTES) return url;
+  }
+  return undefined;
+}
+
+interface TextDraft {
+  page: number;
+  anchor: Anchor;
+  writing: boolean;
+  /** Where the popover goes, in the page's CSS pixels. */
+  x: number;
+  y: number;
+}
+
+export function PagedView({ loaded, threads, focusId, onFocus, onCreate, offline }: PagedViewProps) {
+  const isPdf = loaded.kind === "pdf";
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [source, setSource] = useState<Source | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tool, setTool] = useState<PageTool>(isPdf ? "text" : "box");
+  const [markTool, setMarkTool] = useState<Tool>("box");
+  const [color, setColor] = useState<string>(COLORS[0]);
+  const [marks, setMarks] = useState<{ page: number; state: MarksState } | null>(null);
+  const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
+  /** Goes up whenever a page's text layer is drawn or dropped, so highlights repaint. */
+  const [layers, setLayers] = useState(0);
+  const bumpLayers = useCallback(() => setLayers((n) => n + 1), []);
+
+  useEffect(() => setTool(isPdf ? "text" : "box"), [isPdf]);
+
+  // The column's width: pages fit it.
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () => setWidth(Math.floor(el.clientWidth));
+    measure();
+    let timer = 0;
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(measure, 150);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  // The file, again for every session: a new `roast` may bring a new version.
+  useEffect(() => {
+    let alive = true;
+    setError(null);
+    const session = loaded.session;
+    const load = async (): Promise<Source> => {
+      if (loaded.kind === "pdf") {
+        const { loadPdf } = await import("../lib/pdf.ts");
+        const pdf = await loadPdf(session);
+        const sizes = await Promise.all(
+          Array.from({ length: pdf.doc.numPages }, async (_, i) => {
+            const vp = (await pdf.doc.getPage(i + 1)).getViewport({ scale: 1 });
+            return { w: vp.width, h: vp.height };
+          }),
+        );
+        return { kind: "pdf", session, pdf, sizes };
+      }
+      const res = await fetch(`/api/file?session=${encodeURIComponent(session)}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`couldn't load the image (${res.status})`);
+      const url = URL.createObjectURL(await res.blob());
+      const img = new Image();
+      img.src = url;
+      try {
+        await img.decode();
+      } catch {
+        URL.revokeObjectURL(url);
+        throw new Error("couldn't decode the image");
+      }
+      return { kind: "image", session, url, img, sizes: [{ w: img.naturalWidth, h: img.naturalHeight }] };
+    };
+    load().then(
+      (s) => {
+        if (alive) setSource(s);
+        else if (s.kind === "image") URL.revokeObjectURL(s.url);
+      },
+      (err: unknown) => alive && setError((err as Error).message || "couldn't load the file"),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [loaded.kind, loaded.session]);
+
+  useEffect(() => () => {
+    if (source?.kind === "image") URL.revokeObjectURL(source.url);
+  }, [source]);
+
+  const layout = useMemo(() => {
+    if (!source || width <= 0) return null;
+    const widest = Math.max(...source.sizes.map((s) => s.w));
+    const scale = Math.min(width / widest, 2);
+    const pages: PageBox[] = source.sizes.map((s, i) => ({ n: i + 1, w: s.w * scale, h: s.h * scale }));
+    return { scale, pages };
+  }, [source, width]);
+
+  const pageEl = useCallback((n: number) => rootRef.current?.querySelector<HTMLElement>(`[data-page="${n}"]`) ?? null, []);
+  const readyLayer = useCallback((n: number) => {
+    const layer = pageEl(n)?.querySelector<HTMLElement>(".textLayer");
+    return layer?.dataset.ready ? layer : null;
+  }, [pageEl]);
+
+  const placed = useMemo(() => threads.filter((t) => t.anchor?.page !== undefined && !t.lost), [threads]);
+  const shown = (t: Thread) => t.state === "open" || t.id === focusId;
+
+  /** A text thread's range on its page, when the page's text layer is drawn. */
+  const textRange = useCallback(
+    (anchor: Anchor): Range | null => {
+      const layer = readyLayer(anchor.page!);
+      if (!layer) return null;
+      const lt = layerText(layer);
+      const span = spanOnPage(lt.text, anchor);
+      return span ? rangeFor(lt, span.start, span.end) : null;
+    },
+    [readyLayer],
+  );
+
+  // Highlights for text threads and the passage being commented on.
+  useLayoutEffect(() => {
+    const open: Range[] = [];
+    const focus: Range[] = [];
+    for (const t of placed) {
+      if (t.anchor!.rect || !shown(t)) continue;
+      const r = textRange(t.anchor!);
+      if (r) (t.id === focusId ? focus : open).push(r);
+    }
+    const pending = textDraft?.writing ? [textRange(textDraft.anchor)].filter((x): x is Range => x !== null) : [];
+    paintHighlights({ "roast-thread": open, "roast-focus": focus, "roast-pending": pending });
+  });
+  useEffect(() => () => paintHighlights({ "roast-thread": [], "roast-focus": [], "roast-pending": [] }), []);
+
+  // A thread focused from the list scrolls into view.
+  useEffect(() => {
+    const t = focusId ? placed.find((x) => x.id === focusId) : null;
+    if (!t) return;
+    const el = rootRef.current?.querySelector<HTMLElement>(`[data-region="${t.id}"]`);
+    const rect = el?.getBoundingClientRect() ?? textRange(t.anchor!)?.getBoundingClientRect() ?? pageEl(t.anchor!.page!)?.getBoundingClientRect();
+    if (rect && (rect.top < 80 || rect.bottom > window.innerHeight - 40)) {
+      window.scrollBy({ top: rect.top - window.innerHeight / 3, behavior: "smooth" });
+    }
+  }, [focusId]);
+
+  // Escape drops what you're commenting on.
+  useEffect(() => {
+    if (!marks && !textDraft?.writing) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setMarks(null);
+      setTextDraft(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [marks, textDraft?.writing]);
+
+  // A collapsed selection drops the Comment button (not the box you're writing in).
+  useEffect(() => {
+    const onChange = () => {
+      const s = window.getSelection();
+      if ((!s || s.isCollapsed) && textDraft && !textDraft.writing) setTextDraft(null);
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  }, [textDraft]);
+
+  /** The selection on a page as an anchor, clipped to the page it starts on. */
+  const readSelection = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const range = sel.getRangeAt(0);
+    const startEl = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
+    const layer = startEl?.closest<HTMLElement>(".textLayer");
+    const page = layer?.closest<HTMLElement>("[data-page]");
+    if (!layer || !page || !layer.dataset.ready || !rootRef.current?.contains(page)) return;
+    const lt = layerText(layer);
+    const start = offsetOf(lt, range.startContainer, range.startOffset);
+    const end = layer.contains(range.endContainer) ? offsetOf(lt, range.endContainer, range.endOffset) : lt.text.length;
+    let s = start;
+    let e = end;
+    while (s < e && /\s/.test(lt.text[s]!)) s++;
+    while (e > s && /\s/.test(lt.text[e - 1]!)) e--;
+    if (s >= e) return;
+    const quote = lt.text.slice(s, e).replace(/\s+/g, " ");
+    const hint: PageHint = { v: "page", start: s, end: e };
+    const n = Number(page.dataset.page);
+    const box = page.getBoundingClientRect();
+    const rects = range.getClientRects();
+    const last = rects[rects.length - 1] ?? range.getBoundingClientRect();
+    setMarks(null);
+    setTextDraft({
+      page: n,
+      anchor: { quote, startLine: 0, endLine: 0, page: n, hint },
+      writing: false,
+      x: Math.max(0, Math.min(last.right - box.left - 40, box.width - 330)),
+      y: last.bottom - box.top + 8,
+    });
+  }, []);
+
+  /** The thread under a point on a page: the smallest marked area around it, else a highlighted passage. */
+  const threadAt = useCallback(
+    (n: number, fx: number, fy: number, clientX: number, clientY: number): string | null => {
+      let best: string | null = null;
+      let bestArea = Infinity;
+      for (const t of placed) {
+        const a = t.anchor!;
+        if (a.page !== n || !a.rect || !shown(t) || !containsPoint(a.rect, fx, fy)) continue;
+        if (a.rect.w * a.rect.h < bestArea) {
+          best = t.id;
+          bestArea = a.rect.w * a.rect.h;
+        }
+      }
+      if (best) return best;
+      for (const t of placed) {
+        const a = t.anchor!;
+        if (a.page !== n || a.rect || !shown(t)) continue;
+        const r = textRange(a);
+        if (r && Array.from(r.getClientRects()).some((b) => clientX >= b.left && clientX <= b.right && clientY >= b.top && clientY <= b.bottom)) return t.id;
+      }
+      return null;
+    },
+    [placed, focusId, textRange],
+  );
+
+  // ---- drawing marks ----
+
+  const drawing = useRef<{ page: number; w: number; stroke: Stroke; moved: boolean; clientX: number; clientY: number } | null>(null);
+  /** The click that ends a drawn mark isn't a click on the page. */
+  const drew = useRef(false);
+
+  const pointOn = (e: { clientX: number; clientY: number; pressure?: number }, el: HTMLElement, w: number): Point => {
+    const box = el.getBoundingClientRect();
+    return { x: (e.clientX - box.left) / w, y: (e.clientY - box.top) / w, pressure: e.pressure || 0.5 };
+  };
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>, page: PageBox) => {
+    if (e.button !== 0 || (e.target as Element).closest("[data-popover]")) return;
+    drew.current = false;
+    const asMark = tool !== "text" || e.altKey;
+    if (tool === "text") rootRef.current?.querySelectorAll(".textLayer").forEach((l) => l.classList.toggle("selecting", !asMark));
+    if (!asMark) return;
+    e.preventDefault();
+    window.getSelection()?.removeAllRanges();
+    setTextDraft(null);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const use: Tool = tool === "text" ? markTool : tool;
+    const p = pointOn(e, e.currentTarget, page.w);
+    drawing.current = {
+      page: page.n,
+      w: page.w,
+      moved: false,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      stroke: { id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, tool: use, points: [p], color, size: STROKE_PX / page.w },
+    };
+    // Marks belong to one page: drawing on another starts over.
+    setMarks((m) => (m && m.page === page.n ? { ...m, state: { ...m.state, currentStroke: drawing.current!.stroke } } : { page: page.n, state: { ...EMPTY_MARKS, currentStroke: drawing.current!.stroke } }));
+  };
+
+  const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drawing.current;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < 4) return;
+    d.moved = true;
+    const p = pointOn(e, e.currentTarget, d.w);
+    d.stroke = { ...d.stroke, points: d.stroke.tool === "pen" ? [...d.stroke.points, p] : [d.stroke.points[0]!, p] };
+    const stroke = d.stroke;
+    setMarks((m) => (m ? { ...m, state: { ...m.state, currentStroke: stroke } } : m));
+  };
+
+  const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>, page: PageBox) => {
+    const d = drawing.current;
+    if (!d) return;
+    drawing.current = null;
+    if (!d.moved || d.stroke.points.length < 2) {
+      // A click, not a mark: focus the thread under it, if any.
+      setMarks((m) => (m && m.state.strokes.length > 0 ? { ...m, state: { ...m.state, currentStroke: null } } : null));
+      const box = e.currentTarget.getBoundingClientRect();
+      const id = threadAt(page.n, (e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height, e.clientX, e.clientY);
+      if (id) onFocus(id);
+      return;
+    }
+    const stroke = d.stroke;
+    drew.current = true;
+    setMarks((m) => (m ? { ...m, state: recordStroke(m.state, stroke) } : m));
+  };
+
+  const onPageClick = (e: ReactMouseEvent<HTMLDivElement>, page: PageBox) => {
+    const afterMark = drew.current;
+    drew.current = false;
+    if (afterMark || tool !== "text" || (e.target as Element).closest("[data-popover]")) return;
+    const s = window.getSelection();
+    if (s && !s.isCollapsed) return;
+    const box = e.currentTarget.getBoundingClientRect();
+    const id = threadAt(page.n, (e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height, e.clientX, e.clientY);
+    if (id) onFocus(id);
+  };
+
+  useEffect(() => {
+    const up = () => rootRef.current?.querySelectorAll(".textLayer.selecting").forEach((l) => l.classList.remove("selecting"));
+    document.addEventListener("pointerup", up);
+    return () => document.removeEventListener("pointerup", up);
+  }, []);
+
+  /** Sends the marked area: its box, the text inside it, and a picture with the marks. */
+  const sendMarks = (text: string) => {
+    if (!marks || !layout || !source) return;
+    const page = layout.pages[marks.page - 1];
+    const el = pageEl(marks.page);
+    const strokes = marks.state.strokes;
+    const bounds = marksBounds(strokes);
+    if (!page || !el || !bounds) return;
+    const rect = boundsToRect(bounds, page.h / page.w);
+    if (!rect) return;
+    const layer = el.querySelector<HTMLElement>(".textLayer");
+    const quote = layer ? textInRect(layer, rect) : "";
+    let picture: string | undefined;
+    if (source.kind === "image") picture = makePicture(source.img, source.img.naturalWidth, source.img.naturalHeight, rect, page.w, page.h, strokes);
+    else {
+      const canvas = el.querySelector<HTMLCanvasElement>("canvas[data-render]");
+      if (canvas && canvas.width > 0) picture = makePicture(canvas, canvas.width, canvas.height, rect, page.w, page.h, strokes);
+    }
+    const anchor: Anchor = { quote, startLine: 0, endLine: 0, page: marks.page, rect, hint: { v: "marks", marks: compactMarks(strokes) } satisfies MarksHint };
+    onCreate(anchor, text, picture);
+    setMarks(null);
+  };
+
+  const pickTool = (t: PageTool) => {
+    setTool(t);
+    if (t !== "text") setMarkTool(t);
+  };
+
+  if (error) return <div className="py-16 text-center text-[var(--warn)]">{error}</div>;
+
+  return (
+    <div ref={rootRef} className="min-w-0">
+      <div className="sticky top-[60px] z-20 mb-4 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Toolbar
+          tool={tool}
+          withText={isPdf}
+          color={color}
+          canUndo={(marks?.state.strokes.length ?? 0) > 0}
+          onToolChange={pickTool}
+          onColorChange={setColor}
+          onUndo={() => setMarks((m) => (m ? (m.state.strokes.length <= 1 ? null : { ...m, state: undoStroke(m.state) }) : m))}
+        />
+        <span className="text-[0.75rem] text-[var(--muted)]">
+          {isPdf
+            ? tool === "text"
+              ? "Select text to comment on it. Hold Alt (⌥) and drag to mark an area."
+              : "Draw on a page to comment on that area."
+            : "Draw on the image to comment on that area."}
+        </span>
+      </div>
+      {!layout ? (
+        <div className="py-16 text-center text-[var(--ink-soft)]">Loading…</div>
+      ) : (
+        <div className="flex flex-col items-start gap-5 pb-8">
+          {layout.pages.map((page) => (
+            <PageView
+              key={`${source!.session}:${page.n}`}
+              page={page}
+              scale={layout.scale}
+              source={source!}
+              tool={tool}
+              threads={placed.filter((t) => t.anchor!.page === page.n && t.anchor!.rect && shown(t))}
+              focusId={focusId}
+              pending={marks?.page === page.n ? marks.state : null}
+              onLayer={bumpLayers}
+              onPointerDown={(e) => onPointerDown(e, page)}
+              onPointerMove={onPointerMove}
+              onPointerUp={(e) => onPointerUp(e, page)}
+              onMouseUp={() => tool === "text" && requestAnimationFrame(readSelection)}
+              onClick={(e) => onPageClick(e, page)}
+            >
+              {marks?.page === page.n && marks.state.strokes.length > 0 && (
+                <MarksPopover page={page} state={marks.state} offline={offline} onSend={sendMarks} onCancel={() => setMarks(null)} />
+              )}
+              {textDraft?.page === page.n && (
+                <div data-popover className="absolute z-40" style={{ top: textDraft.y, left: textDraft.x, width: textDraft.writing ? 320 : undefined }} onMouseUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+                  {textDraft.writing ? (
+                    <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 shadow-xl">
+                      <blockquote className="mb-2 line-clamp-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] italic text-[var(--ink-soft)]">{textDraft.anchor.quote}</blockquote>
+                      <CommentBox
+                        mode="comment"
+                        autoFocus
+                        offline={offline}
+                        onSend={(text) => {
+                          onCreate(textDraft.anchor, text);
+                          setTextDraft(null);
+                        }}
+                        onCancel={() => setTextDraft(null)}
+                      />
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setTextDraft({ ...textDraft, writing: true });
+                        window.getSelection()?.removeAllRanges();
+                      }}
+                      className="flex items-center gap-1.5 rounded-md border border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8rem] font-medium text-[var(--ink)] shadow-lg hover:border-[var(--ink-soft)]"
+                    >
+                      <MessageSquare size={13} /> Comment
+                    </button>
+                  )}
+                </div>
+              )}
+            </PageView>
+          ))}
+        </div>
+      )}
+      <span hidden data-layers={layers} />
+    </div>
+  );
+}
+
+function MarksPopover({ page, state, offline, onSend, onCancel }: { page: PageBox; state: MarksState; offline: boolean; onSend: (text: string) => void; onCancel: () => void }) {
+  const b = marksBounds(state.strokes);
+  if (!b) return null;
+  const x = Math.max(0, Math.min(b.x0 * page.w, page.w - 330));
+  const y = Math.min(b.y1 * page.w, page.h) + 10;
+  return (
+    <div data-popover className="absolute z-40 w-[320px]" style={{ top: y, left: x }} onPointerDown={(e) => e.stopPropagation()} onMouseUp={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+      <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 shadow-xl">
+        <div className="mb-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] text-[var(--ink-soft)]">Marked area — keep drawing to add marks</div>
+        <CommentBox mode="comment" autoFocus offline={offline} onSend={onSend} onCancel={onCancel} />
+      </div>
+    </div>
+  );
+}
+
+interface PageViewProps {
+  page: PageBox;
+  scale: number;
+  source: Source;
+  tool: PageTool;
+  /** Marked-area threads on this page that are shown. */
+  threads: Thread[];
+  focusId: string | null;
+  pending: MarksState | null;
+  onLayer: () => void;
+  onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerUp: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  onMouseUp: () => void;
+  onClick: (e: ReactMouseEvent<HTMLDivElement>) => void;
+  children?: ReactNode;
+}
+
+const PageView = memo(function PageView({ page, scale, source, tool, threads, focusId, pending, onLayer, onPointerDown, onPointerMove, onPointerUp, onMouseUp, onClick, children }: PageViewProps) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
+  const marksRef = useRef<HTMLCanvasElement>(null);
+  const [near, setNear] = useState(false);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  // Render only pages near the viewport; drop far ones to save memory.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+    const io = new IntersectionObserver((entries) => setNear(entries.some((e) => e.isIntersecting)), { rootMargin: "1200px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (source.kind !== "pdf" || !near) return;
+    const canvas = canvasRef.current!;
+    const layer = layerRef.current!;
+    let cancelled = false;
+    let task: { cancel(): void; promise: Promise<unknown> } | null = null;
+    let textLayer: { cancel(): void } | null = null;
+    void (async () => {
+      const proxy = await source.pdf.doc.getPage(page.n);
+      if (cancelled) return;
+      const vp = proxy.getViewport({ scale });
+      canvas.width = Math.floor(vp.width * dpr);
+      canvas.height = Math.floor(vp.height * dpr);
+      task = proxy.render({ canvas, viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined });
+      await task.promise;
+      if (cancelled) return;
+      const { TextLayer } = await import("../lib/pdf.ts");
+      layer.replaceChildren();
+      const tl = new TextLayer({ textContentSource: proxy.streamTextContent(), container: layer, viewport: vp });
+      textLayer = tl;
+      await tl.render();
+      if (cancelled) return;
+      const end = document.createElement("div");
+      end.className = "endOfContent";
+      layer.append(end);
+      layer.dataset.ready = "1";
+      onLayer();
+    })().catch(() => {});
+    return () => {
+      cancelled = true;
+      task?.cancel();
+      textLayer?.cancel();
+      const had = layer.dataset.ready;
+      delete layer.dataset.ready;
+      layer.replaceChildren();
+      canvas.width = 0;
+      canvas.height = 0;
+      if (had) onLayer();
+    };
+  }, [source, near, scale, page.n, dpr, onLayer]);
+
+  // Marks: the shown threads' and the ones being drawn.
+  useLayoutEffect(() => {
+    const c = marksRef.current;
+    if (!c) return;
+    c.width = Math.round(page.w * dpr);
+    c.height = Math.round(page.h * dpr);
+    const ctx = c.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, c.width, c.height);
+    const scaleTo = page.w * dpr;
+    for (const t of threads) {
+      const a = t.anchor!;
+      if (isMarksHint(a.hint)) {
+        ctx.globalAlpha = t.id === focusId ? 1 : 0.75;
+        for (const s of a.hint.marks) renderStroke(ctx, s, scaleTo);
+        ctx.globalAlpha = 1;
+      }
+    }
+    if (pending) {
+      for (const s of pending.strokes) renderStroke(ctx, s, scaleTo);
+      if (pending.currentStroke) renderStroke(ctx, pending.currentStroke, scaleTo);
+    }
+  }, [threads, focusId, pending, page.w, page.h, dpr]);
+
+  const marking = tool !== "text";
+  return (
+    <div
+      ref={wrapRef}
+      data-page={page.n}
+      className={`roast-page relative shrink-0 bg-white shadow-[0_1px_3px_rgb(0_0_0/0.15),0_0_0_1px_rgb(0_0_0/0.06)] ${marking ? "cursor-crosshair" : ""}`}
+      style={{ width: page.w, height: page.h, ["--total-scale-factor" as string]: scale }}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+      onMouseUp={onMouseUp}
+      onClick={onClick}
+    >
+      {source.kind === "pdf" ? (
+        <>
+          <canvas ref={canvasRef} data-render className="absolute inset-0 h-full w-full" />
+          <div ref={layerRef} className="textLayer" style={{ pointerEvents: marking ? "none" : undefined }} />
+        </>
+      ) : (
+        <img src={source.url} alt="" draggable={false} data-render className="absolute inset-0 h-full w-full select-none" />
+      )}
+      <canvas ref={marksRef} className="pointer-events-none absolute inset-0 z-[2] h-full w-full" />
+      {threads.map((t) => {
+        const r = t.anchor!.rect!;
+        return (
+          <div
+            key={t.id}
+            data-region={t.id}
+            className={`pointer-events-none absolute z-[3] rounded-[2px] ${t.id === focusId ? "roast-region-focus" : "roast-region"}`}
+            style={{ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` }}
+          />
+        );
+      })}
+      {children}
+    </div>
+  );
+});

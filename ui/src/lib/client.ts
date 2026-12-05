@@ -39,7 +39,11 @@ export const patchThread = (id: string, body: UpdateThreadRequest) =>
 export function sendOp(op: Op): Promise<OpResult> {
   switch (op.kind) {
     case "create":
-      return call("POST", "/api/threads", { anchor: op.anchor, text: op.text } satisfies CreateThreadRequest);
+      return call("POST", "/api/threads", {
+        anchor: op.anchor,
+        text: op.text,
+        ...(op.picture ? { picture: op.picture } : {}),
+      } satisfies CreateThreadRequest);
     case "reply":
       return call("POST", `/api/threads/${encodeURIComponent(op.threadId)}/messages`, { text: op.text } satisfies ReplyRequest);
     case "update":

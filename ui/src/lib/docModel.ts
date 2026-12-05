@@ -139,8 +139,8 @@ export function walkBody(body: Body, leaf: (text: string, src: number, startsPar
   }
 }
 
-export function buildDocModel(markdown: string): DocModel {
-  const blocks = parseMarkdownToBlocks(markdown);
+/** The model of a markdown file, or of `blocks` already cut from a file (a code file: `codeDocumentBlocks`). */
+export function buildDocModel(markdown: string, blocks: Block[] = parseMarkdownToBlocks(markdown)): DocModel {
   const bodies = blocks.map(bodyFor);
   const starts: number[] = [];
   const lengths: number[] = [];

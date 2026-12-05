@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Anchor } from "../../src/shared/types.ts";
 import type { StateResponse } from "../../src/shared/api.ts";
-import { buildDocModel, type DocModel } from "./lib/docModel.ts";
-import { reanchor } from "./lib/anchor.ts";
+import type { DocModel } from "./lib/docModel.ts";
+import { buildFileModel, fileModelKey } from "./lib/fileModel.ts";
+import { reattach } from "./lib/reattach.ts";
 import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
 import { POLL_MS, startHealthPoll, watchHealth, type HealthResult, type WorkerLike } from "./lib/healthPoll.ts";
 import { tabStore } from "./lib/tabStore.ts";
@@ -75,7 +76,8 @@ export interface Review {
   outcome: Outcome;
   notices: string[];
   dismissNotice: (i: number) => void;
-  createThread: (anchor: Anchor | null, text: string) => string;
+  /** `picture`: PDF and images, a region comment's PNG data URL. */
+  createThread: (anchor: Anchor | null, text: string, picture?: string) => string;
   reply: (threadId: string, text: string) => void;
   setThreadState: (threadId: string, state: "open" | "resolved") => void;
   editMessage: (messageId: string, text: string) => void;
@@ -121,9 +123,10 @@ export function useReview(): Review {
     return queueRef.current;
   }, []);
 
-  const modelCache = useRef<{ md: string; model: DocModel } | null>(null);
-  const modelFor = (md: string) => {
-    if (modelCache.current?.md !== md) modelCache.current = { md, model: buildDocModel(md) };
+  const modelCache = useRef<{ key: string; model: DocModel } | null>(null);
+  const modelFor = (s: StateResponse) => {
+    const key = fileModelKey(s);
+    if (modelCache.current?.key !== key) modelCache.current = { key, model: buildFileModel(s) };
     return modelCache.current.model;
   };
 
@@ -136,8 +139,8 @@ export function useReview(): Review {
   /** Fetch the state, re-attach threads to this version of the file, record what moved. */
   const load = useCallback(async () => {
     let s = await getState();
-    const model = modelFor(s.text);
-    const patches = (endedSession.current === s.session ? [] : reanchor(model, s.state.threads)).filter((p) => {
+    const model = modelFor(s);
+    const patches = (endedSession.current === s.session ? [] : await reattach(s, () => model)).filter((p) => {
       const key = `${s.session}:${JSON.stringify(p)}`;
       if (sentPatches.current.has(key)) return false;
       sentPatches.current.add(key);
@@ -287,7 +290,7 @@ export function useReview(): Review {
 
   const now = () => new Date().toISOString();
 
-  const model = useMemo(() => (loaded ? modelFor(loaded.text) : null), [loaded]);
+  const model = useMemo(() => (loaded ? modelFor(loaded) : null), [loaded]);
   const view = useMemo(() => (loaded ? applyOps(loaded.state, queue) : null), [loaded, queue]);
 
   return {
@@ -300,9 +303,9 @@ export function useReview(): Review {
     outcome,
     notices,
     dismissNotice: (i) => setNotices((n) => n.filter((_, k) => k !== i)),
-    createThread: (anchor, text) => {
+    createThread: (anchor, text, picture) => {
       const threadId = tempId("c");
-      push({ kind: "create", opId: tempId("o"), threadId, messageId: tempId("m"), anchor, text, at: now() });
+      push({ kind: "create", opId: tempId("o"), threadId, messageId: tempId("m"), anchor, text, at: now(), ...(picture ? { picture } : {}) });
       return threadId;
     },
     reply: (threadId, text) => push({ kind: "reply", opId: tempId("o"), threadId, messageId: tempId("m"), text, at: now() }),

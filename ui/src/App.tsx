@@ -6,7 +6,7 @@ import type { Anchor } from "../../src/shared/types.ts";
 import { submitButton } from "./lib/submit.ts";
 import { anchorFor, locate, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
-import { Doc } from "./components/Doc.tsx";
+import { PagedFileView, TextFileView, fileViewSpans, hasFileView, viewClass } from "./components/FileView.tsx";
 import { CommentBox } from "./components/CommentBox.tsx";
 import { ThreadsPanel, type ThreadActions } from "./components/ThreadsPanel.tsx";
 import { useReview } from "./useReview.ts";
@@ -19,6 +19,13 @@ interface PendingSelection {
   writing: boolean;
 }
 
+/** Where the comment popover goes: under `rect`, near its right end, kept on the page. */
+function popoverAt(rect: DOMRect): { top: number; left: number } {
+  const width = 320;
+  const left = Math.max(8, Math.min(rect.right + window.scrollX - 40, window.scrollX + document.documentElement.clientWidth - width - 8));
+  return { top: rect.bottom + window.scrollY + 8, left };
+}
+
 export function App() {
   const r = useReview();
   const docRef = useRef<HTMLDivElement>(null);
@@ -29,11 +36,12 @@ export function App() {
 
   // Where each anchored thread sits in this version of the file (null: lost).
   const spans = useMemo(() => {
+    if (r.loaded && hasFileView(r.loaded.kind)) return fileViewSpans(r.loaded.kind, threads);
     const m = new Map<string, Span | null>();
     if (!r.model) return m;
     for (const t of threads) if (t.anchor) m.set(t.id, locate(r.model, t.anchor));
     return m;
-  }, [r.model, threads]);
+  }, [r.loaded, r.model, threads]);
 
   // Paint: open threads, the focused one, and the selection being commented on.
   useLayoutEffect(() => {
@@ -69,10 +77,14 @@ export function App() {
     if (!anchor) return;
     const rects = got.range.getClientRects();
     const last = rects[rects.length - 1] ?? got.range.getBoundingClientRect();
-    const width = 320;
-    const left = Math.max(8, Math.min(last.right + window.scrollX - 40, window.scrollX + document.documentElement.clientWidth - width - 8));
-    setSel({ anchor, span: { start: (anchor.hint as Span).start, end: (anchor.hint as Span).end }, top: last.bottom + window.scrollY + 8, left, writing: false });
+    setSel({ anchor, span: { start: (anchor.hint as Span).start, end: (anchor.hint as Span).end }, ...popoverAt(last), writing: false });
   }, [r.model]);
+
+  // Code: lines picked in the gutter open the comment box straight away.
+  const commentOnLines = useCallback((anchor: Anchor, at: DOMRect) => {
+    const hint = anchor.hint as Span;
+    setSel({ anchor, span: { start: hint.start, end: hint.end }, ...popoverAt(at), writing: true });
+  }, []);
 
   useEffect(() => {
     const onChange = () => {
@@ -170,9 +182,12 @@ export function App() {
         </div>
       ) : (
         <main className="mx-auto grid max-w-[1240px] gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+          {hasFileView(r.loaded.kind) ? (
+            <PagedFileView loaded={r.loaded} threads={threads} focusId={focusId} onFocus={setFocusId} onCreate={(a, text, picture) => setFocusId(r.createThread(a, text, picture))} offline={offline} />
+          ) : (
           <article
             ref={docRef}
-            className="doc min-w-0"
+            className={viewClass(r.loaded.kind)}
             onMouseUp={() => requestAnimationFrame(readSelection)}
             onKeyUp={(e) => e.shiftKey && readSelection()}
             onClick={(e) => {
@@ -187,10 +202,11 @@ export function App() {
               el.style.cursor = hit ? "pointer" : "";
             }}
           >
-            {r.model && <Doc model={r.model} />}
+            {r.model && <TextFileView kind={r.loaded.kind} model={r.model} pending={sel?.writing ? sel.anchor : null} onLines={commentOnLines} />}
           </article>
+          )}
           <aside className="lg:sticky lg:top-[72px] lg:max-h-[calc(100vh-88px)] lg:overflow-y-auto lg:pb-8">
-            <ThreadsPanel threads={threads} spans={spans} pending={r.view?.pending ?? new Set()} focusId={focusId} onFocus={focusFromList} actions={actions} offline={offline} />
+            <ThreadsPanel kind={r.loaded.kind} threads={threads} spans={spans} pending={r.view?.pending ?? new Set()} focusId={focusId} onFocus={focusFromList} actions={actions} offline={offline} />
           </aside>
         </main>
       )}

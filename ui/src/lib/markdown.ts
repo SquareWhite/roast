@@ -1,5 +1,5 @@
 // Adapted from Plannotator: packages/ui/utils/parser.ts
-// (parseMarkdownToBlocks / parseBlocks, computeListIndices).
+// (parseMarkdownToBlocks / parseBlocks, computeListIndices, codeDocumentBlocks).
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 //
 // roast changes: no maths, directives, footnotes, alerts, diagrams or exports;
@@ -291,4 +291,32 @@ export function computeListIndices(blocks: Block[]): (number | null)[] {
     lastOrderedAtLevel[lvl] = true;
     return counters[lvl]!;
   });
+}
+
+/**
+ * Largest code file highlighted in its language. A whole file is one
+ * highlight pass on the main thread, and a big log or JSON dump would stall
+ * the page, so past this it shows as plain monospace text, still commentable.
+ */
+export const CODE_DOCUMENT_HIGHLIGHT_LIMIT = 128 * 1024;
+
+/**
+ * Blocks for a whole code or plain-text file: ONE code block over the raw
+ * text, in `language` ("text" or past the limit: none), so the anchoring and
+ * re-attach pipeline treats it like any fence. The file's first line is line 1.
+ */
+export function codeDocumentBlocks(text: string, language: string | undefined): Block[] {
+  // A trailing newline ends the last line, it does not start another.
+  const lineCount = text === "" ? 1 : text.replace(/\n$/, "").split("\n").length;
+  return [
+    {
+      id: "block-0",
+      type: "code",
+      content: text,
+      language: language && language !== "text" && text.length <= CODE_DOCUMENT_HIGHLIGHT_LIMIT ? language : undefined,
+      startLine: 1,
+      endLine: lineCount,
+      contentStartLine: 1,
+    },
+  ];
 }

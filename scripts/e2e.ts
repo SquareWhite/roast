@@ -8,9 +8,10 @@
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
 // user (drives the real tab over the DevTools protocol: mouse-drag selections,
-// clicks and typed text, no fetch calls behind the tab's back). Then three
-// browser-only cases: another file's review on the same port, a second tab on
-// the same review, and a hidden tab in a Chrome that throttles its timers.
+// clicks and typed text, no fetch calls behind the tab's back). Then: another
+// file's review on the same port, a second tab on the same review, a code file
+// (selection and gutter comments, re-attach after an edit), and a hidden tab
+// in a Chrome that throttles its timers.
 //
 // It follows CLAUDE.md's rules: Chrome runs headless (`--headless=new`) with a
 // throwaway profile in a temp folder and a mock keychain; the reviewed file
@@ -25,6 +26,8 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isPng } from "../src/store/picture.ts";
+import { makePng } from "../test/helpers.ts";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CLI = path.join(REPO, "dist", "cli.js");
@@ -83,6 +86,34 @@ const Q = {
   rain: "paper shades before the walk", // lines 27-28, across a soft line break
   volunteers: "Volunteers may arrive late", // line 30, commented while roast is down
 };
+
+// A code file, reviewed in the same tab after doc.md (another file on the port).
+const CODE = `import { readFile } from "node:fs/promises";
+
+/* Loads the lantern rota.
+   Missing file: an empty rota. */
+export async function loadRota(path: string): Promise<string[]> {
+  const text = await readFile(path, "utf8").catch(() => "");
+  if (!text) return [];
+  return text.split(",").map((name) => name.trim()).filter(Boolean);
+}
+
+export function nextVolunteer(rota: string[], day: number): string | null {
+  if (rota.length === 0) return null;
+  return rota[day % rota.length] ?? null;
+}
+`;
+// The agent's edit: two comment lines on top push everything down two lines;
+// the import changes (its thread is lost).
+const CODE_V2 = "// Rota helpers for the lantern walk.\n// Kept small on purpose.\n" + CODE.replace(`import { readFile } from "node:fs/promises";`, `import fs from "node:fs/promises";`);
+const CQ = {
+  empty: "if (!text) return [];", // line 7, by selection
+  nulls: "return null; return rota[day % rota.length] ?? null;", // lines 12-13, by selection across lines
+  load: "export async function loadRota", // lines 5-9, by gutter drag (quote: the five lines)
+  imports: `import { readFile } from "node:fs/promises";`, // line 1, by gutter click; gone in v2
+};
+/** Lines `a`..`b` of the code file as a quote: whitespace collapsed. */
+const codeQuote = (a: number, b: number) => CODE.split("\n").slice(a - 1, b).join(" ").replace(/\s+/g, " ").trim();
 
 // ---------------------------------------------------------------- checks
 
@@ -186,6 +217,8 @@ interface Run {
 }
 
 let workDir = "";
+/** The file `roast reply` and `stored()` are about. */
+let reviewFile = "doc.md";
 let reviewPort = 0;
 const roastEnv = () => ({ ...process.env, ROAST_NO_BROWSER: "1", ROAST_PORT: String(reviewPort) });
 
@@ -215,10 +248,10 @@ async function ended(run: Run, what: string, timeoutMs = 15000): Promise<{ code:
   return r;
 }
 
-function roastReply(threadId: string, text: string, resolve = false): void {
+function roastReply(threadId: string, text: string, resolve = false, file = reviewFile): void {
   const args = [CLI, "reply", threadId, text, ...(resolve ? ["--resolve"] : [])];
   const r = spawnSync(process.execPath, args, { cwd: workDir, env: roastEnv(), encoding: "utf8" });
-  const said = `Replied to ${threadId} on doc.md${resolve ? " and resolved it" : ""}.`;
+  const said = `Replied to ${threadId} on ${file}${resolve ? " and resolved it" : ""}.`;
   check(`roast reply ${threadId}${resolve ? " --resolve" : ""}`, r.status === 0 && r.stdout.trim() === said, r.stderr || r.stdout);
 }
 
@@ -235,7 +268,7 @@ interface Stored {
   finished: boolean;
   threads: StoredThread[];
 }
-const stored = (): Stored => JSON.parse(fs.readFileSync(path.join(workDir, ".roast", "doc.md.json"), "utf8"));
+const stored = (): Stored => JSON.parse(fs.readFileSync(path.join(workDir, ".roast", `${reviewFile}.json`), "utf8"));
 function threadId(quote: string | null): string {
   const t = stored().threads.find((x) => (quote === null ? x.anchor === null : x.anchor?.quote === quote));
   if (!t) throw new Error(`no stored thread for ${quote ?? "the whole file"}`);
@@ -449,12 +482,12 @@ async function type(text: string): Promise<void> {
 }
 
 /** Selects a passage of the rendered doc by dragging the mouse across it. */
-async function selectPassage(quote: string): Promise<void> {
+async function selectPassage(quote: string, rootSelector = "article.doc"): Promise<void> {
   await settle();
   const at = await js<{ x1: number; y1: number; x2: number; y2: number } | null>(
     fn(
-      `(pattern) => {
-        const root = document.querySelector("article.doc");
+      `(pattern, rootSelector) => {
+        const root = document.querySelector(rootSelector);
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
         const nodes = [];
         let text = "";
@@ -476,12 +509,13 @@ async function selectPassage(quote: string): Promise<void> {
       }`,
       // Whitespace-tolerant: a soft line break renders as a newline or a space.
       quote.split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s*"),
+      rootSelector,
     ),
   );
   if (!at) throw new Error(`passage not in the doc: ${quote}`);
   if (at.y1 < 120 || at.y2 > 900) {
     await js(`window.scrollBy(0, ${at.y1 - 500})`);
-    return selectPassage(quote);
+    return selectPassage(quote, rootSelector);
   }
   await mouse("mouseMoved", at.x1, at.y1, { button: "none" });
   await mouse("mousePressed", at.x1, at.y1, { clickCount: 1, buttons: 1 });
@@ -882,13 +916,403 @@ ${NEXT_ROUND}`,
   await stop(run.child);
   await ended(run, "SIGTERM");
 
-  step("10. Errors the user never sees");
+  await codeFile();
+  await pdfReview();
+  await imageReview();
+
+  step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
   check("no 'Not sent' notices", !(await bodyText()).includes("Not sent"));
   equal("no page exceptions", pageErrors, []);
 
-  step(`11. A hidden tab keeps polling: Chrome throttles its page timers, roast still finds it within ${BROWSER_WAIT_MS} ms`);
+  step(`14. A hidden tab keeps polling: Chrome throttles its page timers, roast still finds it within ${BROWSER_WAIT_MS} ms`);
   await hiddenTab();
+}
+
+/** Drags in the code view's line-number gutter from line `from` to line `to` (a click when they're equal). */
+async function gutterPick(from: number, to: number): Promise<void> {
+  await settle();
+  const at = await js<{ a: { x: number; y: number }; b: { x: number; y: number } }>(
+    fn(
+      `(from, to) => {
+        const cell = (n) => document.querySelector('.code-row[data-row="' + n + '"] .code-ln');
+        cell(from).scrollIntoView({ block: "center" });
+        const mid = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+        return { a: mid(cell(from)), b: mid(cell(to)) };
+      }`,
+      from,
+      to,
+    ),
+  );
+  await mouse("mouseMoved", at.a.x, at.a.y, { button: "none" });
+  await mouse("mousePressed", at.a.x, at.a.y, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 4; i++) await mouse("mouseMoved", at.a.x, at.a.y + ((at.b.y - at.a.y) * i) / 4, { buttons: 1 });
+  await mouse("mouseReleased", at.b.x, at.b.y, { clickCount: 1, buttons: 0 });
+}
+
+/** The text of each range in a CSS highlight layer, whitespace collapsed. */
+const layer = (name: string) => js<string[]>(`[...(CSS.highlights.get(${JSON.stringify(name)}) ?? [])].map((r) => r.toString().replace(/\\s+/g, " ").trim()).sort()`);
+
+/** Screenshots `<name>-light` and `<name>-dark` when ROAST_E2E_SHOTS is set, then back to the system's scheme. */
+async function themedShots(name: string, show?: string): Promise<void> {
+  if (!SHOTS) return;
+  for (const value of ["light", "dark"]) {
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+    await shot(`${name}-${value}`, show);
+  }
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+}
+
+/**
+ * A code file in the same tab: comment by selection and in the gutter,
+ * Submit, the agent edits (lines shift, one goes), threads re-attach, and the
+ * next round's output names the new lines.
+ */
+async function codeFile(): Promise<void> {
+  step("10. A code file: comment by selection and in the gutter, Submit, the agent edits, threads re-attach");
+  reviewFile = "app.ts";
+  fs.writeFileSync(path.join(workDir, "app.ts"), CODE);
+  let run = await startRoast([], "app.ts");
+  await waitFor("the code view", () => js<boolean>(`document.querySelectorAll(".code-view .code-row").length === 14`));
+  check("highlights the TypeScript", await js<boolean>(`!!document.querySelector(".code-view .hljs-keyword") && !!document.querySelector(".code-view .hljs-comment")`));
+  equal(
+    "the view's text is the file's text (numbers stay out)",
+    await js<string>(`document.querySelector(".code-view [data-block]").textContent`),
+    CODE,
+  );
+
+  await commentOn(CQ.empty, "Log when the file is missing.");
+  await commentOn(CQ.nulls, "Why null and not undefined?");
+  await gutterPick(1, 1);
+  equal("a gutter click marks its line", await js<number[]>(`[...document.querySelectorAll(".code-row.is-marked")].map((r) => +r.dataset.row)`), [1]);
+  await type("Use the default import.");
+  await clickButton("Add draft");
+  await gutterPick(5, 9);
+  equal("a gutter drag marks its lines", await js<number[]>(`[...document.querySelectorAll(".code-row.is-marked")].map((r) => +r.dataset.row)`), [5, 6, 7, 8, 9]);
+  equal("the comment box quotes the lines", (await js<string>(`document.querySelector("div.absolute blockquote")?.textContent ?? ""`)), codeQuote(5, 9));
+  await themedShots("code-1-gutter");
+  await type("Split loading from parsing.");
+  await clickButton("Add draft");
+  await waitFor("four code threads stored", async () => stored().threads.length === 4 && (await queuedCount()) === 0);
+  const anchors = () => Object.fromEntries(stored().threads.map((t) => [t.anchor!.quote, [t.anchor!.startLine, t.anchor!.endLine, t.lost]]));
+  equal("stored lines match the source", anchors(), {
+    [CQ.empty]: [7, 7, false],
+    [CQ.nulls]: [12, 13, false],
+    [CQ.imports]: [1, 1, false],
+    [codeQuote(5, 9)]: [5, 9, false],
+  });
+  equal("every open thread is painted", await layer("roast-thread"), [CQ.empty, CQ.nulls, CQ.imports, codeQuote(5, 9)].sort());
+
+  // Clicking a highlight focuses the smallest thread under it (line 7 sits inside lines 5-9).
+  const point = await js<{ x: number; y: number }>(
+    fn(
+      `(needle) => {
+        const root = document.querySelector("article.doc");
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n; (n = walker.nextNode()); ) {
+          const at = n.data.indexOf(needle);
+          if (at < 0) continue;
+          const r = document.createRange();
+          r.setStart(n, at);
+          r.setEnd(n, at + 1);
+          const b = r.getBoundingClientRect();
+          return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        }
+        return null;
+      }`,
+      "return",
+    ),
+  );
+  await clickAt(point.x, point.y);
+  await waitFor("the focus highlight", async () => (await layer("roast-focus")).length === 1);
+  equal("a click focuses the thread under it", await layer("roast-focus"), [CQ.empty]);
+
+  await clickButton("Submit");
+  let out = await ended(run, "Submit of the code file");
+  const id = { empty: threadId(CQ.empty), nulls: threadId(CQ.nulls), imports: threadId(CQ.imports), load: threadId(codeQuote(5, 9)) };
+  const next = `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast app.ts\` again.`;
+  sameText(
+    "code round 1 output",
+    out.stdout,
+    `Review of app.ts: round 1 submitted, 4 open threads
+
+[${id.imports}] line 1: "${CQ.imports}"
+  you: Use the default import.
+
+[${id.load}] lines 5-9: "${codeQuote(5, 9)}"
+  you: Split loading from parsing.
+
+[${id.empty}] line 7: "${CQ.empty}"
+  you: Log when the file is missing.
+
+[${id.nulls}] lines 12-13: "${CQ.nulls}"
+  you: Why null and not undefined?
+
+${next}`,
+  );
+
+  roastReply(id.imports, "Switched to the default import.");
+  roastReply(id.load, "Kept together: it's five lines.");
+  roastReply(id.empty, "Added a warning.", true);
+  roastReply(id.nulls, "Callers check for null already.");
+  fs.writeFileSync(path.join(workDir, "app.ts"), CODE_V2);
+  run = await startRoast([], "app.ts");
+  await waitFor("the edited file", () => js<boolean>(`document.querySelectorAll(".code-view .code-row").length === 16`));
+  await waitFor("the Lost section", async () => (await cardFor(CQ.imports))?.lost);
+  await waitFor("re-anchors stored", () => stored().threads.find((t) => t.id === id.nulls)?.anchor?.startLine === 14, 5000).catch(() => null);
+  equal("PATCHed anchors reach the state file", anchors(), {
+    [CQ.empty]: [9, 9, false],
+    [CQ.nulls]: [14, 15, false],
+    [CQ.imports]: [1, 1, true],
+    [codeQuote(5, 9)]: [7, 11, false],
+  });
+  equal("cards show the new lines", [(await cardFor(CQ.nulls))?.lines, (await cardFor(codeQuote(5, 9)))?.lines], ["lines 14–15", "lines 7–11"]);
+  check("the lost card keeps its old line", ((await cardFor(CQ.imports))?.lines ?? "").includes("was line 1"));
+  equal("open threads painted on their new lines", await layer("roast-thread"), [CQ.nulls, codeQuote(5, 9)].sort());
+  await themedShots("code-2-reattached", "aside section");
+
+  await replyTo(CQ.nulls, "Fine by me.");
+  await clickButton("Resolve", CQ.nulls);
+  await replyTo(codeQuote(5, 9), "OK, keep it.");
+  await waitFor("changes saved", async () => (await queuedCount()) === 0);
+  await clickButton("Submit");
+  out = await ended(run, "Submit of code round 2");
+  const said = out.stdout.split("\n");
+  for (const line of [
+    `[${id.load}] lines 7-11: "${codeQuote(5, 9)}"`,
+    `[${id.nulls}] lines 14-15: "${CQ.nulls}" (resolved)`,
+    `[${id.imports}] lost, was line 1: "${CQ.imports}"`,
+  ]) {
+    check(`code round 2 output has ${line.slice(0, 40)}…`, said.includes(line), out.stdout);
+  }
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- PDF and image reviews
+
+/** A minimal PDF, written by hand: one content stream per page, Helvetica, US Letter (612 x 792 pt). */
+function makePdf(pages: string[]): Buffer {
+  const objs: string[] = [];
+  objs[1] = "<< /Type /Catalog /Pages 2 0 R >>";
+  objs[2] = `<< /Type /Pages /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`;
+  objs[3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+  pages.forEach((content, i) => {
+    objs[4 + i * 2] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`;
+    objs[5 + i * 2] = `<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`;
+  });
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  for (let id = 1; id < objs.length; id++) {
+    offsets.push(Buffer.byteLength(out, "latin1"));
+    out += `${id} 0 obj\n${objs[id]}\nendobj\n`;
+  }
+  const xref = Buffer.byteLength(out, "latin1");
+  out += `xref\n0 ${objs.length}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`;
+  out += `trailer\n<< /Size ${objs.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}
+const pdfText = (x: number, y: number, size: number, s: string) => `BT /F1 ${size} Tf ${x} ${y} Td (${s}) Tj ET`;
+
+const LANTERNS = "Paper lanterns glow along the canal path.";
+const REPORT_V1 = [
+  `${pdfText(72, 700, 28, "Lantern Walk Report")}\n${pdfText(72, 640, 16, LANTERNS)}`,
+  `${pdfText(72, 700, 22, "Route map")}\n${pdfText(72, 660, 14, "From the tram stop to the old pier.")}`,
+  // a green bar: x 72-292, y 360-520 from the bottom, so 0.12-0.48 across and 0.34-0.55 down the page
+  `${pdfText(72, 700, 22, "Budget summary")}\n0 0.6 0 rg 72 360 220 160 re f\n0 0 0 rg\n${pdfText(72, 330, 12, "Green bar: candles")}`,
+];
+// The agent's regenerated file: a new cover pushes the text to page 2, and page 3 is gone.
+const REPORT_V2 = [pdfText(72, 700, 28, "Lantern Walk Report, second draft"), pdfText(72, 640, 16, LANTERNS)];
+
+const storedOf = (file: string): Stored & { threads: (StoredThread & { anchor: StoredThread["anchor"] & { page?: number; rect?: Record<string, number>; picture?: string } })[] } =>
+  JSON.parse(fs.readFileSync(path.join(workDir, ".roast", `${file}.json`), "utf8"));
+
+/** Drags across a page from one point to another, given as fractions of the page. `modifiers`: 1 holds Alt. */
+async function dragOnPage(n: number, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
+  await js(`document.querySelector('[data-page="${n}"]').scrollIntoView({ block: "center" })`);
+  await settle();
+  const box = await js<{ x: number; y: number; w: number; h: number }>(
+    `(() => { const r = document.querySelector('[data-page="${n}"]').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`,
+  );
+  const [x1, y1] = [box.x + from[0] * box.w, box.y + from[1] * box.h];
+  const [x2, y2] = [box.x + to[0] * box.w, box.y + to[1] * box.h];
+  await mouse("mouseMoved", x1, y1, { button: "none", modifiers });
+  await mouse("mousePressed", x1, y1, { clickCount: 1, buttons: 1, modifiers });
+  for (let i = 1; i <= 6; i++) await mouse("mouseMoved", x1 + ((x2 - x1) * i) / 6, y1 + ((y2 - y1) * i) / 6, { buttons: 1, modifiers });
+  await mouse("mouseReleased", x2, y2, { clickCount: 1, buttons: 0, modifiers });
+}
+
+/** Clicks the element with this aria-label (or matching `selector`) with the mouse. */
+async function clickLabelled(label: string, selector = `[aria-label="${label}"]`): Promise<void> {
+  const find = `(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return null; b.scrollIntoView({ block: "nearest" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
+  await waitFor(`"${label}"`, () => js(find));
+  await settle();
+  const at = await js<{ x: number; y: number }>(find);
+  await clickAt(at.x, at.y);
+}
+
+/** A saved picture's size and the colour at its centre, decoded by the browser. */
+async function pictureCentre(file: string): Promise<{ w: number; h: number; rgb: number[] }> {
+  const b64 = fs.readFileSync(file).toString("base64");
+  return js(`new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(img.width >> 1, img.height >> 1, 1, 1).data;
+      resolve({ w: img.width, h: img.height, rgb: [d[0], d[1], d[2]] });
+    };
+    img.onerror = () => reject(new Error("not an image"));
+    img.src = "data:image/png;base64,${b64}";
+  })`);
+}
+
+/** Saves a screenshot of the page as it is scrolled now, when ROAST_E2E_SHOTS is set. */
+async function shotHere(name: string): Promise<void> {
+  if (!SHOTS) return;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await sleep(300);
+  const { data } = await cdp.send<{ data: string }>("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
+  fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(data, "base64"));
+}
+
+const PAGED_NEXT = (file: string) =>
+  `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked. If you made this file from a source, edit the source and regenerate the file. Then run \`roast ${file}\` again.`;
+
+async function pdfReview(): Promise<void> {
+  step("11. A PDF: a text comment and a marked area, Submit; the picture is a PNG of the area; threads re-attach to a regenerated file");
+  const file = "report.pdf";
+  fs.writeFileSync(path.join(workDir, file), makePdf(REPORT_V1));
+  let run = await startRoast([], file);
+  await waitFor(
+    "the PDF's text layer",
+    () => js<boolean>(`[...document.querySelectorAll('.roast-page .textLayer[data-ready]')].some((l) => l.textContent.includes("Paper lanterns"))`),
+    20000,
+  );
+  equal("three pages", await js<number>(`document.querySelectorAll(".roast-page").length`), 3);
+  check(
+    "pdf.js and its worker come from roast, not a CDN",
+    await js<boolean>(`performance.getEntriesByType("resource").every((e) => new URL(e.name).host === location.host)`),
+  );
+
+  await selectPassage("Paper lanterns glow", '.roast-page[data-page="1"] .textLayer');
+  await clickButton("Comment");
+  await type("Make this warmer.");
+  await clickButton("Add draft");
+  await dragOnPage(3, [0.16, 0.38], [0.44, 0.52], 1); // Alt held: a box while the text tool is on
+  await type("Is this bar to scale?");
+  await clickButton("Add draft");
+  // Two marks on one comment: a pen stroke, then an arrow.
+  await clickLabelled("Pen");
+  await dragOnPage(2, [0.15, 0.3], [0.5, 0.36]);
+  await clickLabelled("Arrow");
+  await dragOnPage(2, [0.7, 0.45], [0.55, 0.37]);
+  await clickLabelled("Comment…", "[data-popover] textarea");
+  await type("Mark the tram stop on the map.");
+  await clickButton("Add draft");
+  await clickLabelled("Select text");
+  await waitFor("three threads stored", async () => storedOf(file).threads.length === 3 && (await queuedCount()) === 0);
+  const [text, region, drawn] = storedOf(file).threads;
+  const hintTools = ((drawn!.anchor as { hint?: { marks?: { tool: string }[] } }).hint?.marks ?? []).map((m) => m.tool);
+  equal("pen and arrow marks are kept with the comment", hintTools, ["pen", "arrow"]);
+  const dr = drawn!.anchor!.rect!;
+  check("the rect covers both marks", drawn!.anchor!.page === 2 && dr.x! < 0.15 && dr.x! + dr.w! > 0.7 && dr.y! < 0.3 && dr.y! + dr.h! > 0.45, drawn!.anchor);
+  check("and its picture is a PNG", isPng(fs.readFileSync(path.join(workDir, drawn!.anchor!.picture!))));
+  await shotHere("4a-pdf-pen-and-arrow");
+  equal("the text comment's anchor", [text!.anchor!.quote, text!.anchor!.page, text!.anchor!.startLine, text!.anchor!.endLine], ["Paper lanterns glow", 1, 0, 0]);
+  const r = region!.anchor!.rect!;
+  check(
+    "the marked area's rect covers the drag",
+    region!.anchor!.page === 3 && r.x! < 0.17 && r.x! + r.w! > 0.43 && r.y! < 0.39 && r.y! + r.h! > 0.51 && r.w! < 0.32 && r.h! < 0.18,
+    region!.anchor,
+  );
+  equal("the picture's path", region!.anchor!.picture, `.roast/report.pdf.pictures/${region!.id}.png`);
+  const picFile = path.join(workDir, region!.anchor!.picture!);
+  check("the picture is a PNG", fs.existsSync(picFile) && isPng(fs.readFileSync(picFile)));
+  const pic = await pictureCentre(picFile);
+  const [pr, pg, pb] = pic.rgb;
+  check("the picture shows the green bar", pg! > 100 && pr! < 80 && pb! < 80, pic);
+  check("the picture is the marked area, not the page", pic.w < pic.h * 3 && pic.w < 1000, pic);
+  const regionCard = (await cards()).find((c) => c.text.includes("Is this bar to scale?"));
+  equal("the panel labels the marked area", regionCard?.lines, "page 3 · marked area");
+  check("the marked area is outlined on the page", await js<boolean>(`!!document.querySelector('[data-page="3"] [data-region="${region!.id}"]')`));
+  await shotHere("4-pdf-marked-area");
+  await js(`window.scrollTo(0, 0)`);
+  await shotHere("5-pdf-text-comment");
+
+  await clickButton("Submit");
+  const out = await ended(run, "Submit of the PDF review");
+  sameText(
+    "PDF round output",
+    out.stdout,
+    `Review of report.pdf: round 1 submitted, 3 open threads
+
+[${text!.id}] page 1: "Paper lanterns glow"
+  you: Make this warmer.
+
+[${drawn!.id}] page 2, marked area (picture: .roast/report.pdf.pictures/${drawn!.id}.png)
+  you: Mark the tram stop on the map.
+
+[${region!.id}] page 3, marked area (picture: .roast/report.pdf.pictures/${region!.id}.png)
+  you: Is this bar to scale?
+
+${PAGED_NEXT(file)}`,
+  );
+
+  // The agent replies and regenerates the PDF: the text moves to page 2, page 3 is gone.
+  roastReply(text!.id, "Warmer wording on the new page.", false, file);
+  roastReply(region!.id, "Dropped the chart.", false, file);
+  fs.writeFileSync(path.join(workDir, file), makePdf(REPORT_V2));
+  run = await startRoast([], file);
+  await waitFor("re-attached on the new version", () => {
+    const [t, g] = storedOf(file).threads;
+    return t?.anchor?.page === 2 && g?.lost === true;
+  });
+  const [t2, g2, d2] = storedOf(file).threads;
+  equal("the text thread follows its quote to page 2", [t2!.anchor!.page, t2!.lost], [2, false]);
+  equal("a marked area on a page that's still there stays put", [d2!.anchor!.page, d2!.anchor!.rect, d2!.lost], [2, drawn!.anchor!.rect, false]);
+  equal("the marked area on a page that's gone is lost, keeping its page and picture", [g2!.anchor!.page, g2!.lost, g2!.anchor!.picture], [3, true, region!.anchor!.picture]);
+  await waitFor("two pages shown", () => js<boolean>(`document.querySelectorAll(".roast-page").length === 2`));
+  await waitFor("the Lost section", async () => (await cards()).some((c) => c.lost && c.text.includes("Is this bar to scale?")));
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+}
+
+async function imageReview(): Promise<void> {
+  step("12. An image: a marked area, Submit; the picture is a PNG of the area");
+  const file = "chart.png";
+  // left half red, right half blue
+  fs.writeFileSync(path.join(workDir, file), makePng(200, 100, (x) => (x < 100 ? [210, 30, 30] : [30, 60, 210])));
+  const run = await startRoast([], file);
+  await waitFor("the image", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete`));
+  check("no text tool on an image", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Box"][aria-pressed="true"]')`));
+  await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
+  await type("Soften this red.");
+  await clickButton("Add draft");
+  await waitFor("the thread stored", async () => storedOf(file).threads.length === 1 && (await queuedCount()) === 0);
+  const [t] = storedOf(file).threads;
+  equal("an image anchor is page 1 with a rect", [t!.anchor!.page, t!.anchor!.quote, typeof t!.anchor!.rect?.x], [1, "", "number"]);
+  const picFile = path.join(workDir, t!.anchor!.picture ?? "-");
+  check("the picture is a PNG", fs.existsSync(picFile) && isPng(fs.readFileSync(picFile)));
+  const pic = await pictureCentre(picFile);
+  const [pr, pg, pb] = pic.rgb;
+  check("the picture shows the red half, cropped from the image's own pixels", pr! > 180 && pg! < 60 && pb! < 60 && pic.w < 100 && pic.h <= 100, pic);
+  equal("the panel says marked area, no page", (await cards()).find((c) => c.text.includes("Soften"))?.lines, "marked area");
+  await shotHere("6-image-marked-area");
+  await clickButton("Submit");
+  const out = await ended(run, "Submit of the image review");
+  sameText(
+    "image round output",
+    out.stdout,
+    `Review of chart.png: round 1 submitted, 1 open thread
+
+[${t!.id}] marked area (picture: .roast/chart.png.pictures/${t!.id}.png)
+  you: Soften this red.
+
+${PAGED_NEXT(file)}`,
+  );
 }
 
 /** `roast` opens a new tab unless an open one polls within this long (src/cli/main.ts). */

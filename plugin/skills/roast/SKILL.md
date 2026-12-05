@@ -1,17 +1,17 @@
 ---
 name: roast
-description: Review loop for a markdown file you wrote. The user comments on passages in their browser; you answer each comment with `roast reply` and edit the file, round after round, until they finish. Use when the user asks to review, comment on or "roast" a markdown doc you wrote. After you write a long doc, offer it.
-argument-hint: [file.md]
+description: Review loop for a file you made (markdown, code or text, PDF, image). The user comments on passages or marks areas in their browser; you answer each comment with `roast reply` and edit the file, round after round, until they finish. Use when the user asks to review, comment on or "roast" a file you made. After you write a long doc, offer it.
+argument-hint: [file]
 allowed-tools: Bash(roast *)
 ---
 
 # roast
 
-`roast <file.md>` opens the file in the user's browser and waits for them. If `roast` isn't found, use `node "${CLAUDE_PLUGIN_ROOT}/lib/cli.mjs"` in its place.
+`roast <file>` opens the file in the user's browser and waits for them. It takes markdown, code and plain text, PDFs and images (`.png`, `.jpg`, `.gif`, `.webp`). If `roast` isn't found, use `node "${CLAUDE_PLUGIN_ROOT}/lib/cli.mjs"` in its place.
 
 ## Wait
 
-Run `roast <file.md>` with the Bash tool, `run_in_background: true` and `timeout: 7200000`. Tell the user the review is open in their browser, then end your turn. Don't poll, sleep or read the output early: you're woken when it exits. Then read its output and act on the first line.
+Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7200000`. Tell the user the review is open in their browser, then end your turn. Don't poll, sleep or read the output early: you're woken when it exits. Then read its output and act on the first line.
 
 ## Act on the output
 
@@ -22,7 +22,12 @@ Run `roast <file.md>` with the Bash tool, `run_in_background: true` and `timeout
 - **`The review of <file> is finished`**: carry on with your task. No more `roast`.
 - **Exit code 2** (`a review of <file> is already waiting`): one is already running. Don't start another.
 
-"Wait again" means run `roast <file.md>` in the background again, as above.
+"Wait again" means run `roast <file>` in the background again, as above.
+
+## Pages and marked areas (PDFs and images)
+
+- A thread header like `page 3, marked area (picture: <path>)` means the user drew on the page. Open the picture with the Read tool before you reply: it shows the area and their marks.
+- You usually can't edit a PDF or image in place. If you made it from a source (markdown, HTML, a chart script), edit the source and make the file again, then wait again. If you can't, reply with what you'd change.
 
 ## Rules
 
