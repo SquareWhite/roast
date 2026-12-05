@@ -1,0 +1,292 @@
+// roast: the CLI.
+//
+//   roast <file.md> [--timeout <seconds>]       wait for the review, print what the agent should do
+//   roast reply <thread-id> "<text>" [--file <path>]
+//
+// stdout carries only the final output for the agent; everything else goes to stderr.
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { formatFinished, formatQuestion, formatRound, formatTimeout } from "../output/format.ts";
+import { requestJson } from "../server/client.ts";
+import { findRunningServer, listenForFile } from "../server/port.ts";
+import { createRoastServer, type WakeReason } from "../server/server.ts";
+import { resolveUiDir } from "../server/static.ts";
+import { findStateFiles, readStates, type LoadedState } from "../store/find.ts";
+import { addAgentReply, findThread } from "../store/review.ts";
+import { loadState, readState, reviewedFileFor, saveState, statePathFor, StateFileError } from "../store/state.ts";
+
+const DEFAULT_TIMEOUT_SECONDS = 6600; // 110 min, under Claude Code's 2-hour limit for background commands
+const BROWSER_WAIT_MS = 2500;
+const FLUSH_MS = 300;
+
+const USAGE = `Usage:
+  roast <file.md> [--timeout <seconds>]
+  roast reply <thread-id> "<text>" [--file <path>]
+`;
+
+class CliError extends Error {
+  code: number;
+  constructor(message: string, code = 1) {
+    super(message);
+    this.code = code;
+  }
+}
+
+interface ParsedArgs {
+  positionals: string[];
+  options: Map<string, string>;
+}
+
+function parseArgs(argv: string[], valueOptions: string[]): ParsedArgs {
+  const positionals: string[] = [];
+  const options = new Map<string, string>();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--") {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      const name = eq === -1 ? arg.slice(2) : arg.slice(2, eq);
+      if (!valueOptions.includes(name)) throw new CliError(`unknown option --${name}`);
+      const value = eq === -1 ? argv[++i] : arg.slice(eq + 1);
+      if (value === undefined) throw new CliError(`--${name} needs a value`);
+      options.set(name, value);
+    } else positionals.push(arg);
+  }
+  return { positionals, options };
+}
+
+/** The path as the user typed it; an absolute path inside the current folder is shown relative to it. */
+export function displayPathFor(arg: string, cwd = process.cwd()): string {
+  if (!path.isAbsolute(arg)) return arg;
+  const rel = path.relative(cwd, arg);
+  return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : arg;
+}
+
+function parseTimeout(value: string, source: string): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new CliError(`${source} must be a positive number of seconds, got "${value}"`);
+  return Math.min(n * 1000, 2 ** 31 - 1);
+}
+
+function openBrowser(url: string): void {
+  const [cmd, args] =
+    process.platform === "darwin"
+      ? ["open", [url]]
+      : process.platform === "win32"
+        ? ["cmd", ["/c", "start", "", url]]
+        : ["xdg-open", [url]];
+  try {
+    const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+    child.on("error", () => process.stderr.write(`roast: couldn't open a browser; open ${url} yourself\n`));
+    child.unref();
+  } catch {
+    process.stderr.write(`roast: couldn't open a browser; open ${url} yourself\n`);
+  }
+}
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+type Outcome = WakeReason | { kind: "timeout" };
+
+async function review(argv: string[]): Promise<string> {
+  const { positionals, options } = parseArgs(argv, ["timeout"]);
+  if (positionals.length !== 1) throw new CliError(positionals.length ? "give one file to review" : USAGE.trimEnd());
+  const arg = positionals[0]!;
+  const absPath = path.resolve(arg);
+  const displayPath = displayPathFor(arg);
+
+  if (!/\.(md|markdown)$/i.test(absPath)) throw new CliError(`${displayPath} isn't a markdown file (.md or .markdown)`);
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(absPath);
+  } catch {
+    throw new CliError(`${displayPath} doesn't exist`);
+  }
+  if (!stat.isFile()) throw new CliError(`${displayPath} isn't a file`);
+
+  const timeoutMs = options.has("timeout")
+    ? parseTimeout(options.get("timeout")!, "--timeout")
+    : process.env.ROAST_TIMEOUT
+      ? parseTimeout(process.env.ROAST_TIMEOUT, "ROAST_TIMEOUT")
+      : DEFAULT_TIMEOUT_SECONDS * 1000;
+
+  const statePath = statePathFor(absPath);
+  let state;
+  try {
+    state = loadState(absPath);
+  } catch (err) {
+    if (err instanceof StateFileError) throw new CliError(err.message);
+    throw err;
+  }
+  state.finished = false; // a new `roast` reopens a finished review
+  state.file = path.basename(absPath);
+
+  // Catch SIGINT/SIGTERM before we print the URL: whoever reads that line may
+  // signal us straight away.
+  let signalled = false;
+  let onSignal = () => {
+    signalled = true;
+  };
+  const signalHandler = () => onSignal();
+  process.once("SIGINT", signalHandler);
+  process.once("SIGTERM", signalHandler);
+
+  let tabSeen = false;
+  let browserTimer: NodeJS.Timeout | undefined;
+  const app = createRoastServer({
+    absPath,
+    displayPath,
+    statePath,
+    state,
+    uiDir: resolveUiDir(),
+    onTabHealth: () => {
+      tabSeen = true;
+      if (browserTimer) clearTimeout(browserTimer);
+    },
+  });
+
+  let listened;
+  try {
+    listened = await listenForFile(app.server, absPath);
+  } catch (err) {
+    throw new CliError((err as Error).message);
+  }
+  if (listened.kind === "busy") {
+    throw new CliError(`a review of ${displayPath} is already waiting at http://127.0.0.1:${listened.port}/`, 2);
+  }
+  saveState(statePath, state);
+
+  const url = `http://127.0.0.1:${listened.port}/`;
+  process.stderr.write(`roast: waiting for your review of ${displayPath} at ${url}\n`);
+  if (process.env.ROAST_NO_BROWSER !== "1") {
+    browserTimer = setTimeout(() => {
+      if (!tabSeen) openBrowser(url);
+    }, BROWSER_WAIT_MS);
+  }
+
+  const outcome = await new Promise<Outcome>((resolve) => {
+    const timer = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+    onSignal = () => resolve({ kind: "timeout" });
+    if (signalled) onSignal();
+    void app.wake.then((reason) => {
+      clearTimeout(timer);
+      resolve(reason);
+    });
+  });
+  if (browserTimer) clearTimeout(browserTimer);
+  app.stopChanges();
+  if (outcome.kind !== "timeout") await delay(FLUSH_MS); // let the tab's response go out first
+  await app.close();
+  saveState(statePath, app.getState());
+
+  const final = app.getState();
+  switch (outcome.kind) {
+    case "question":
+      return formatQuestion(findThread(final, outcome.threadId), displayPath);
+    case "submitted":
+      return formatRound(final, outcome.closedRound, displayPath);
+    case "finished":
+      return formatFinished(displayPath);
+    case "timeout":
+      return formatTimeout(displayPath);
+  }
+}
+
+function findByThreadId(threadId: string, file: string | undefined): LoadedState & { absPath: string } {
+  let loaded: LoadedState[];
+  if (file !== undefined) {
+    const absPath = path.resolve(file);
+    const statePath = statePathFor(absPath);
+    let state;
+    try {
+      state = readState(statePath);
+    } catch (err) {
+      if (err instanceof StateFileError) throw new CliError(err.message);
+      throw err;
+    }
+    if (!state) throw new CliError(`no review found for ${displayPathFor(file)}; run \`roast ${file}\` first`);
+    loaded = [{ statePath, state }];
+  } else {
+    loaded = readStates(findStateFiles(process.cwd()));
+  }
+
+  const matches = loaded.filter((l) => l.state.threads.some((t) => t.id === threadId));
+  if (matches.length === 1) return { ...matches[0]!, absPath: reviewedFileFor(matches[0]!.statePath) };
+  if (matches.length > 1) {
+    const files = matches.map((m) => displayPathFor(reviewedFileFor(m.statePath))).join(", ");
+    throw new CliError(`thread ${threadId} is in more than one review (${files}); pick one with --file`);
+  }
+  const open = loaded.flatMap((l) => l.state.threads.filter((t) => t.state === "open").map((t) => t.id));
+  const where = file !== undefined ? `in the review of ${displayPathFor(file)}` : "under this folder";
+  throw new CliError(
+    open.length
+      ? `no thread ${threadId} ${where}. Open threads: ${open.join(", ")}`
+      : `no thread ${threadId}, and no open threads ${where}`,
+  );
+}
+
+async function reply(argv: string[]): Promise<string> {
+  const { positionals, options } = parseArgs(argv, ["file"]);
+  const [threadId, ...words] = positionals;
+  const text = words.join(" ");
+  if (!threadId || text.trim() === "") throw new CliError(`usage: roast reply <thread-id> "<text>" [--file <path>]`);
+
+  const found = findByThreadId(threadId, options.get("file"));
+  const shown = displayPathFor(found.absPath);
+
+  let port: number | null;
+  try {
+    port = await findRunningServer(found.absPath);
+  } catch (err) {
+    throw new CliError((err as Error).message);
+  }
+  if (port !== null) {
+    try {
+      const res = await requestJson(port, "POST", "/api/agent-replies", { threadId, text });
+      if (res.status === 200) return `Replied to ${threadId} on ${shown}.`;
+      if (res.status !== 503) {
+        const error = (res.body as { error?: string } | undefined)?.error ?? `HTTP ${res.status}`;
+        throw new CliError(`the roast server refused the reply: ${error}`);
+      }
+      // 503: that roast is ending its wait and won't write again; write the file below.
+    } catch (err) {
+      if (err instanceof CliError) throw err;
+      // the server went away; write the file below
+    }
+  }
+
+  const state = readState(found.statePath) ?? found.state;
+  try {
+    addAgentReply(state, threadId, text);
+  } catch (err) {
+    throw new CliError((err as Error).message);
+  }
+  saveState(found.statePath, state);
+  return `Replied to ${threadId} on ${shown}.`;
+}
+
+async function main(argv: string[]): Promise<number> {
+  try {
+    if (argv[0] === "-h" || argv[0] === "--help" || argv[0] === "help") {
+      process.stdout.write(USAGE);
+      return 0;
+    }
+    const output = argv[0] === "reply" ? await reply(argv.slice(1)) : await review(argv);
+    await new Promise<void>((resolve) => process.stdout.write(output + "\n", () => resolve()));
+    return 0;
+  } catch (err) {
+    if (err instanceof CliError) {
+      process.stderr.write(err.message.includes("\n") ? `${err.message}\n` : `roast: ${err.message}\n`);
+      return err.code;
+    }
+    process.stderr.write(`roast: ${(err as Error)?.stack ?? String(err)}\n`);
+    return 1;
+  }
+}
+
+process.exit(await main(process.argv.slice(2)));

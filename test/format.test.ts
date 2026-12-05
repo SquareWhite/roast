@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  formatFinished,
+  formatQuestion,
+  formatRound,
+  formatTimeout,
+  shellArg,
+  shortQuote,
+} from "../src/output/format.ts";
+import type { Message, ReviewState, Thread } from "../src/shared/types.ts";
+
+let n = 0;
+function msg(author: "you" | "agent", text: string, round: number | undefined, extra: Partial<Message> = {}): Message {
+  const m: Message = {
+    id: `m_${(n++).toString(16).padStart(8, "0")}`,
+    author,
+    text,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    status: round === undefined ? "draft" : "sent",
+    mentionsAgent: author === "you" && /@agent/.test(text),
+    ...extra,
+  };
+  if (round !== undefined) m.round = round;
+  return m;
+}
+
+function thread(id: string, anchor: Thread["anchor"], messages: Message[], extra: Partial<Thread> = {}): Thread {
+  return { id, anchor, state: "open", lost: false, messages, ...extra };
+}
+
+function state(threads: Thread[], round: number): ReviewState {
+  return { version: 1, file: "spec.md", round, finished: false, threads };
+}
+
+test("round output: PRD example shape, file order, whole history", () => {
+  const s = state(
+    [
+      thread("c_9b21", { quote: "## Rollout", startLine: 88, endLine: 90 }, [
+        msg("you", "Rollout needs a fallback if the beta slips.", 2),
+      ]),
+      thread("c_7f3a", { quote: "revenue grew 40% year on year", startLine: 42, endLine: 43 }, [
+        msg("you", "Is 40% right?", 1),
+        msg("agent", "Changed to 31%, matching the appendix.", 2),
+        msg("you", "Good. Also cite the appendix here.", 2),
+      ]),
+      // the agent replied this round, but you didn't: not listed
+      thread("c_0001", { quote: "intro", startLine: 3, endLine: 3 }, [msg("you", "Shorter?", 1), msg("agent", "Done.", 2)]),
+    ],
+    3,
+  );
+  assert.equal(
+    formatRound(s, 2, "spec.md"),
+    `Review of spec.md: round 2 submitted, 2 open threads
+
+[c_7f3a] lines 42-43: "revenue grew 40% year on year"
+  you: Is 40% right?
+  agent: Changed to 31%, matching the appendix.
+  you: Good. Also cite the appendix here.
+
+[c_9b21] lines 88-90: "## Rollout"
+  you: Rollout needs a fallback if the beta slips.
+
+Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast spec.md\` again.`,
+  );
+});
+
+test("round output: whole-file first, single line, lost, multi-line, already answered, resolved, lost section", () => {
+  const s = state(
+    [
+      thread("c_2222", { quote: "p95 latency under 200 ms", startLine: 17, endLine: 17 }, [
+        msg("you", "@agent where does the 200 ms target come from?", 1),
+        msg("agent", "From the SLO doc.", 1),
+      ]),
+      thread("c_3333", { quote: "old passage", startLine: 30, endLine: 31 }, [msg("you", "Cut this.", 1)], { lost: true }),
+      thread("c_1111", null, [msg("you", "Overall too long.\nAim for two pages.\n\nAnd fix the title.", 1)]),
+      thread("c_4444", { quote: "done bit", startLine: 50, endLine: 50 }, [msg("you", "Thanks", 1)], { state: "resolved" }),
+      thread("c_5555", { quote: "gone earlier", startLine: 5, endLine: 6 }, [msg("you", "x", 0)], { lost: true }),
+      thread("c_6666", { quote: "gone and resolved", startLine: 7, endLine: 7 }, [msg("you", "y", 0)], {
+        lost: true,
+        state: "resolved",
+      }),
+    ],
+    2,
+  );
+  assert.equal(
+    formatRound(s, 1, "docs/spec.md"),
+    `Review of docs/spec.md: round 1 submitted, 4 threads
+
+[c_1111] whole file
+  you: Overall too long.
+       Aim for two pages.
+
+       And fix the title.
+
+[c_2222] line 17: "p95 latency under 200 ms" (already answered)
+  you: @agent where does the 200 ms target come from?
+  agent: From the SLO doc.
+
+[c_3333] lost, was lines 30-31: "old passage"
+  you: Cut this.
+
+[c_4444] line 50: "done bit" (resolved)
+  you: Thanks
+
+Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask.
+[c_5555] lost, was lines 5-6: "gone earlier"
+
+Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast docs/spec.md\` again.`,
+  );
+});
+
+test("round output: an unanswered @agent message isn't marked answered; one thread is singular", () => {
+  const s = state(
+    [thread("c_aaaa", { quote: "q", startLine: 1, endLine: 2 }, [msg("you", "@agent why?", 1), msg("agent", "multi\nline", 1), msg("you", "@agent and?", 1)])],
+    2,
+  );
+  assert.equal(
+    formatRound(s, 1, "my spec.md"),
+    `Review of my spec.md: round 1 submitted, 1 open thread
+
+[c_aaaa] lines 1-2: "q"
+  you: @agent why?
+  agent: multi
+         line
+  you: @agent and?
+
+Next: reply to each thread with \`roast reply <id> "..."\`, edit the file, then run \`roast 'my spec.md'\` again.`,
+  );
+});
+
+test("question output: one thread, sent messages only", () => {
+  const t = thread("c_4d10", { quote: "p95 latency under 200 ms", startLine: 17, endLine: 17 }, [
+    msg("you", "Hmm, a draft", undefined),
+    msg("you", "@agent where does the 200 ms target come from?", 1),
+  ]);
+  assert.equal(
+    formatQuestion(t, "spec.md"),
+    `Question on spec.md: answer now, don't edit the file
+
+[c_4d10] line 17: "p95 latency under 200 ms"
+  you: @agent where does the 200 ms target come from?
+
+Next: reply with \`roast reply c_4d10 "..."\`, then run \`roast spec.md\` to keep waiting.`,
+  );
+});
+
+test("question output: whole-file thread with history", () => {
+  const t = thread("c_beef", null, [msg("you", "Tone?", 1), msg("agent", "Neutral.", 2), msg("you", "@agent too neutral?", 2)]);
+  assert.equal(
+    formatQuestion(t, "a/b.md"),
+    `Question on a/b.md: answer now, don't edit the file
+
+[c_beef] whole file
+  you: Tone?
+  agent: Neutral.
+  you: @agent too neutral?
+
+Next: reply with \`roast reply c_beef "..."\`, then run \`roast a/b.md\` to keep waiting.`,
+  );
+});
+
+test("timeout and finished lines", () => {
+  assert.equal(formatTimeout("spec.md"), "Nothing new on spec.md yet: run `roast spec.md` again to keep waiting.");
+  assert.equal(formatFinished("spec.md"), "The review of spec.md is finished: every thread is resolved. Carry on with your task.");
+});
+
+test("long quotes are cut at a word with an ellipsis", () => {
+  const long = "word ".repeat(40);
+  const q = shortQuote(long);
+  assert.ok(q.length <= 80, q);
+  assert.ok(q.endsWith("word…"), q);
+  assert.equal(shortQuote("a\n  b"), "a b");
+  const s = state([thread("c_1234", { quote: long, startLine: 1, endLine: 9 }, [msg("you", "x", 1)])], 2);
+  assert.match(formatRound(s, 1, "x.md").split("\n")[2]!, /^\[c_1234\] lines 1-9: "(word ){14,}word…"$/);
+});
+
+test("shellArg quotes only when needed", () => {
+  assert.equal(shellArg("docs/spec.md"), "docs/spec.md");
+  assert.equal(shellArg("it's here.md"), `'it'\\''s here.md'`);
+});

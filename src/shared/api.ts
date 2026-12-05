@@ -8,6 +8,11 @@
 // isn't that same origin.
 //
 // All bodies are JSON. Errors: `{ error: string }` with a 4xx/5xx status.
+//
+// Once the wait has ended (Submit, @agent or timeout), the process answers
+// every change with 503 until it exits. The tab treats 503 like the server
+// being gone: the agent is working, so it holds the change and replays it
+// when the next `roast` starts.
 
 import type { Anchor, ReviewState, Thread } from "./types.ts";
 
@@ -64,7 +69,11 @@ export interface UpdateThreadRequest {
 }
 // -> ThreadResponse
 
-/** PATCH /api/messages/:id: edit a draft. DELETE /api/messages/:id: delete a draft (a thread left with no messages is deleted). */
+/**
+ * PATCH /api/messages/:id: edit a draft. An edit that adds @agent sends the
+ * message at once and ends the wait, like a new @agent message.
+ * DELETE /api/messages/:id: delete a draft (a thread left with no messages is deleted).
+ */
 export interface EditMessageRequest {
   text: string;
 }

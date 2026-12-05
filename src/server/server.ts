@@ -1,0 +1,268 @@
+// The local server one `roast <file>` process runs while it waits. It serves
+// the tab and the HTTP contract in `src/shared/api.ts`, saves every change to
+// the state file, and reports why the wait should end (`wake`).
+
+import { randomBytes } from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import type {
+  HealthResponse,
+  StateResponse,
+  SubmitResponse,
+  ThreadResponse,
+} from "../shared/api.ts";
+import type { ReviewState, Thread } from "../shared/types.ts";
+import {
+  addAgentReply,
+  createThread,
+  deleteDraft,
+  editDraft,
+  replyToThread,
+  ReviewError,
+  submit,
+  updateThread,
+} from "../store/review.ts";
+import { saveState } from "../store/state.ts";
+import { PROBE_HEADER } from "./port.ts";
+import { serveStatic } from "./static.ts";
+
+const MAX_BODY = 1024 * 1024;
+
+export type WakeReason =
+  | { kind: "question"; threadId: string }
+  | { kind: "submitted"; closedRound: number }
+  | { kind: "finished" };
+
+export interface RoastServerOptions {
+  /** Absolute path of the reviewed file. */
+  absPath: string;
+  /** Path as the user gave it. */
+  displayPath: string;
+  statePath: string;
+  state: ReviewState;
+  /** Folder of the built tab, or null to serve the placeholder page. */
+  uiDir: string | null;
+  /** Called on every `GET /api/health` from something other than roast's own probes (an open tab). */
+  onTabHealth?: () => void;
+}
+
+export interface RoastServer {
+  server: http.Server;
+  session: string;
+  getRev(): number;
+  getState(): ReviewState;
+  /** Resolves with the first reason to end the wait. Later changes are refused with 503. */
+  wake: Promise<WakeReason>;
+  /** Stops accepting changes, e.g. on timeout. */
+  stopChanges(): void;
+  /** Closes the server and every open connection. */
+  close(): Promise<void>;
+}
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(text),
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(text);
+}
+
+function readJson(req: http.IncomingMessage): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new HttpError(413, "body too large"));
+        req.resume();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (size > MAX_BODY) return;
+      const raw = Buffer.concat(chunks).toString("utf8");
+      if (raw.trim() === "") return resolve(undefined);
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new HttpError(400, "body isn't valid JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function field(body: unknown, key: string): unknown {
+  return typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : undefined;
+}
+
+export function createRoastServer(opts: RoastServerOptions): RoastServer {
+  const session = randomBytes(8).toString("hex");
+  const state = opts.state;
+  let rev = 1;
+  let accepting = true;
+  let resolveWake!: (reason: WakeReason) => void;
+  const wake = new Promise<WakeReason>((resolve) => {
+    resolveWake = resolve;
+  });
+
+  const port = (): number => {
+    const address = server.address();
+    return typeof address === "object" && address ? address.port : 0;
+  };
+
+  const changed = (): void => {
+    saveState(opts.statePath, state);
+    rev += 1;
+  };
+
+  const endWait = (reason: WakeReason): void => {
+    accepting = false;
+    resolveWake(reason);
+  };
+
+  /** Runs a change against the state; rolls back when the rule refuses it. */
+  const mutate = <T>(fn: () => T): T => {
+    if (!accepting) throw new HttpError(503, "roast is ending this wait; try again when it restarts");
+    const before = JSON.stringify(state);
+    try {
+      const result = fn();
+      changed();
+      return result;
+    } catch (err) {
+      const restored = JSON.parse(before) as ReviewState;
+      Object.assign(state, restored);
+      throw err;
+    }
+  };
+
+  const threadResponse = (thread: Thread | null): ThreadResponse | { rev: number; thread: null } => ({ rev, thread });
+
+  const hostAllowed = (host: string | undefined): boolean =>
+    host === `127.0.0.1:${port()}` || host === `localhost:${port()}`;
+
+  const originAllowed = (origin: string | undefined): boolean =>
+    origin === undefined || origin === `http://127.0.0.1:${port()}` || origin === `http://localhost:${port()}`;
+
+  const handleApi = async (req: http.IncomingMessage, res: http.ServerResponse, pathname: string): Promise<void> => {
+    const method = req.method ?? "GET";
+    const parts = pathname.split("/").filter(Boolean).slice(1); // drop "api"
+    const route = (m: string, ...segments: string[]): boolean =>
+      method === m && parts.length === segments.length && segments.every((s, i) => s === "*" || s === parts[i]);
+
+    if (route("GET", "health")) {
+      if (req.headers[PROBE_HEADER] === undefined) opts.onTabHealth?.();
+      const body: HealthResponse = { session, rev, path: opts.absPath };
+      return sendJson(res, 200, body);
+    }
+    if (route("GET", "state")) {
+      let markdown: string;
+      try {
+        markdown = fs.readFileSync(opts.absPath, "utf8");
+      } catch {
+        throw new HttpError(500, "can't read the reviewed file");
+      }
+      const body: StateResponse = { session, rev, displayPath: opts.displayPath, markdown, state };
+      return sendJson(res, 200, body);
+    }
+    if (route("POST", "threads")) {
+      const body = await readJson(req);
+      const { thread, question } = mutate(() => createThread(state, field(body, "anchor") ?? null, field(body, "text")));
+      sendJson(res, 200, threadResponse(thread));
+      if (question) endWait({ kind: "question", threadId: thread.id });
+      return;
+    }
+    if (route("POST", "threads", "*", "messages")) {
+      const body = await readJson(req);
+      const { thread, question } = mutate(() => replyToThread(state, parts[1]!, field(body, "text")));
+      sendJson(res, 200, threadResponse(thread));
+      if (question) endWait({ kind: "question", threadId: thread.id });
+      return;
+    }
+    if (route("PATCH", "threads", "*")) {
+      const body = await readJson(req);
+      const thread = mutate(() => updateThread(state, parts[1]!, body));
+      return sendJson(res, 200, threadResponse(thread));
+    }
+    if (route("PATCH", "messages", "*")) {
+      const body = await readJson(req);
+      const { thread, question } = mutate(() => editDraft(state, parts[1]!, field(body, "text")));
+      sendJson(res, 200, threadResponse(thread));
+      if (question) endWait({ kind: "question", threadId: thread.id });
+      return;
+    }
+    if (route("DELETE", "messages", "*")) {
+      const thread = mutate(() => deleteDraft(state, parts[1]!));
+      return sendJson(res, 200, threadResponse(thread));
+    }
+    if (route("POST", "submit")) {
+      const result = mutate(() => submit(state));
+      const body: SubmitResponse = { rev, outcome: result.outcome };
+      sendJson(res, 200, body);
+      endWait(result.outcome === "finished" ? { kind: "finished" } : { kind: "submitted", closedRound: result.closedRound });
+      return;
+    }
+    if (route("POST", "agent-replies")) {
+      const body = await readJson(req);
+      const thread = mutate(() => addAgentReply(state, field(body, "threadId"), field(body, "text")));
+      return sendJson(res, 200, threadResponse(thread));
+    }
+    throw new HttpError(404, `no such endpoint: ${method} ${pathname}`);
+  };
+
+  const server = http.createServer((req, res) => {
+    const handle = async (): Promise<void> => {
+      if (!hostAllowed(req.headers.host)) throw new HttpError(403, "wrong host");
+      const method = req.method ?? "GET";
+      if (method !== "GET" && method !== "HEAD" && !originAllowed(req.headers.origin)) {
+        throw new HttpError(403, "cross-origin request refused");
+      }
+      let pathname: string;
+      try {
+        pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      } catch {
+        throw new HttpError(400, "bad URL");
+      }
+      if (pathname === "/api" || pathname.startsWith("/api/")) return handleApi(req, res, pathname);
+      if (method !== "GET" && method !== "HEAD") throw new HttpError(405, "method not allowed");
+      serveStatic(opts.uiDir, pathname, req, res);
+    };
+    handle().catch((err: unknown) => {
+      const status = err instanceof HttpError || err instanceof ReviewError ? err.status : 500;
+      const message = status === 500 ? "internal error" : (err as Error).message;
+      if (status === 500) process.stderr.write(`roast: ${(err as Error)?.message ?? String(err)}\n`);
+      if (res.headersSent) res.end();
+      else sendJson(res, status, { error: message });
+    });
+  });
+
+  return {
+    server,
+    session,
+    getRev: () => rev,
+    getState: () => state,
+    wake,
+    stopChanges: () => {
+      accepting = false;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        if (!server.listening) return resolve();
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}
