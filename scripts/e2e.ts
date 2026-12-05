@@ -10,8 +10,10 @@
 // user (drives the real tab over the DevTools protocol: mouse-drag selections,
 // clicks and typed text, no fetch calls behind the tab's back). Then: another
 // file's review on the same port, a second tab on the same review, a code file
-// (selection and gutter comments, re-attach after an edit), and a hidden tab
-// in a Chrome that throttles its timers.
+// (selection and gutter comments, re-attach after an edit), PDF and image
+// reviews, a `roast diff` review in a temp git repo (comments on old and new
+// lines, a file, "Code changed" after the agent's edit), and a hidden tab in a
+// Chrome that throttles its timers.
 //
 // It follows CLAUDE.md's rules: Chrome runs headless (`--headless=new`) with a
 // throwaway profile in a temp folder and a mock keychain; the reviewed file
@@ -228,7 +230,9 @@ let workDir = "";
 /** The file `roast reply` and `stored()` are about. */
 let reviewFile = "doc.md";
 let reviewPort = 0;
-const roastEnv = () => ({ ...process.env, ROAST_NO_BROWSER: "1", ROAST_PORT: String(reviewPort) });
+/** Git (roast's and the diff step's) ignores the user's git config. */
+const GIT_ISOLATED = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const roastEnv = () => ({ ...process.env, ...GIT_ISOLATED, ROAST_NO_BROWSER: "1", ROAST_PORT: String(reviewPort) });
 
 /** Starts `roast doc.md` in the background, like Claude Code does, and waits until it serves. */
 async function startRoast(args: string[] = [], file = "doc.md"): Promise<Run> {
@@ -982,6 +986,7 @@ ${NEXT_ROUND}`,
   await codeFile();
   await pdfReview();
   await imageReview();
+  await diffReview();
 
   step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
@@ -1149,6 +1154,278 @@ ${next}`,
   ]) {
     check(`code round 2 output has ${line.slice(0, 40)}…`, said.includes(line), out.stdout);
   }
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- a diff review
+
+const ROTA_MAIN = `import { readFile } from "node:fs/promises";
+
+export async function loadRota(path: string): Promise<string[]> {
+  const text = await readFile(path, "utf8");
+  return text.split(",");
+}
+
+export function nextVolunteer(rota: string[], day: number): string {
+  return rota[day % rota.length];
+}
+`;
+// On the branch: old lines 4-5 go, new lines 4-6 come; line 5 is `if (!text) return [];`.
+const ROTA_BRANCH = `import { readFile } from "node:fs/promises";
+
+export async function loadRota(path: string): Promise<string[]> {
+  const text = await readFile(path, "utf8").catch(() => "");
+  if (!text) return [];
+  return text.split(",").map((name) => name.trim());
+}
+
+export function nextVolunteer(rota: string[], day: number): string | null {
+  if (rota.length === 0) return null;
+  return rota[day % rota.length] ?? null;
+}
+`;
+// The agent's edit after round 1: it rewrites the line you commented on.
+const ROTA_EDITED = ROTA_BRANCH.replace("  if (!text) return [];", '  if (!text) {\n    console.warn(`no rota at ${path}`);\n    return [];\n  }');
+const DATES = `/** Days and times for the lantern walk's rota. */
+
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function dayOf(at: Date): number {
+  return Math.floor(at.getTime() / DAY_MS);
+}
+
+export function sameDay(a: Date, b: Date): boolean {
+  return dayOf(a) === dayOf(b);
+}
+`;
+const AUDIT = `/** One line per change to the rota, for the walk's organisers. */
+export function auditLine(who: string, what: string): string {
+  return \`\${new Date().toISOString()} \${who}: \${what}\`;
+}
+`;
+const DQ = {
+  guard: "  if (!text) return [];", // src/rota.ts new line 5 (an added line), by a gutter click
+  dropped: '  const text = await readFile(path, "utf8");\n  return text.split(",");', // old lines 4-5 (removed), by a gutter drag
+  audit: "export function auditLine", // src/audit.ts line 2 (an added file), by selection
+};
+
+function gitIn(dir: string, ...args: string[]): void {
+  const r = spawnSync(
+    "git",
+    ["-c", "user.name=Roast Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args],
+    { cwd: dir, env: { ...process.env, ...GIT_ISOLATED }, encoding: "utf8" },
+  );
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+}
+
+/** Clicks or drags in a diff's gutter: lines `from`..`to` of one side of one file. */
+async function diffGutter(file: string, side: "old" | "new", from: number, to: number): Promise<void> {
+  await settle();
+  const at = await js<{ a: { x: number; y: number }; b: { x: number; y: number } }>(
+    fn(
+      `(file, side, from, to) => {
+        const root = [...document.querySelectorAll("[data-diff-path]")].find((el) => el.dataset.diffPath === file);
+        // Old side: a removed line. New side: an added or unchanged one.
+        const row = (n) => [...root.querySelectorAll(".diff-row")].find((r) => r.dataset[side] === String(n) && (side === "old") === r.classList.contains("diff-del"));
+        const cell = (n) => row(n).querySelector(".diff-ln");
+        cell(from).scrollIntoView({ block: "center" });
+        const mid = (el) => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+        return { a: mid(cell(from)), b: mid(cell(to)) };
+      }`,
+      file,
+      side,
+      from,
+      to,
+    ),
+  );
+  await mouse("mouseMoved", at.a.x, at.a.y, { button: "none" });
+  await mouse("mousePressed", at.a.x, at.a.y, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 4; i++) await mouse("mouseMoved", at.a.x, at.a.y + ((at.b.y - at.a.y) * i) / 4, { buttons: 1 });
+  await mouse("mouseReleased", at.b.x, at.b.y, { clickCount: 1, buttons: 0 });
+}
+
+const markedRows = () => js<string[]>(`[...document.querySelectorAll(".diff-row.is-marked")].map((r) => (r.closest("[data-diff-path]").dataset.diffPath + ":" + (r.classList.contains("diff-del") ? "old " + r.dataset.old : "new " + r.dataset.new)))`);
+
+/** Saves `<name>-light` and `<name>-dark` at phone width, then back to the desktop size. */
+async function narrowShots(name: string, before = ""): Promise<void> {
+  if (!SHOTS) return;
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 900, deviceScaleFactor: 2, mobile: true });
+  await sleep(300);
+  if (before) await js(before);
+  await themedShots(name);
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await sleep(300);
+}
+
+/**
+ * `roast diff` in a temp git repo: the tab shows the changed files and every
+ * file's diff; comments on a new line, old lines, a selection and a whole
+ * file; Submit; the agent rewrites a commented line; the next `roast diff`
+ * lists that thread under "Code changed", and its link scrolls to the new code.
+ */
+async function diffReview(): Promise<void> {
+  step("15. A diff: comment on new and old lines, a selection and a file, Submit; the agent edits; the thread shows under Code changed");
+  const fileDir = workDir;
+  const repo = tempDir("roast-e2e-repo-");
+  fs.mkdirSync(path.join(repo, "src"));
+  fs.writeFileSync(path.join(repo, "src", "rota.ts"), ROTA_MAIN);
+  fs.writeFileSync(path.join(repo, "src", "dates.ts"), DATES);
+  fs.writeFileSync(path.join(repo, "README.md"), "# Lantern walk\n");
+  gitIn(repo, "init", "-q", "-b", "main");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "initial");
+  gitIn(repo, "switch", "-q", "-c", "feature/rota");
+  fs.writeFileSync(path.join(repo, "src", "rota.ts"), ROTA_BRANCH);
+  fs.mkdirSync(path.join(repo, "src", "lib"));
+  gitIn(repo, "mv", "src/dates.ts", "src/lib/dates.ts");
+  fs.writeFileSync(path.join(repo, "src", "lib", "dates.ts"), DATES.replace("for the lantern walk's rota", "for the walk's rota"));
+  fs.writeFileSync(path.join(repo, "src", "audit.ts"), AUDIT);
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "rota checks");
+  workDir = repo;
+  reviewFile = "diff/feature~rota@main";
+  const name = "feature/rota (changes since main)";
+
+  let run = await startRoast([], "diff");
+  await waitText("the diff review", "feature/rota: changes since main");
+  await waitFor("every file drawn", () => js<boolean>(`document.querySelectorAll("[data-diff-path]").length === 3`));
+  equal(
+    "the file list: status letter, path, counts",
+    await js<string[]>(
+      `[...document.querySelectorAll('nav[aria-label="Changed files"] li')].map((li) => [li.querySelector("[data-change-letter]").textContent, li.querySelector("button").title, li.querySelector('[title$=" removed"]').textContent].join(" "))`,
+    ),
+    ["A src/audit.ts +4", "R src/dates.ts → src/lib/dates.ts +1 −1", "M src/rota.ts +6 −4"],
+  );
+  equal(
+    "old and new numbers on the rota rows",
+    await js<string[]>(`[...document.querySelector('[data-diff-path="src/rota.ts"]').querySelectorAll(".diff-row")].slice(2, 7).map((r) => [...r.querySelectorAll(".diff-ln")].map((c) => c.dataset.ln || "·").join("/") + " " + r.className.match(/diff-(add|del|context)/)[1])`),
+    ["3/3 context", "4/· del", "5/· del", "·/4 add", "·/5 add"],
+  );
+  await waitFor("highlighted sides", () => js<boolean>(`!!document.querySelector('[data-diff-path="src/rota.ts"] .hljs-keyword')`));
+  check("hunk headers drawn", await js<boolean>(`document.querySelector('[data-diff-path="src/rota.ts"] .diff-hunk')?.textContent.startsWith("@@ -1,")`));
+
+  await diffGutter("src/rota.ts", "new", 5, 5);
+  equal("a gutter click marks the added line", await markedRows(), ["src/rota.ts:new 5"]);
+  await type("Log when the file is missing.");
+  await clickButton("Add draft");
+  await diffGutter("src/rota.ts", "old", 4, 5);
+  equal("a drag on removed lines marks the old side", await markedRows(), ["src/rota.ts:old 4", "src/rota.ts:old 5"]);
+  equal("the comment box quotes them", await js<string>(`document.querySelector("div.absolute blockquote")?.textContent ?? ""`), DQ.dropped);
+  await themedShots("diff-1-gutter");
+  await type("Why drop the error here?");
+  await clickButton("Add draft");
+  await selectPassage(DQ.audit, '[data-diff-path="src/audit.ts"] .diff-body');
+  await clickButton("Comment");
+  await type("Call it logAudit?");
+  await clickButton("Add draft");
+  await js(`document.querySelector('[aria-label="Comment on src/lib/dates.ts"]').scrollIntoView({ block: "center" })`);
+  await clickLabelled("Comment on src/lib/dates.ts");
+  await type("Why move this file?");
+  await clickButton("Add draft");
+  await waitFor("four diff threads stored", async () => stored().threads.length === 4 && (await queuedCount()) === 0);
+
+  type DiffAnchor = { path: string; side?: string; startLine: number; endLine: number; quote: string };
+  const anchorOf = (t: StoredThread) => t.anchor as unknown as DiffAnchor;
+  equal(
+    "stored anchors: path, side, lines, and the quote the server read",
+    stored().threads.map((t) => [anchorOf(t).path, anchorOf(t).side ?? null, anchorOf(t).startLine, anchorOf(t).endLine, anchorOf(t).quote]),
+    [
+      ["src/rota.ts", "new", 5, 5, DQ.guard],
+      ["src/rota.ts", "old", 4, 5, DQ.dropped],
+      ["src/audit.ts", "new", 2, 2, "export function auditLine(who: string, what: string): string {"],
+      ["src/lib/dates.ts", null, 0, 0, ""],
+    ],
+  );
+  equal("rows of open threads are marked", await js<number>(`document.querySelectorAll(".diff-row.is-thread").length`), 4);
+  equal(
+    "the panel groups threads by file",
+    await js<string[]>(`[...document.querySelectorAll("aside section h3")].map((h) => h.textContent)`),
+    ["src/audit.ts", "src/lib/dates.ts", "src/rota.ts"],
+  );
+  equal(
+    "open-thread counts in the file list",
+    await js<string[]>(`[...document.querySelectorAll('nav[aria-label="Changed files"] li [title$="open thread"], nav[aria-label="Changed files"] li [title$="open threads"]')].map((s) => s.textContent)`),
+    ["1", "1", "2"],
+  );
+  await themedShots("diff-2-threads");
+  await narrowShots("diff-3-narrow", `document.querySelector("details.diff-filelist").open = true`);
+
+  await clickButton("Submit");
+  let out = await ended(run, "Submit of the diff");
+  const id = (quote: string) => stored().threads.find((t) => anchorOf(t).quote === quote)!.id;
+  const ids = { guard: id(DQ.guard), dropped: id(DQ.dropped), audit: id("export function auditLine(who: string, what: string): string {"), file: id("") };
+  const said = out.stdout.split("\n");
+  check("round 1 names the review", said[0] === "Review of feature/rota (changes since main): round 1 submitted, 4 open threads", said[0]);
+  for (const line of [
+    `[${ids.audit}] src/audit.ts:2 (new): "export function auditLine(who: string, what: string): string {"`,
+    `[${ids.file}] src/lib/dates.ts (whole file)`,
+    `[${ids.dropped}] src/rota.ts:4-5 (old): "const text = await readFile(path, "utf8"); return text.split(",");"`,
+    `[${ids.guard}] src/rota.ts:5 (new): "if (!text) return [];"`,
+  ]) {
+    check(`diff round 1 output has ${line.slice(0, 48)}…`, said.includes(line), out.stdout);
+  }
+  check("the Next line repeats roast diff main", out.stdout.includes("then run `roast diff main` again."), out.stdout);
+
+  roastReply(ids.guard, "Added a warning.", false, name);
+  roastReply(ids.dropped, "readFile's error now turns into an empty rota.", false, name);
+  fs.writeFileSync(path.join(repo, "src", "rota.ts"), ROTA_EDITED);
+  run = await startRoast([], "diff");
+  await waitFor("the Code changed section", () =>
+    js<boolean>(`[...document.querySelectorAll("aside section")].some((s) => s.querySelector("h3")?.textContent.includes("Code changed") && s.innerText.includes(${JSON.stringify(DQ.guard.trim())}))`),
+  );
+  check("the changed card keeps the old place", ((await cardFor(DQ.guard.trim()))?.lines ?? "").includes("was src/rota.ts, line 5 (new)"));
+  check("the old-side thread stays on its lines", (await cardFor("readFile(path"))?.lines === "lines 4–5 (old)", await cardFor("readFile(path"));
+  await js(`window.scrollTo(0, 0)`);
+  await clickButton("Show the code now", DQ.guard.trim());
+  await waitFor("the flash on the new code", () => js<boolean>(`!!document.querySelector('[data-diff-path="src/rota.ts"] .diff-row.is-flash[data-new="5"]')`), 3000);
+  await settle();
+  check(
+    "the link scrolled to the same spot in the new diff",
+    await js<boolean>(`(() => { const r = document.querySelector('[data-diff-path="src/rota.ts"] .diff-row[data-new="5"]'); const b = r.getBoundingClientRect(); return b.top >= 60 && b.bottom <= innerHeight && r.textContent.includes("if (!text) {"); })()`),
+  );
+  await themedShots("diff-4-changed", "aside section");
+
+  // Narrow: a click on a commented row opens its popover; the drawer groups by file and lists Code changed.
+  await setViewport(420, 900);
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("aside") && !!document.querySelector("[data-threads-toggle]")`));
+  const rowPoint = await js<{ x: number; y: number }>(
+    `(() => { const r = document.querySelector('[data-diff-path="src/rota.ts"] .diff-row.diff-del[data-old="4"] .code-text'); r.scrollIntoView({ block: "center" }); const b = r.getBoundingClientRect(); return { x: b.left + 30, y: b.top + 8 }; })()`,
+  );
+  await clickAt(rowPoint.x, rowPoint.y);
+  await waitFor("the diff thread's popover", async () => (await popover())?.id === ids.dropped);
+  await shotHere("diff-5-narrow-popover");
+  await pressKey("Escape");
+  const toggle = (await centreOf("[data-threads-toggle]"))!;
+  await clickAt(toggle.x, toggle.y);
+  await waitFor("the drawer", () => js<boolean>(`!!document.querySelector("[data-drawer]")`));
+  const headings = await js<string[]>(`[...document.querySelectorAll("[data-drawer] section h3")].map((h) => h.textContent)`);
+  check("the drawer groups by file and lists Code changed", headings.includes("src/rota.ts") && headings.some((h) => h.includes("Code changed")), headings);
+  await shotHere("diff-6-narrow-drawer");
+  const link = await js<{ x: number; y: number }>(
+    `(() => { const b = [...document.querySelectorAll("[data-drawer] button")].find((x) => x.textContent.includes("Show the code now")); b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+  );
+  await clickAt(link.x, link.y);
+  await waitFor("the drawer closed", () => js<boolean>(`!document.querySelector("[data-drawer]")`));
+  await waitFor("the changed thread's popover by the new code", async () => (await popover())?.id === ids.guard);
+  check(
+    "the new code is on screen",
+    await js<boolean>(`(() => { const b = document.querySelector('[data-diff-path="src/rota.ts"] .diff-row[data-new="5"]').getBoundingClientRect(); return b.top >= 40 && b.bottom <= innerHeight; })()`),
+  );
+  await shotHere("diff-7-narrow-changed");
+  await pressKey("Escape");
+  await setViewport(1400, 1000);
+  await waitFor("the wide layout", () => js<boolean>(`!!document.querySelector("aside")`));
+
+  await replyTo(DQ.guard.trim(), "Good, thanks.");
+  await waitFor("changes saved", async () => (await queuedCount()) === 0);
+  await clickButton("Submit");
+  out = await ended(run, "Submit of diff round 2");
+  check(
+    "round 2 names the changed thread",
+    out.stdout.split("\n").includes(`[${ids.guard}] changed, was src/rota.ts:5 (new): "if (!text) return [];"`),
+    out.stdout,
+  );
+  workDir = fileDir;
   reviewFile = "doc.md";
 }
 

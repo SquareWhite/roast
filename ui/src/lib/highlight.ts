@@ -73,6 +73,11 @@ export function splitHighlighted(html: string): Piece[][] {
   return lines;
 }
 
+/** True when roast registers a grammar for the language (not "text"). */
+export function canHighlight(language: string | undefined): boolean {
+  return !!language && language !== "text" && !!hljs.getLanguage(language);
+}
+
 /**
  * The lines as coloured pieces, or null to draw them plain: "text", a
  * language roast doesn't register, or output that doesn't match the source

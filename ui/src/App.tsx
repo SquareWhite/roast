@@ -10,8 +10,9 @@ import { submitButton } from "./lib/submit.ts";
 import { anchorFor, locate, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type PopoverPlace, type RectPick } from "./lib/popover.ts";
-import { PagedFileView, TextFileView, fileViewSpans, hasFileView, viewClass } from "./components/FileView.tsx";
+import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, ownsSpans, viewClass } from "./components/FileView.tsx";
 import type { Locate, Located } from "./components/PagedView.tsx";
+import { locateInDiff } from "./components/DiffView.tsx";
 import { CommentBox } from "./components/CommentBox.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
 import { ThreadCard, ThreadsPanel, type ThreadActions } from "./components/ThreadsPanel.tsx";
@@ -57,7 +58,7 @@ export function App() {
 
   // Where each anchored thread sits in this version of the file (null: lost).
   const spans = useMemo(() => {
-    if (r.loaded && hasFileView(r.loaded.kind)) return fileViewSpans(r.loaded.kind, threads);
+    if (r.loaded && ownsSpans(r.loaded.kind)) return fileViewSpans(r.loaded.kind, threads, r.loaded.diff?.files);
     const m = new Map<string, Span | null>();
     if (!r.model) return m;
     for (const t of threads) if (t.anchor) m.set(t.id, locate(r.model, t.anchor));
@@ -96,8 +97,13 @@ export function App() {
 
   // Code: lines picked in the gutter open the comment box straight away.
   const commentOnLines = useCallback((anchor: Anchor, at: DOMRect) => {
-    const hint = anchor.hint as Span;
-    setSel({ anchor, span: { start: hint.start, end: hint.end }, ...popoverAt(at), writing: true });
+    const hint = anchor.hint as Span | undefined; // diffs have none
+    setSel({ anchor, span: { start: hint?.start ?? 0, end: hint?.end ?? 0 }, ...popoverAt(at), writing: true });
+  }, []);
+
+  // Diffs: a text selection in the diff view offers a Comment button for its lines.
+  const offerComment = useCallback((anchor: Anchor, at: DOMRect) => {
+    setSel({ anchor, span: { start: 0, end: 0 }, ...popoverAt(at), writing: false });
   }, []);
 
   useEffect(() => {
@@ -119,6 +125,7 @@ export function App() {
   /** Where a thread sits on screen now, in viewport pixels (null: whole file, lost, or not drawn). */
   const located = (id: string): Located | null => {
     if (paged) return locateRef.current?.(id) ?? null;
+    if (r.loaded?.kind === "diff") return locateInDiff(threads.find((t) => t.id === id) ?? null);
     const root = docRef.current;
     const s = spans.get(id);
     if (!root || !r.model || !s) return null;
@@ -296,7 +303,7 @@ export function App() {
   return (
     <div className="min-h-screen">
       <header ref={headerRef} className="sticky top-0 z-30 border-b border-[var(--line)] bg-[var(--bg)]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-[1240px] items-center gap-2 px-4 py-2.5 sm:gap-3 sm:px-6">
+        <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} items-center gap-2 px-4 py-2.5 sm:gap-3 sm:px-6`}>
           <span className="shrink-0 font-semibold tracking-tight text-[var(--accent)]">roast</span>
           <span className="min-w-0 truncate font-mono text-[0.8rem] text-[var(--ink-soft)]" title={r.loaded?.displayPath}>
             {r.loaded?.displayPath ?? ""}
@@ -326,7 +333,7 @@ export function App() {
           {r.online === false ? "Waiting for roast… The page connects when `roast` is running." : "Loading…"}
         </div>
       ) : (
-        <main className="mx-auto grid max-w-[1240px] gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <main className={`mx-auto grid ${mainWidth(r.loaded.kind)} gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]`}>
           {paged ? (
             <PagedFileView
               loaded={r.loaded}
@@ -356,7 +363,15 @@ export function App() {
                 el.style.cursor = hit ? "pointer" : "";
               }}
             >
-              {r.model && <TextFileView kind={r.loaded.kind} model={r.model} pending={sel?.writing ? sel.anchor : null} onLines={commentOnLines} />}
+              {r.model && (
+                <TextFileView
+                  kind={r.loaded.kind}
+                  model={r.model}
+                  pending={sel?.writing ? sel.anchor : null}
+                  onLines={commentOnLines}
+                  diffView={r.loaded.diff && { diff: r.loaded.diff, session: r.loaded.session, threads, focusId, onFocus: openThread, onSelect: offerComment }}
+                />
+              )}
             </article>
           )}
           {wide && <aside className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pb-8">{panel(pickFromList)}</aside>}
@@ -392,7 +407,7 @@ export function App() {
         <div className="absolute z-40" style={{ top: sel.top, left: sel.left, width: sel.writing ? 320 : undefined }} onMouseUp={(e) => e.stopPropagation()}>
           {sel.writing ? (
             <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3 shadow-xl">
-              <blockquote className="mb-2 line-clamp-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] italic text-[var(--ink-soft)]">{sel.anchor.quote}</blockquote>
+              <blockquote className="mb-2 line-clamp-2 border-l-2 border-[var(--hl-strong)] pl-2 text-[0.78rem] italic text-[var(--ink-soft)]">{sel.anchor.quote || (sel.anchor.path && `${sel.anchor.path} (whole file)`)}</blockquote>
               <CommentBox
                 mode="comment"
                 autoFocus
@@ -452,7 +467,7 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
 
   return (
     <div className="border-t border-[var(--line)] bg-[var(--band)]">
-      <div className="mx-auto flex max-w-[1240px] flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[0.78rem] sm:px-6">
+      <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-[0.78rem] sm:px-6`}>
         {message && (
           <span className={`flex items-center gap-2 font-medium ${tone === "done" ? "text-[var(--ok-ink)]" : "text-[var(--agent)]"}`}>
             {tone === "work" && offline && (
@@ -481,7 +496,7 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
         ))}
       </div>
       {showQueue && queued > 0 && (
-        <ol className="mx-auto max-w-[1240px] list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[0.75rem] text-[var(--ink-soft)] sm:px-6 sm:pl-12">
+        <ol className={`mx-auto ${mainWidth(r.loaded?.kind)} list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[0.75rem] text-[var(--ink-soft)] sm:px-6 sm:pl-12`}>
           {r.queueLines.map((l, i) => (
             <li key={i}>{l}</li>
           ))}

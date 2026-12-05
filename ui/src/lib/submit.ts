@@ -36,7 +36,7 @@ export function submitButton(opts: {
         : drafts > 0
           ? offline
             ? `Sends ${count} when the agent is back`
-            : `Sends ${count}: the agent replies and edits the file`
+            : `Sends ${count}: the agent replies and edits the ${state?.diff ? "code" : "file"}`
           : "Everything's resolved: Submit finishes the review";
   return { label: "Submit", disabled, hint };
 }

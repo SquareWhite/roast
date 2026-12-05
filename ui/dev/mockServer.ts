@@ -11,6 +11,9 @@
 //   /__mock/up?edit=1     back as a new session; edit=1 applies the edited file
 //   /__mock/auto?on=0     stop (or restart) playing the agent on its own
 //   /__mock/reset         back to the seeded review
+//   /__mock/mode?kind=diff   a `roast diff` review instead (kind=file: back to the
+//                         markdown file); starts there with ROAST_MOCK=diff. The
+//                         agent's edit rewrites a commented line (a "Code changed" thread).
 
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -27,6 +30,7 @@ import {
   type SubmitResponse,
   type UpdateThreadRequest,
 } from "../../src/shared/api.ts";
+import { DIFF_HEALTH_PATH, DIFF_LABEL, fillDiffAnchor, mockDiff, reattachDiff, seedDiffState } from "./mockDiff.ts";
 
 const SAMPLE = `# Kiln scheduler: spec
 
@@ -147,7 +151,10 @@ export function roastMock(): Plugin {
   let md = SAMPLE;
   let session = hex(6);
   let rev = 1;
-  let state = seed(md);
+  /** "diff": a `roast diff` review (mockDiff.ts) instead of the markdown file. */
+  let mode: "file" | "diff" = process.env.ROAST_MOCK === "diff" ? "diff" : "file";
+  let diff = mockDiff(1);
+  let state = mode === "diff" ? seedDiffState(diff.files) : seed(md);
   let down = false;
   /** The wait ended (Submit or @agent): changes get 503 until the "process" exits. */
   let ended: "submitted" | "finished" | "asked" | null = null;
@@ -173,6 +180,10 @@ export function roastMock(): Plugin {
   const comeBack = (edit: boolean) => {
     if (edit && !edited) {
       md = editedFile(md);
+      if (mode === "diff") {
+        diff = mockDiff(2);
+        reattachDiff(state, diff.files);
+      }
       edited = true;
     }
     if (ended === "finished") state.finished = false;
@@ -200,7 +211,8 @@ export function roastMock(): Plugin {
     timers.forEach(clearTimeout);
     timers = [];
     md = SAMPLE;
-    state = seed(md);
+    diff = mockDiff(1);
+    state = mode === "diff" ? seedDiffState(diff.files) : seed(md);
     session = hex(6);
     rev = 1;
     down = false;
@@ -249,6 +261,10 @@ export function roastMock(): Plugin {
       else if (what === "up") comeBack(url.searchParams.get("edit") === "1");
       else if (what === "auto") auto = url.searchParams.get("on") !== "0";
       else if (what === "reset") reset();
+      else if (what === "mode") {
+        mode = url.searchParams.get("kind") === "diff" ? "diff" : "file";
+        reset();
+      }
       else return send(res, 404, { error: "unknown mock control" });
       return send(res, 200, { ok: true, session, rev, down, ended, auto });
     }
@@ -260,7 +276,15 @@ export function roastMock(): Plugin {
     }
 
     if (method === "GET" && path === "/api/health") {
-      return send(res, 200, { session, rev, path: "/demo/docs/kiln-spec.md" } satisfies HealthResponse);
+      return send(res, 200, { session, rev, path: mode === "diff" ? DIFF_HEALTH_PATH : "/demo/docs/kiln-spec.md" } satisfies HealthResponse);
+    }
+    if (mode === "diff" && method === "GET" && path === "/api/state") {
+      const body: StateResponse = { session, rev, displayPath: DIFF_LABEL, kind: "diff", text: "", state, diff: { label: DIFF_LABEL, files: diff.files } };
+      return send(res, 200, body);
+    }
+    if (mode === "diff" && method === "GET" && path === "/api/diff/sides") {
+      const sides = diff.sides.get(url.searchParams.get("path") ?? "");
+      return sides ? send(res, 200, sides) : send(res, 404, { error: "binary, too big, or not in this diff" });
     }
     if (method === "GET" && path === "/api/state") {
       return send(res, 200, { session, rev, displayPath: "docs/kiln-spec.md", kind: "markdown", text: md, state } satisfies StateResponse);
@@ -271,7 +295,12 @@ export function roastMock(): Plugin {
     if (method === "POST" && path === "/api/threads") {
       const b = await body<CreateThreadRequest>(req);
       if (typeof b.text !== "string" || !b.text.trim()) return send(res, 400, { error: "text is required" });
-      const thread: Thread = { id: `c_${hex(2)}`, anchor: b.anchor ?? null, state: "open", lost: false, messages: [yourMessage(b.text)] };
+      let anchor = b.anchor ?? null;
+      if (mode === "diff" && anchor) {
+        anchor = fillDiffAnchor(diff.files, anchor); // the server fills quote and context
+        if (!anchor) return send(res, 400, { error: "those lines aren't all in the diff" });
+      }
+      const thread: Thread = { id: `c_${hex(2)}`, anchor, state: "open", lost: false, messages: [yourMessage(b.text)] };
       state.threads.push(thread);
       bump();
       if (thread.messages[0]!.mentionsAgent) endWait("asked");
@@ -296,6 +325,9 @@ export function roastMock(): Plugin {
       const t = find(decodeURIComponent(m[1]!));
       if (!t) return send(res, 404, { error: "no such thread" });
       const b = await body<UpdateThreadRequest>(req);
+      if (mode === "diff" && (b.anchor !== undefined || b.lost !== undefined || "changed" in b)) {
+        return send(res, 400, { error: "roast re-attaches diff threads itself: send only state" });
+      }
       if (b.state) t.state = b.state;
       if (b.anchor) t.anchor = b.anchor;
       if (typeof b.lost === "boolean") t.lost = b.lost;

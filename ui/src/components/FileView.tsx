@@ -1,14 +1,17 @@
 // The reviewed file, drawn by kind. Written for roast. Text kinds (markdown,
 // code) render from their source model (lib/fileModel.ts); PDFs and images
-// render as pages (PagedView, loaded on demand).
+// render as pages (PagedView, loaded on demand); a `roast diff` review renders
+// its files' patches (DiffView) in the text view's place.
 
 import { lazy, Suspense, type MutableRefObject } from "react";
-import type { StateResponse } from "../../../src/shared/api.ts";
+import type { DiffFile, StateResponse } from "../../../src/shared/api.ts";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import type { Span } from "../lib/anchor.ts";
+import { diffSpans } from "../lib/diffModel.ts";
 import type { DocModel } from "../lib/docModel.ts";
-import { CodeView, type LineRange } from "./CodeView.tsx";
+import { CodeView } from "./CodeView.tsx";
+import { DiffView, type DiffViewProps } from "./DiffView.tsx";
 import { Doc } from "./Doc.tsx";
 import type { Locate } from "./PagedView.tsx";
 
@@ -23,16 +26,20 @@ export interface TextFileViewProps {
   /** Unset in a state cached before file kinds existed: markdown. */
   kind: FileKind | undefined;
   model: DocModel;
-  /** The lines the comment being written covers, to mark them. */
-  pending: LineRange | null;
-  /** Code: lines picked in the gutter, and where to put the comment box. */
+  /** The lines the comment being written covers, to mark them. Diffs: its file and side too. */
+  pending: Anchor | null;
+  /** Code and diffs: lines picked in the gutter (diffs: or a file's Comment button), and where to put the comment box. */
   onLines: (anchor: Anchor, at: DOMRect) => void;
+  /** kind "diff": the changed files, the threads, and what a text selection does. */
+  diffView?: Omit<DiffViewProps, "pending" | "onLines">;
 }
 
-export function TextFileView({ kind, model, pending, onLines }: TextFileViewProps) {
+export function TextFileView({ kind, model, pending, onLines, diffView }: TextFileViewProps) {
   switch (kind) {
     case "code":
       return <CodeView model={model} marked={pending} onLines={onLines} />;
+    case "diff":
+      return diffView ? <DiffView {...diffView} pending={pending} onLines={onLines} /> : null;
     default:
       return <Doc model={model} />;
   }
@@ -40,7 +47,13 @@ export function TextFileView({ kind, model, pending, onLines }: TextFileViewProp
 
 /** Classes for the element that holds a text view. */
 export function viewClass(kind: FileKind | undefined): string {
+  if (kind === "diff") return "min-w-0";
   return kind === "code" ? "doc doc-code min-w-0" : "doc min-w-0";
+}
+
+/** The page's width: a diff uses more of a wide screen (its file list sits on the left). */
+export function mainWidth(kind: FileKind | undefined): string {
+  return kind === "diff" ? "max-w-[1680px]" : "max-w-[1240px]";
 }
 
 // --- Paged kinds: PDF and images
@@ -50,12 +63,19 @@ export function hasFileView(kind: FileKind): boolean {
   return kind === "pdf" || kind === "image";
 }
 
+/** True when `fileViewSpans` places this kind's threads (not the text model's quote search). */
+export function ownsSpans(kind: FileKind): boolean {
+  return hasFileView(kind) || kind === "diff";
+}
+
 /**
  * Where each anchored thread sits, for the threads panel's order and its Lost
  * section (null: lost). PDF and images: the re-attach on load sets `lost`, and
- * threads sort by page, then by a marked area's top.
+ * threads sort by page, then by a marked area's top. Diffs: the server
+ * re-attaches; threads sort by file, then line (lib/diffModel.ts).
  */
-export function fileViewSpans(kind: FileKind, threads: readonly Thread[]): Map<string, Span | null> {
+export function fileViewSpans(kind: FileKind, threads: readonly Thread[], files: readonly DiffFile[] = []): Map<string, Span | null> {
+  if (kind === "diff") return diffSpans(threads, files);
   const m = new Map<string, Span | null>();
   if (kind === "pdf" || kind === "image") {
     for (const t of threads) {

@@ -2,6 +2,7 @@
 
 import type {
   CreateThreadRequest,
+  DiffSidesResponse,
   EditMessageRequest,
   HealthResponse,
   ReplyRequest,
@@ -32,6 +33,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 export const getHealth = () => call<HealthResponse>("GET", "/api/health");
 export const getState = () => call<StateResponse>("GET", "/api/state");
+/** A diff review: both sides of one file, for highlighting. */
+export const getDiffSides = (path: string) => call<DiffSidesResponse>("GET", `/api/diff/sides?path=${encodeURIComponent(path)}`);
 
 export const patchThread = (id: string, body: UpdateThreadRequest) =>
   call<OpResult>("PATCH", `/api/threads/${encodeURIComponent(id)}`, body);

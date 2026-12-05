@@ -16,6 +16,8 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/components/ThreadsDrawer.tsx` | `packages/ui/components/AnnotationPanel.tsx` (the mobile panel: backdrop, panel fixed to the right edge, close button), cut down |
 | `ui/src/components/marks/Toolbar.tsx` | `packages/ui/components/ImageAnnotator/Toolbar.tsx` (tool buttons, swatches, undo, icons), cut down; adds box and text tools |
 | `ui/src/components/PagedView.tsx` (stroke input, picture compositing) | `packages/ui/components/ImageAnnotator/Canvas.tsx` and `index.tsx`, adapted onto PDF pages and images |
+| `ui/src/components/DiffBits.tsx` | `packages/ui/utils/fileStatusLetter.ts` and `ChangeTypeLetter`/`DiffCounts` in `packages/ui/components/DiffFileTree.tsx` (status letters, +/− counts), `TruncatedPath` in `packages/review-editor/components/FileRowBits.tsx`, `HeaderTotals.tsx` and `BinaryFileNotice.tsx`, cut down and restyled |
+| `ui/src/lib/gutterDrag.ts` | The gutter pick first written in `ui/src/components/CodeView.tsx` (from `packages/ui/components/CodeSnippetPreview.tsx`), pulled out so the diff view shares it |
 | `src/diff/files.ts` | `packages/core/diff-files.ts` (`parseDiffToFiles`, `countPatchChanges`, `diffHunkLines`), cut down; hunks keep their function-context header |
 | `src/diff/paths.ts` | `packages/core/diff-paths.ts` (`unquoteGitPath`, `parseDiffGitHeader`, the path-line parsers, `isContentlessBinaryPatch`), cut down |
 | `src/diff/anchor.ts` | `packages/ui/utils/codeAnnotationAnchor.ts` (`patchSideLines`, `readAnchor`, `anchorStillMatches`); roast adds moving a thread when the match is unique |

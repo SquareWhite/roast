@@ -29,6 +29,8 @@ test("Submit with drafts: label stays Submit, hint counts the drafts", () => {
   const one = review([thread("c_0001", "open", [msg("m_00000001", "draft")])]);
   assert.equal(submitButton({ ...opts, state: one, offline: true }).hint, "Sends 1 draft when the agent is back");
   assert.equal(submitButton({ ...opts, state: one, offline: true }).label, "Submit");
+  const diff: ReviewState = { ...one, file: "feature~login@main", diff: { target: { kind: "base", ref: "main" }, branch: "feature/login" } };
+  assert.equal(submitButton({ ...opts, state: diff }).hint, "Sends 1 draft: the agent replies and edits the code", "a diff review: the agent edits code");
 });
 
 test("every thread resolved: Submit finishes, label still Submit", () => {

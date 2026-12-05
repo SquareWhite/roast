@@ -3,12 +3,14 @@
 // Plannotator's packages/ui/components/AnnotationPanel.tsx.
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Clock, FileText, Pencil, RotateCcw, Trash2, Unlink, MessageSquarePlus, X } from "lucide-react";
+import { Check, ChevronRight, Clock, FileDiff, FileText, Pencil, RotateCcw, Trash2, Unlink, MessageSquarePlus, X } from "lucide-react";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
 import { lineLabel, type Span } from "../lib/anchor.ts";
+import { diffWhere, groupByFile } from "../lib/diffModel.ts";
 import { pageLabel } from "../lib/pages.ts";
 import { CommentBox } from "./CommentBox.tsx";
+import { ShowCurrentCode } from "./DiffView.tsx";
 
 export interface ThreadActions {
   createWhole: (text: string) => void;
@@ -58,7 +60,8 @@ function MessageText({ text }: { text: string }) {
   );
 }
 
-function whereLabel(anchor: Anchor, kind: FileKind | undefined): string {
+function whereLabel(anchor: Anchor, kind: FileKind | undefined, lost = false): string {
+  if (kind === "diff") return diffWhere(anchor, lost); // a lost or changed card isn't under its file's heading
   return anchor.page !== undefined ? pageLabel(anchor, kind) : lineLabel(anchor);
 }
 
@@ -159,13 +162,14 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
   const header = t.anchor ? (
     <div className="min-w-0 flex-1">
       <blockquote className={`line-clamp-2 border-l-2 pl-2 text-[0.8rem] italic ${lost ? "border-[var(--muted)] text-[var(--muted)]" : "border-[var(--hl-strong)] text-[var(--ink-soft)]"}`}>
-        {t.anchor.quote || (t.anchor.rect ? <span className="not-italic">Marked area</span> : "")}
+        {t.anchor.quote || (t.anchor.rect ? <span className="not-italic">Marked area</span> : kind === "diff" ? <span className="not-italic">Whole file</span> : "")}
       </blockquote>
-      <div className="mt-0.5 text-[0.68rem] text-[var(--muted)]">{lost ? `was ${whereLabel(t.anchor, kind)}` : whereLabel(t.anchor, kind)}</div>
+      <div className="mt-0.5 text-[0.68rem] text-[var(--muted)]">{lost ? `was ${whereLabel(t.anchor, kind, true)}` : whereLabel(t.anchor, kind)}</div>
+      {kind === "diff" && t.changed && !t.lost && <ShowCurrentCode anchor={t.anchor} onPick={() => onFocus(t.id)} />}
     </div>
   ) : (
     <div className="flex flex-1 items-center gap-1.5 text-[0.78rem] font-medium text-[var(--ink-soft)]">
-      <FileText size={13} /> Whole file
+      <FileText size={13} /> {kind === "diff" ? "Whole review" : "Whole file"}
     </div>
   );
 
@@ -289,7 +293,10 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
   const placed = threads
     .filter((t) => t.anchor !== null && spans.get(t.id))
     .sort((a, b) => spans.get(a.id)!.start - spans.get(b.id)!.start);
-  const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id));
+  // Diffs: a thread whose lines the agent rewrote is "changed", listed apart from lost ones.
+  const changed = threads.filter((t) => t.anchor !== null && t.changed && !t.lost && !spans.get(t.id));
+  const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id) && !changed.includes(t));
+  const wholeLabel = kind === "diff" ? "whole review" : "whole file";
   const openCount = threads.filter((t) => t.state === "open").length;
   const card = (t: Thread) => (
     <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} />
@@ -307,7 +314,7 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
       {writing ? (
         <div className="rounded-lg border border-[var(--line)] bg-[var(--surface)] p-3">
           <div className="mb-2 flex items-center gap-1.5 text-[0.78rem] font-medium text-[var(--ink-soft)]">
-            <FileText size={13} /> Whole file
+            <FileText size={13} /> {kind === "diff" ? "Whole review" : "Whole file"}
           </div>
           <CommentBox
             mode="comment"
@@ -326,23 +333,47 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
           onClick={() => setWriting(true)}
           className="flex w-full items-center gap-2 rounded-lg border border-dashed border-[var(--line)] px-3 py-2 text-[0.8rem] text-[var(--ink-soft)] hover:border-[var(--ink-soft)]"
         >
-          <MessageSquarePlus size={14} /> Comment on the whole file
+          <MessageSquarePlus size={14} /> Comment on the {wholeLabel}
         </button>
       )}
 
       {threads.length === 0 && (
         <p className="px-1 text-[0.8rem] leading-relaxed text-[var(--muted)]">
-          {kind === "image" ? "Draw on the image to comment on an area." : kind === "pdf" ? "Select text, or mark an area, to comment on it." : "Select any passage in the file to comment on it."}
+          {kind === "image"
+            ? "Draw on the image to comment on an area."
+            : kind === "pdf"
+              ? "Select text, or mark an area, to comment on it."
+              : kind === "diff"
+                ? "Click or drag line numbers, or select code, to comment on lines. Comment on file covers a whole file."
+                : "Select any passage in the file to comment on it."}
         </p>
       )}
 
       {whole.map(card)}
-      {placed.map(card)}
+      {kind === "diff"
+        ? groupByFile(placed).map((g) => (
+            <section key={g.path} className="space-y-3 pt-1">
+              <h3 className="truncate font-mono text-[0.72rem] font-medium text-[var(--ink-soft)]" title={g.path}>
+                {g.path}
+              </h3>
+              {g.threads.map(card)}
+            </section>
+          ))
+        : placed.map(card)}
+
+      {changed.length > 0 && (
+        <section className="space-y-3 pt-2">
+          <h3 className="flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-wider text-[var(--agent)]">
+            <FileDiff size={12} /> Code changed · lines rewritten
+          </h3>
+          {changed.map(card)}
+        </section>
+      )}
 
       {lost.length > 0 && (
         <section className="space-y-3 pt-2">
           <h3 className="flex items-center gap-1.5 text-[0.75rem] font-semibold uppercase tracking-wider text-[var(--muted)]">
-            <Unlink size={12} /> Lost · passage no longer in the file
+            <Unlink size={12} /> {kind === "diff" ? "Lost · file no longer in the diff" : "Lost · passage no longer in the file"}
           </h3>
           {lost.map(card)}
         </section>
