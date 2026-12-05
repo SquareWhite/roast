@@ -1,0 +1,257 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { ReviewState, Thread } from "../src/shared/types.ts";
+import { canSubmit } from "../src/shared/api.ts";
+import {
+  applyOps,
+  endsWait,
+  enqueue,
+  flushQueue,
+  HttpError,
+  loadQueue,
+  retargetQueued,
+  saveQueue,
+  type KeyValueStore,
+  type Op,
+  type OpResult,
+} from "../ui/src/lib/queue.ts";
+import { buildDocModel } from "../ui/src/lib/docModel.ts";
+import { anchorFor, findQuote } from "../ui/src/lib/anchor.ts";
+
+const AT = "2026-01-01T00:00:00Z";
+
+function base(threads: Thread[] = []): ReviewState {
+  return { version: 1, file: "spec.md", round: 1, finished: false, threads };
+}
+
+const sentThread: Thread = {
+  id: "c_aaaa",
+  anchor: null,
+  state: "open",
+  lost: false,
+  messages: [{ id: "m_aaaaaaaa", author: "you", text: "Hi", createdAt: AT, status: "sent", mentionsAgent: false, round: 1 }],
+};
+
+const create = (n: number, text: string): Op => ({
+  kind: "create",
+  opId: `o${n}`,
+  threadId: `tmp_c${n}`,
+  messageId: `tmp_m${n}`,
+  anchor: null,
+  text,
+  at: AT,
+});
+
+test("queued ops show as if they had gone through", () => {
+  let ops: Op[] = [];
+  ops = enqueue(ops, create(1, "A draft"));
+  ops = enqueue(ops, create(2, "@agent quick question"));
+  ops = enqueue(ops, { kind: "update", opId: "o3", threadId: "c_aaaa", body: { state: "resolved" } });
+  const view = applyOps(base([sentThread]), ops);
+  assert.equal(view.state.threads.length, 3);
+  assert.equal(view.state.threads[0]!.state, "resolved");
+  assert.equal(view.state.threads[1]!.messages[0]!.status, "draft");
+  assert.equal(view.state.threads[2]!.messages[0]!.status, "sent");
+  assert.equal(view.state.threads[2]!.messages[0]!.mentionsAgent, true);
+  assert.ok(view.pending.has("tmp_c1") && view.pending.has("c_aaaa"));
+  assert.equal(canSubmit(view.state), true);
+});
+
+test("editing or deleting a queued message changes the queue instead of adding to it", () => {
+  let ops: Op[] = [create(1, "First")];
+  ops = enqueue(ops, { kind: "reply", opId: "o2", threadId: "tmp_c1", messageId: "tmp_m2", text: "Second", at: AT });
+  ops = enqueue(ops, { kind: "edit", opId: "o3", messageId: "tmp_m1", text: "First, edited" });
+  assert.equal(ops.length, 2);
+  assert.equal((ops[0] as { text: string }).text, "First, edited");
+  // Deleting the thread's first queued message drops everything for that thread.
+  ops = enqueue(ops, { kind: "delete", opId: "o4", messageId: "tmp_m1" });
+  assert.deepEqual(ops, []);
+});
+
+test("a queued Submit sends drafts in the view, or finishes when all is resolved", () => {
+  const resolved: Thread = { ...sentThread, state: "resolved" };
+  const view = applyOps(base([resolved]), [{ kind: "submit", opId: "o1" }]);
+  assert.equal(view.state.finished, true);
+  assert.equal(view.submitQueued, true);
+  const withDraft = applyOps(base(), [create(1, "draft"), { kind: "submit", opId: "o2" }]);
+  assert.equal(withDraft.state.threads[0]!.messages[0]!.status, "sent");
+  assert.equal(withDraft.state.finished, false);
+});
+
+function fakeServer() {
+  let n = 0;
+  const seen: Op[] = [];
+  const send = async (op: Op): Promise<OpResult> => {
+    seen.push(op);
+    if (op.kind === "create") {
+      n++;
+      const thread: Thread = {
+        id: `c_000${n}`,
+        anchor: op.anchor,
+        state: "open",
+        lost: false,
+        messages: [{ id: `m_0000000${n}`, author: "you", text: op.text, createdAt: AT, status: "draft", mentionsAgent: false }],
+      };
+      return { rev: n, thread };
+    }
+    if (op.kind === "submit") return { rev: 99, outcome: "submitted" };
+    return { rev: n, thread: null };
+  };
+  return { send, seen };
+}
+
+test("replay goes in order and swaps temporary ids for the server's", async () => {
+  const { send, seen } = fakeServer();
+  const ops: Op[] = [
+    create(1, "First"),
+    { kind: "reply", opId: "o2", threadId: "tmp_c1", messageId: "tmp_m2", text: "More", at: AT },
+    { kind: "update", opId: "o3", threadId: "tmp_c1", body: { state: "resolved" } },
+    { kind: "submit", opId: "o4" },
+  ];
+  let queue = ops;
+  const progress: number[] = [];
+  const res = await flushQueue(
+    () => queue,
+    (rest) => {
+      queue = rest;
+      progress.push(rest.length);
+    },
+    send,
+  );
+  assert.equal(res.sent, 4);
+  assert.deepEqual(queue, []);
+  assert.equal(res.offline, false);
+  assert.equal(res.submitOutcome, "submitted");
+  assert.deepEqual(progress, [3, 2, 1, 0]);
+  assert.deepEqual(seen.map((o) => o.kind), ["create", "reply", "update", "submit"]);
+  assert.equal((seen[1] as { threadId: string }).threadId, "c_0001");
+  assert.equal((seen[2] as { threadId: string }).threadId, "c_0001");
+});
+
+test("a network failure stops replay and keeps the rest; a 4xx drops only that op", async () => {
+  let calls = 0;
+  const send = async (op: Op): Promise<OpResult> => {
+    calls++;
+    if (op.opId === "o1") throw new HttpError(409, "nothing to send");
+    if (op.opId === "o3") throw new TypeError("Failed to fetch");
+    return { rev: 1, thread: null };
+  };
+  const ops: Op[] = [
+    { kind: "submit", opId: "o1" },
+    { kind: "update", opId: "o2", threadId: "c_aaaa", body: { state: "open" } },
+    { kind: "update", opId: "o3", threadId: "c_aaaa", body: { state: "resolved" } },
+    { kind: "submit", opId: "o4" },
+  ];
+  let queue = ops;
+  const res = await flushQueue(() => queue, (rest) => (queue = rest), send);
+  assert.equal(calls, 3);
+  assert.equal(res.offline, true);
+  assert.deepEqual(res.refused.map((r) => [r.op.opId, r.reason]), [["o1", "nothing to send"]]);
+  assert.deepEqual(queue.map((o) => o.opId), ["o3", "o4"]);
+});
+
+test("ops queued while a request is in flight are kept and remapped", async () => {
+  let queue: Op[] = [create(1, "First")];
+  const send = async (op: Op): Promise<OpResult> => {
+    if (op.kind === "create") {
+      // You reply to the new thread while its create is on the wire.
+      queue = enqueue(queue, { kind: "reply", opId: "o2", threadId: "tmp_c1", messageId: "tmp_m2", text: "Also", at: AT });
+      return {
+        rev: 1,
+        thread: {
+          id: "c_0001",
+          anchor: null,
+          state: "open",
+          lost: false,
+          messages: [{ id: "m_00000001", author: "you", text: "First", createdAt: AT, status: "draft", mentionsAgent: false }],
+        },
+      };
+    }
+    assert.equal((op as { threadId: string }).threadId, "c_0001");
+    return { rev: 2, thread: null };
+  };
+  const res = await flushQueue(() => queue, (rest) => (queue = rest), send);
+  assert.equal(res.sent, 2);
+  assert.deepEqual(queue, []);
+});
+
+test("the queue survives a reload, and a broken store doesn't throw", () => {
+  const data = new Map<string, string>();
+  const store: KeyValueStore = {
+    getItem: (k) => data.get(k) ?? null,
+    setItem: (k, v) => void data.set(k, v),
+    removeItem: (k) => void data.delete(k),
+  };
+  const ops = [create(1, "Keep me")];
+  saveQueue(store, "q", ops);
+  assert.deepEqual(loadQueue(store, "q"), ops);
+  saveQueue(store, "q", []);
+  assert.equal(data.has("q"), false);
+
+  const broken: KeyValueStore = {
+    getItem: () => {
+      throw new Error("blocked");
+    },
+    setItem: () => {
+      throw new Error("full");
+    },
+    removeItem: () => {
+      throw new Error("blocked");
+    },
+  };
+  assert.doesNotThrow(() => saveQueue(broken, "q", ops));
+  assert.deepEqual(loadQueue(broken, "q"), []);
+  data.set("bad", "{not json");
+  assert.deepEqual(loadQueue(store, "bad"), []);
+});
+
+test("replay stops after an op that ends the wait (Submit or @agent)", async () => {
+  const sent: string[] = [];
+  const send = async (op: Op): Promise<OpResult> => {
+    sent.push(op.opId);
+    if (op.kind === "create") {
+      const thread: Thread = {
+        id: "c_0001",
+        anchor: null,
+        state: "open",
+        lost: false,
+        messages: [{ id: "m_00000001", author: "you", text: op.text, createdAt: AT, status: "sent", mentionsAgent: true }],
+      };
+      return { rev: 1, thread };
+    }
+    return { rev: 2, thread: null };
+  };
+  let queue: Op[] = [
+    { kind: "update", opId: "o0", threadId: "c_aaaa", body: { state: "resolved" } },
+    create(1, "@agent is this right?"),
+    { kind: "submit", opId: "o2" },
+  ];
+  const res = await flushQueue(() => queue, (rest) => (queue = rest), send);
+  assert.equal(res.waitEnded, true);
+  assert.deepEqual(sent, ["o0", "o1"]);
+  assert.deepEqual(queue.map((o) => o.opId), ["o2"]);
+  assert.equal(endsWait({ kind: "edit", opId: "x", messageId: "m_1", text: "now @agent" }), true);
+  assert.equal(endsWait({ kind: "edit", opId: "x", messageId: "m_1", text: "still a draft" }), false);
+});
+
+test("an edit that adds @agent shows the draft as sent", () => {
+  const draft: Thread = {
+    ...sentThread,
+    messages: [{ id: "m_bbbbbbbb", author: "you", text: "Hm", createdAt: AT, status: "draft", mentionsAgent: false }],
+  };
+  const view = applyOps(base([draft]), [{ kind: "edit", opId: "o1", messageId: "m_bbbbbbbb", text: "Hm @agent?" }]);
+  const m = view.state.threads[0]!.messages[0]!;
+  assert.equal(m.status, "sent");
+  assert.equal(m.mentionsAgent, true);
+});
+
+test("queued comments are pointed at the new version of the file before replay", () => {
+  const v1 = buildDocModel("Intro.\n\nThe kiln runs hot.");
+  const span = findQuote(v1, "runs hot")[0]!;
+  const op: Op = { kind: "create", opId: "o1", threadId: "tmp_c1", messageId: "tmp_m1", anchor: anchorFor(v1, span.start, span.end), text: "Too vague", at: AT };
+  const v2 = buildDocModel("Intro.\n\nNew paragraph.\n\nThe kiln runs hot.");
+  const [moved] = retargetQueued(v2, [op]);
+  assert.equal(moved!.kind === "create" && moved!.anchor?.startLine, 5);
+  // Gone from the file: left as it was.
+  assert.deepEqual(retargetQueued(buildDocModel("Intro."), [op]), [op]);
+});

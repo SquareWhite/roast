@@ -1,0 +1,243 @@
+// The tab's link to the server: polling, the outbox, and re-attaching threads.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Anchor } from "../../src/shared/types.ts";
+import type { StateResponse } from "../../src/shared/api.ts";
+import { buildDocModel, type DocModel } from "./lib/docModel.ts";
+import { reanchor } from "./lib/anchor.ts";
+import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
+import {
+  applyOps,
+  describeOp,
+  enqueue,
+  flushQueue,
+  HttpError,
+  loadQueue,
+  retargetQueued,
+  saveQueue,
+  tempId,
+  type KeyValueStore,
+  type Op,
+  type QueuedView,
+} from "./lib/queue.ts";
+
+const POLL_MS = 1000;
+
+function storage(): KeyValueStore | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+// The port is derived from the reviewed file's path, so the host names the review.
+const KEY = `roast:${location.host}`;
+const QUEUE_KEY = `${KEY}:queue`;
+const STATE_KEY = `${KEY}:state`;
+
+function loadCachedState(): StateResponse | null {
+  try {
+    const raw = storage()?.getItem(STATE_KEY);
+    return raw ? (JSON.parse(raw) as StateResponse) : null;
+  } catch {
+    return null;
+  }
+}
+
+function cacheState(s: StateResponse) {
+  try {
+    storage()?.setItem(STATE_KEY, JSON.stringify(s));
+  } catch {
+    // Storage full or blocked: the tab still works, it just won't remember after a reload.
+  }
+}
+
+export type Outcome = "submitted" | "finished" | null;
+
+export interface Review {
+  loaded: StateResponse | null;
+  model: DocModel | null;
+  view: QueuedView | null;
+  /** null until the first health check answers or fails. */
+  online: boolean | null;
+  queue: Op[];
+  queueLines: string[];
+  outcome: Outcome;
+  notices: string[];
+  dismissNotice: (i: number) => void;
+  createThread: (anchor: Anchor | null, text: string) => string;
+  reply: (threadId: string, text: string) => void;
+  setThreadState: (threadId: string, state: "open" | "resolved") => void;
+  editMessage: (messageId: string, text: string) => void;
+  deleteMessage: (messageId: string) => void;
+  submit: () => void;
+}
+
+export function useReview(): Review {
+  const [loaded, setLoaded] = useState<StateResponse | null>(loadCachedState);
+  const [online, setOnline] = useState<boolean | null>(null);
+  const [queue, setQueueState] = useState<Op[]>(() => loadQueue(storage(), QUEUE_KEY));
+  const [outcome, setOutcome] = useState<Outcome>(null);
+  const [notices, setNotices] = useState<string[]>([]);
+
+  const loadedRef = useRef(loaded);
+  const queueRef = useRef(queue);
+  const busyRef = useRef(false);
+  const againRef = useRef(false);
+  /** Re-anchor patches already sent this session, so a server that stores them differently can't make us loop. */
+  const sentPatches = useRef(new Set<string>());
+  /** The session whose wait ended (Submit, @agent, or it answered a change with 503). */
+  const endedSession = useRef<string | null>(null);
+
+  const setQueue = useCallback((ops: Op[]) => {
+    queueRef.current = ops;
+    saveQueue(storage(), QUEUE_KEY, ops);
+    setQueueState(ops);
+  }, []);
+
+  const modelCache = useRef<{ md: string; model: DocModel } | null>(null);
+  const modelFor = (md: string) => {
+    if (modelCache.current?.md !== md) modelCache.current = { md, model: buildDocModel(md) };
+    return modelCache.current.model;
+  };
+
+  const accept = useCallback((s: StateResponse) => {
+    loadedRef.current = s;
+    setLoaded(s);
+    cacheState(s);
+  }, []);
+
+  /** Fetch the state, re-attach threads to this version of the file, record what moved. */
+  const load = useCallback(async () => {
+    let s = await getState();
+    const model = modelFor(s.markdown);
+    const patches = (endedSession.current === s.session ? [] : reanchor(model, s.state.threads)).filter((p) => {
+      const key = `${s.session}:${JSON.stringify(p)}`;
+      if (sentPatches.current.has(key)) return false;
+      sentPatches.current.add(key);
+      return true;
+    });
+    if (patches.length > 0) {
+      for (const p of patches) {
+        try {
+          await patchThread(p.id, { anchor: p.anchor, lost: p.lost });
+        } catch (err) {
+          // 503: the wait ended. The next session re-attaches again.
+          if (!(err instanceof HttpError) || err.status >= 500) break;
+        }
+      }
+      s = await getState();
+    }
+    accept(s);
+  }, [accept]);
+
+  const step = useCallback(async () => {
+    let health;
+    try {
+      health = await getHealth();
+    } catch {
+      setOnline(false);
+      return;
+    }
+    const cur = loadedRef.current;
+    const fresh = !cur || cur.session !== health.session;
+    let mustLoad = fresh || cur.rev !== health.rev;
+    // A session whose wait has ended still answers reads but refuses changes
+    // (503) until it exits: the agent is working. Hold changes for the next one.
+    const ended = endedSession.current === health.session;
+    setOnline(!ended);
+    if (cur && fresh) setOutcome(null);
+
+    if (!ended && queueRef.current.length > 0) {
+      // A new session may bring a new version of the file: re-attach threads
+      // and point queued comments at it first, so a replayed Submit (which
+      // ends the wait) hands the agent today's line numbers.
+      if (fresh) {
+        try {
+          await load();
+        } catch {
+          setOnline(false);
+          return;
+        }
+        if (modelCache.current) setQueue(retargetQueued(modelCache.current.model, queueRef.current));
+      }
+      const res = await flushQueue(() => queueRef.current, setQueue, sendOp);
+      if (res.sent > 0) mustLoad = true;
+      if (res.submitOutcome) setOutcome(res.submitOutcome);
+      if (res.refused.length > 0) {
+        setNotices((n) => [...n, ...res.refused.map((r) => `Not sent — ${describeOp(r.op)}: ${r.reason}`)]);
+        mustLoad = true;
+      }
+      if (res.offline || res.waitEnded) {
+        endedSession.current = health.session;
+        setOnline(false);
+      }
+    }
+
+    if (mustLoad) {
+      try {
+        await load();
+      } catch {
+        setOnline(false);
+      }
+    }
+  }, [load, setQueue]);
+
+  /** Run a step now, or right after the one in flight. */
+  const kick = useCallback(() => {
+    if (busyRef.current) {
+      againRef.current = true;
+      return;
+    }
+    busyRef.current = true;
+    void (async () => {
+      do {
+        againRef.current = false;
+        await step();
+      } while (againRef.current);
+      busyRef.current = false;
+    })();
+  }, [step]);
+
+  useEffect(() => {
+    kick();
+    const t = setInterval(kick, POLL_MS);
+    return () => clearInterval(t);
+  }, [kick]);
+
+  const push = useCallback(
+    (op: Op) => {
+      setQueue(enqueue(queueRef.current, op));
+      kick();
+    },
+    [kick, setQueue],
+  );
+
+  const now = () => new Date().toISOString();
+
+  const model = useMemo(() => (loaded ? modelFor(loaded.markdown) : null), [loaded]);
+  const view = useMemo(() => (loaded ? applyOps(loaded.state, queue) : null), [loaded, queue]);
+
+  return {
+    loaded,
+    model,
+    view,
+    online,
+    queue,
+    queueLines: queue.map(describeOp),
+    outcome,
+    notices,
+    dismissNotice: (i) => setNotices((n) => n.filter((_, k) => k !== i)),
+    createThread: (anchor, text) => {
+      const threadId = tempId("c");
+      push({ kind: "create", opId: tempId("o"), threadId, messageId: tempId("m"), anchor, text, at: now() });
+      return threadId;
+    },
+    reply: (threadId, text) => push({ kind: "reply", opId: tempId("o"), threadId, messageId: tempId("m"), text, at: now() }),
+    setThreadState: (threadId, state) => push({ kind: "update", opId: tempId("o"), threadId, body: { state } }),
+    editMessage: (messageId, text) => push({ kind: "edit", opId: tempId("o"), messageId, text }),
+    deleteMessage: (messageId) => push({ kind: "delete", opId: tempId("o"), messageId }),
+    submit: () => push({ kind: "submit", opId: tempId("o") }),
+  };
+}
