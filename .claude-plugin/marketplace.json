@@ -1,0 +1,12 @@
+{
+  "name": "roast",
+  "description": "roast: a review loop for agent-made files.",
+  "owner": { "name": "SquareWhite" },
+  "plugins": [
+    {
+      "name": "roast",
+      "source": "./plugin",
+      "description": "Review agent-made markdown in your browser: comment on passages, the agent replies in place and edits the file, round after round."
+    }
+  ]
+}

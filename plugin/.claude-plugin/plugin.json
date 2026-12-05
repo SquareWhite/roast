@@ -1,0 +1,8 @@
+{
+  "name": "roast",
+  "description": "Review agent-made markdown in your browser: comment on passages, the agent replies in place and edits the file, round after round.",
+  "author": { "name": "SquareWhite" },
+  "homepage": "https://github.com/SquareWhite/roast",
+  "repository": "https://github.com/SquareWhite/roast",
+  "keywords": ["review", "markdown", "comments"]
+}

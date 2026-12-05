@@ -1,0 +1,7 @@
+#!/usr/bin/env node
+// `roast` on the Bash tool's PATH while the plugin is enabled: runs the bundled CLI.
+if (Number(process.versions.node.split(".")[0]) < 22) {
+  process.stderr.write(`roast: needs Node.js 22 or later, found ${process.version}\n`);
+  process.exit(1);
+}
+import("../lib/cli.mjs");

@@ -45,4 +45,5 @@ What roast is and why: [PRD.md](PRD.md). The data model and the HTTP contract be
 - [ ] `npm run typecheck`
 - [ ] `npm test`
 - [ ] `npm run build`
+- [ ] CLI, server or tab changed: `npm run build:plugin` and commit `plugin/lib/` (the plugin ships that build).
 - [ ] Merge with `git merge --no-ff`.
