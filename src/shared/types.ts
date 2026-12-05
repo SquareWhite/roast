@@ -6,6 +6,16 @@ export const STATE_VERSION = 1;
 
 export type Author = "you" | "agent";
 
+/** Diffs: which side of a file's diff a line comment counts on. "old" = the base, "new" = the file as it is now. */
+export type DiffSide = "old" | "new";
+
+/** What `roast diff` compares. Saved with the review so the next round compares the same thing. */
+export type DiffTarget =
+  | { kind: "base"; ref: string } // merge-base(ref, HEAD) to the working tree, untracked included
+  | { kind: "uncommitted" } // HEAD to the working tree, untracked included
+  | { kind: "staged" } // HEAD to the index
+  | { kind: "pr"; url: string; ref: string }; // a checked-out GitHub PR: like "base" with the PR's base branch
+
 /** A box on a PDF page or an image, as fractions (0-1) of the page's width and height from its top-left corner. */
 export interface Rect {
   x: number;
@@ -31,6 +41,17 @@ export interface Anchor {
    * The agent opens it to see what you marked.
    */
   picture?: string;
+  /**
+   * Diffs: the repo-relative path (the old path for a deleted file). For a
+   * diff, `quote` holds the exact anchored lines joined by "\n" ("" for a
+   * whole-file comment), and startLine/endLine count on `side` (0 for a
+   * whole-file comment).
+   */
+  path?: string;
+  /** Diffs, line comments: the side the lines count on. */
+  side?: DiffSide;
+  /** Diffs, line comments: up to two lines before and after on the same side; null outside the hunk. */
+  context?: { before: (string | null)[]; after: (string | null)[] };
   /** Opaque data the tab uses to restore the exact highlight. The CLI and server never read it. */
   hint?: unknown;
 }
@@ -63,13 +84,21 @@ export interface Thread {
   resolvedBy?: Author;
   /** The tab couldn't find the anchor's quote in the current file. The thread keeps its old anchor. */
   lost: boolean;
+  /**
+   * Diffs only: the file is still in the diff but the commented lines are gone
+   * (usually the agent rewrote them). The thread keeps its old anchor; the tab
+   * lists it under "Code changed". Set by the server on each `roast diff`.
+   */
+  changed?: boolean;
   messages: Message[];
 }
 
 export interface ReviewState {
   version: typeof STATE_VERSION;
-  /** Basename of the reviewed file. */
+  /** Basename of the reviewed file. For a diff: the review's name, e.g. `feature~login@main`. */
   file: string;
+  /** Diffs only: what to compare, and on which branch (a short commit when detached). */
+  diff?: { target: DiffTarget; branch: string };
   /**
    * The round in progress, from 1. Submit closes it: every draft is sent with
    * this round number, the agent gets the round's output, and `round` goes up by one.

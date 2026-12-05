@@ -37,9 +37,39 @@ export interface StateResponse {
   kind: FileKind;
   /** Code only: the language for syntax highlighting. */
   language?: string;
-  /** Text kinds (markdown, code): the current file contents. PDF and images: "" (fetch `GET /api/file`). */
+  /** Text kinds (markdown, code): the current file contents. PDF, images and diffs: "" (fetch `GET /api/file`, or see `diff`). */
   text: string;
   state: ReviewState;
+  /** kind "diff" only: what's reviewed (e.g. "feature/login: changes since main") and the changed files. */
+  diff?: { label: string; files: DiffFile[] };
+}
+
+/** One file in a `roast diff` review. */
+export interface DiffFile {
+  path: string;
+  /** Renames: the path before. */
+  oldPath?: string;
+  status: "added" | "deleted" | "renamed" | "modified";
+  additions: number;
+  deletions: number;
+  /** This file's part of the unified diff, from its `diff --git` line. "" when binary. */
+  patch: string;
+  binary: boolean;
+  /** For highlighting, as in `fileKinds.ts`. */
+  language?: string;
+}
+
+/**
+ * GET /api/diff/sides?path=<path>: both sides of one file in full, for
+ * highlighting across hunks. null for a side that doesn't exist (added or
+ * deleted file). 404 when binary or over 1 MB.
+ *
+ * For diffs the server re-attaches threads when `roast diff` starts; the tab
+ * never PATCHes `anchor`, `lost` or `changed` on a diff review.
+ */
+export interface DiffSidesResponse {
+  old: string | null;
+  new: string | null;
 }
 
 /** GET /api/file: the reviewed file's raw bytes, with its content type. For PDF and images. */

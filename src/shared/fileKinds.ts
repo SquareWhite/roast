@@ -1,6 +1,7 @@
 // Which files roast can review, and how the tab shows each kind.
 
-export type FileKind = "markdown" | "code" | "pdf" | "image";
+/** "diff" is a `roast diff` review of a set of changes; `fileTypeFor` never returns it. */
+export type FileKind = "markdown" | "code" | "pdf" | "image" | "diff";
 
 export interface FileType {
   kind: FileKind;
