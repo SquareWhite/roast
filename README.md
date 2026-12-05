@@ -28,6 +28,7 @@ Ask the agent to write a doc, then say "roast it" (or "let me review spec.md"). 
 - Tag **@agent** in a comment to ask a quick question: the answer shows up under it within a minute, and the file stays as it is.
 - On **Submit**, the agent replies under every comment and edits the file. The same tab picks up the new version, with each thread still on its passage.
 - Resolve the threads you're happy with. Submit with every thread resolved and the agent carries on with its task.
+- Too many old threads? **Clear resolved** in the threads list deletes the resolved ones for good. Open threads and drafts stay.
 
 ### What roast opens
 

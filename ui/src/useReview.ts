@@ -87,6 +87,8 @@ export interface Review {
   editMessage: (messageId: string, text: string) => void;
   deleteMessage: (messageId: string) => void;
   submit: () => void;
+  /** Clear resolved: deletes these threads for good, those still resolved with no drafts once it goes out. */
+  clearResolved: (threadIds: string[]) => void;
   /** The id a thread goes by now: the server's, once it replaced the temporary one `id`; else `id`. */
   currentId: (id: string) => string;
 }
@@ -328,6 +330,9 @@ export function useReview(): Review {
     editMessage: (messageId, text) => push({ kind: "edit", opId: tempId("o"), messageId, text }),
     deleteMessage: (messageId) => push({ kind: "delete", opId: tempId("o"), messageId }),
     submit: () => push({ kind: "submit", opId: tempId("o") }),
+    clearResolved: (threadIds) => {
+      if (threadIds.length > 0) push({ kind: "clear", opId: tempId("o"), threadIds });
+    },
     currentId: (id) => renamed.current.get(id) ?? id,
   };
 }

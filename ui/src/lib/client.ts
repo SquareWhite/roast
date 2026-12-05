@@ -1,6 +1,7 @@
 // HTTP calls to the local roast server (see src/shared/api.ts).
 
 import type {
+  ClearResolvedRequest,
   CreateThreadRequest,
   DiffSidesResponse,
   EditMessageRequest,
@@ -58,5 +59,7 @@ export function sendOp(op: Op): Promise<OpResult> {
       return call("DELETE", `/api/messages/${encodeURIComponent(op.messageId)}`);
     case "submit":
       return call("POST", "/api/submit");
+    case "clear":
+      return call("POST", "/api/threads/clear-resolved", { threadIds: op.threadIds } satisfies ClearResolvedRequest);
   }
 }

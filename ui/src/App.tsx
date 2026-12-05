@@ -387,6 +387,7 @@ export function App() {
     setState: r.setThreadState,
     edit: r.editMessage,
     remove: r.deleteMessage,
+    clearResolved: r.clearResolved,
   };
 
   /** The selection's Comment button: the box for the comment. */

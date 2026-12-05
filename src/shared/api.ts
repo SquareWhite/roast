@@ -132,6 +132,28 @@ export interface UpdateThreadRequest {
 // -> ThreadResponse
 
 /**
+ * POST /api/threads/clear-resolved: delete resolved threads for good, and
+ * the pictures of their marked areas. Only threads `isClearable` takes (resolved,
+ * no draft in them); open threads and drafts stay.
+ * `threadIds` limits it to those threads: the tab sends the ones it showed as
+ * resolved, so a thread resolved since (say by the agent, while the change
+ * waited in the outbox) stays. Without it, every resolved thread goes. Ids
+ * that are gone or not clearable are skipped; `removed` lists what went.
+ */
+export interface ClearResolvedRequest {
+  threadIds?: string[];
+}
+export interface ClearResolvedResponse {
+  rev: number;
+  removed: string[];
+}
+
+/** A thread "Clear resolved" deletes: resolved, with no draft in it. The tab and the server use the same rule. */
+export function isClearable(t: Thread): boolean {
+  return t.state === "resolved" && !t.messages.some((m) => m.status === "draft");
+}
+
+/**
  * PATCH /api/messages/:id: edit a draft. An edit that adds @agent sends the
  * message at once and ends the wait, like a new @agent message.
  * DELETE /api/messages/:id: delete a draft (a thread left with no messages is deleted).

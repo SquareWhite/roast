@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import type {
+  ClearResolvedResponse,
   DiffFile,
   DiffSidesResponse,
   HealthResponse,
@@ -18,6 +19,7 @@ import type { ReviewState, Thread } from "../shared/types.ts";
 import {
   addAgentReply,
   checkPictureMove,
+  clearResolved,
   createThread,
   deleteDraft,
   editDraft,
@@ -296,6 +298,13 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       sendJson(res, 200, threadResponse(thread));
       if (question) endWait({ kind: "question", threadId: thread.id });
       return;
+    }
+    if (route("POST", "threads", "clear-resolved")) {
+      const body = await readJson(req);
+      const removed = mutate(() => clearResolved(state, field(body, "threadIds")));
+      for (const t of removed) removePicture(opts.absPath, t.anchor?.picture);
+      const out: ClearResolvedResponse = { rev, removed: removed.map((t) => t.id) };
+      return sendJson(res, 200, out);
     }
     if (route("POST", "threads", "*", "messages")) {
       const body = await readJson(req);

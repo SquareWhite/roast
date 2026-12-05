@@ -146,6 +146,17 @@
   }
 }
 
+/* A thread card on its way out (Clear resolved): fades and lifts 4px, in EXIT_MS (linger.ts). */
+@utility roast-leave {
+  animation: roast-leave 180ms ease-in both;
+}
+@keyframes roast-leave {
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 /* A draft that just went to the agent: a short wash of the agent's colour. */
 @utility roast-sent {
   animation: roast-sent 900ms ease-out;

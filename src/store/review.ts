@@ -3,7 +3,7 @@
 // mutates the state it gets; callers save it.
 
 import { patchSideLines, readAnchor, type AnchorFile } from "../diff/anchor.ts";
-import { canSubmit } from "../shared/api.ts";
+import { canSubmit, isClearable } from "../shared/api.ts";
 import { mentionsAgent, type Anchor, type Author, type Message, type Rect, type ReviewState, type Thread } from "../shared/types.ts";
 import { newMessageId, newThreadId } from "./state.ts";
 
@@ -287,6 +287,21 @@ export function deleteDraft(state: ReviewState, messageId: string): Thread | nul
     return null;
   }
   return thread;
+}
+
+/**
+ * Clear resolved: deletes every clearable thread (resolved, no drafts), or,
+ * with `threadIds`, only those of them. Returns the threads it deleted; the
+ * caller removes their pictures.
+ */
+export function clearResolved(state: ReviewState, threadIds: unknown = undefined): Thread[] {
+  if (threadIds !== undefined && (!Array.isArray(threadIds) || !threadIds.every((id) => typeof id === "string"))) {
+    throw new ReviewError(400, "threadIds must be an array of thread ids");
+  }
+  const only = threadIds === undefined ? null : new Set<string>(threadIds);
+  const removed = state.threads.filter((t) => isClearable(t) && (only === null || only.has(t.id)));
+  if (removed.length > 0) state.threads = state.threads.filter((t) => !removed.includes(t));
+  return removed;
 }
 
 export type SubmitResult = { outcome: "submitted"; closedRound: number } | { outcome: "finished" };

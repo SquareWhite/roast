@@ -6,7 +6,8 @@
 //   CHROME_PATH=<binary> npm run e2e    use another Chrome/Chromium binary
 //   ROAST_E2E_ONLY=rendering,figures npm run e2e  only these markdown steps (images,
 //                                       raw HTML and mermaid; figure marking), or
-//                                       `cuts` (Cut in markdown, code, a diff, a PDF)
+//                                       `cuts` (Cut in markdown, code, a diff, a PDF),
+//                                       `clear` (Clear resolved, wide and narrow)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -16,7 +17,7 @@
 // (selection and gutter comments, re-attach after an edit), PDF and image
 // reviews, a `roast diff` review in a temp git repo (comments on old and new
 // lines, a file, "Code changed" after the agent's edit), cuts (struck-through
-// passages the agent removes), and a hidden tab in a
+// passages the agent removes), Clear resolved, and a hidden tab in a
 // Chrome that throttles its timers.
 //
 // It follows CLAUDE.md's rules: Chrome runs headless (`--headless=new`) with a
@@ -651,6 +652,7 @@ async function main(): Promise<void> {
     if (only.includes("rendering")) await markdownRendering();
     if (only.includes("figures")) await markdownFigures();
     if (only.includes("cuts")) await cuts();
+    if (only.includes("clear")) await clearResolvedThreads();
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -1018,6 +1020,7 @@ ${NEXT_ROUND}`,
   await imageReview();
   await diffReview();
   await cuts();
+  await clearResolvedThreads();
   await markdownLinks();
   await markdownTables();
   await markdownRendering();
@@ -1694,6 +1697,97 @@ async function cuts(): Promise<void> {
   await clickButton("Submit");
   out = await ended(run, "Submit of the PDF cut");
   equal("PDF cut output", out.stdout.split("\n").slice(2, 4), [`[${pdfCut.id}] page 1, cut: "Paper lanterns glow"`, "  you: Too flowery."]);
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- clear resolved
+
+const CLEAR_DOC = `# Canal Notes
+
+The first paragraph about paper lanterns.
+
+The second paragraph about the tram stop.
+
+The third paragraph about the canal path.
+`;
+const CLEAR_Q = ["The first paragraph about paper lanterns.", "The second paragraph about the tram stop.", "The third paragraph about the canal path."];
+
+/** A review a round in: two threads resolved (by you, by the agent), one open. */
+function clearState() {
+  const at = "2026-01-01T00:00:00.000Z";
+  const sent = (id: string, author: "you" | "agent", text: string) => ({ id, author, text, createdAt: at, status: "sent", mentionsAgent: false, round: 1 });
+  const anchor = (k: number) => ({ quote: CLEAR_Q[k]!, startLine: 3 + 2 * k, endLine: 3 + 2 * k });
+  return {
+    version: 1,
+    file: "clear.md",
+    round: 2,
+    finished: false,
+    threads: [
+      { id: "c_0a01", anchor: anchor(0), state: "resolved", resolvedBy: "you", lost: false, messages: [sent("m_000000a1", "you", "Name the colour."), sent("m_000000a2", "agent", "Named it.")] },
+      { id: "c_0a02", anchor: anchor(1), state: "resolved", resolvedBy: "agent", lost: false, messages: [sent("m_000000b1", "you", "Which stop?"), sent("m_000000b2", "agent", "Added it.")] },
+      { id: "c_0a03", anchor: anchor(2), state: "open", lost: false, messages: [sent("m_000000c1", "you", "Too short."), sent("m_000000c2", "agent", "It's meant to be.")] },
+    ],
+  };
+}
+
+async function clearResolvedThreads(): Promise<void> {
+  step("17. Clear resolved: asks first, then the resolved threads and their marks go for good; open ones stay; the drawer offers it too");
+  reviewFile = "clear.md";
+  fs.writeFileSync(path.join(workDir, "clear.md"), CLEAR_DOC);
+  fs.mkdirSync(path.join(workDir, ".roast"), { recursive: true });
+  fs.writeFileSync(path.join(workDir, ".roast", "clear.md.json"), JSON.stringify(clearState(), null, 2));
+  const run = await startRoast([], "clear.md");
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the clear doc", "Canal Notes");
+  await waitFor("three cards", async () => (await cards()).length === 3);
+  equal("resolved passages painted faint", await layer("roast-resolved"), [CLEAR_Q[0], CLEAR_Q[1]]);
+  check("the panel offers Clear resolved", await js<boolean>(`!!document.querySelector("aside [data-clear-resolved]")`));
+  await shot("clear-0-before");
+
+  // Cancel keeps everything.
+  await clickButton("Clear resolved");
+  await waitFor("the confirmation", () => js<boolean>(`!!document.querySelector("[data-clear-resolved-dialog]")`));
+  equal("it names the count", await js<string>(`document.querySelector("[data-clear-resolved-dialog] h2").textContent`), "Clear 2 resolved threads?");
+  await clickButton("Cancel");
+  await waitFor("the confirmation closed", () => js<boolean>(`!document.querySelector("[data-clear-resolved-dialog]")`));
+  await sleep(300);
+  equal("Cancel clears nothing", [(await cards()).length, stored().threads.length], [3, 3]);
+
+  // Clear: the cards fade out, the resolved threads and their marks go; the open one stays.
+  await clickButton("Clear resolved");
+  await waitFor("the confirmation", () => js<boolean>(`!!document.querySelector("[data-clear-resolved-dialog]")`));
+  await clickButton("Clear");
+  await waitFor("the cleared threads gone from the review", async () => stored().threads.length === 1 && (await queuedCount()) === 0);
+  await waitFor("one card left", async () => (await cards()).length === 1);
+  equal("the open thread stays", stored().threads.map((t) => t.id), ["c_0a03"]);
+  equal("their marks are gone", await layer("roast-resolved"), []);
+  equal("the open thread's mark stays", await layer("roast-thread"), [CLEAR_Q[2]]);
+  check("no Clear resolved with nothing resolved", await js<boolean>(`!document.querySelector("[data-clear-resolved]")`));
+  await shot("clear-1-after");
+
+  // Narrow: the agent resolves the last one; the drawer offers Clear resolved.
+  roastReply("c_0a03", "Lengthened it.", true);
+  await waitFor("the agent's resolve shows", async () => (await cards())[0]?.resolved === true);
+  await setViewport(420, 900);
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("aside") && !!document.querySelector("[data-threads-toggle]")`));
+  const toggle = (await centreOf("[data-threads-toggle]"))!;
+  await clickAt(toggle.x, toggle.y);
+  await waitFor("the drawer's Clear resolved", () => js<boolean>(`!!document.querySelector("[data-drawer] [data-clear-resolved]")`));
+  await settle(); // it slides in
+  await shotHere("clear-2-narrow-drawer");
+  await clickButton("Clear resolved");
+  await waitFor("the confirmation", () => js<boolean>(`!!document.querySelector("[data-clear-resolved-dialog]")`));
+  equal("it names one thread", await js<string>(`document.querySelector("[data-clear-resolved-dialog] h2").textContent`), "Clear 1 resolved thread?");
+  await clickButton("Clear");
+  await waitFor("the last thread gone", async () => stored().threads.length === 0 && (await queuedCount()) === 0);
+  await waitFor("the drawer empty", () => js<boolean>(`document.querySelectorAll('[data-drawer] article[id^="thread-"]').length === 0`));
+  equal("no threads left: Submit finishes the review", (await submitButton()).disabled, false);
+  await pressKey("Escape");
+  await waitFor("the drawer closed", () => js<boolean>(`!document.querySelector("[data-drawer]")`));
+  await setViewport(1400, 1000);
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
   reviewFile = "doc.md";
 }
 

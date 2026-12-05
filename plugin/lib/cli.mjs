@@ -1181,6 +1181,9 @@ import fs6 from "node:fs";
 import http3 from "node:http";
 
 // src/shared/api.ts
+function isClearable(t) {
+  return t.state === "resolved" && !t.messages.some((m) => m.status === "draft");
+}
 function canSubmit(state) {
   const hasDrafts = state.threads.some((t) => t.messages.some((m) => m.status === "draft"));
   if (hasDrafts) return true;
@@ -1394,6 +1397,15 @@ function deleteDraft(state, messageId) {
     return null;
   }
   return thread;
+}
+function clearResolved(state, threadIds = void 0) {
+  if (threadIds !== void 0 && (!Array.isArray(threadIds) || !threadIds.every((id) => typeof id === "string"))) {
+    throw new ReviewError(400, "threadIds must be an array of thread ids");
+  }
+  const only = threadIds === void 0 ? null : new Set(threadIds);
+  const removed = state.threads.filter((t) => isClearable(t) && (only === null || only.has(t.id)));
+  if (removed.length > 0) state.threads = state.threads.filter((t) => !removed.includes(t));
+  return removed;
 }
 function submit(state) {
   if (!canSubmit(state)) throw new ReviewError(409, "nothing to submit: no drafts, and some threads are still open");
@@ -1845,6 +1857,13 @@ function createRoastServer(opts) {
       sendJson(res, 200, threadResponse(thread));
       if (question) endWait({ kind: "question", threadId: thread.id });
       return;
+    }
+    if (route("POST", "threads", "clear-resolved")) {
+      const body = await readJson(req);
+      const removed = mutate(() => clearResolved(state, field(body, "threadIds")));
+      for (const t of removed) removePicture(opts.absPath, t.anchor?.picture);
+      const out = { rev, removed: removed.map((t) => t.id) };
+      return sendJson(res, 200, out);
     }
     if (route("POST", "threads", "*", "messages")) {
       const body = await readJson(req);

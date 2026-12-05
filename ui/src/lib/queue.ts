@@ -5,7 +5,7 @@
 // Pure: no fetch, no DOM. `flushQueue` takes the sender as an argument.
 
 import { mentionsAgent, type Anchor, type Message, type ReviewState, type Thread } from "../../../src/shared/types.ts";
-import type { SubmitResponse, ThreadResponse, UpdateThreadRequest } from "../../../src/shared/api.ts";
+import { isClearable, type ClearResolvedResponse, type SubmitResponse, type ThreadResponse, type UpdateThreadRequest } from "../../../src/shared/api.ts";
 import { linesOf, locate, type Hint } from "./anchor.ts";
 import type { DocModel } from "./docModel.ts";
 
@@ -15,7 +15,9 @@ export type Op =
   | { kind: "update"; opId: string; threadId: string; body: UpdateThreadRequest }
   | { kind: "edit"; opId: string; messageId: string; text: string }
   | { kind: "delete"; opId: string; messageId: string }
-  | { kind: "submit"; opId: string };
+  | { kind: "submit"; opId: string }
+  /** Clear resolved: the threads you saw resolved. Any of them reopened or drafted on by then stays. */
+  | { kind: "clear"; opId: string; threadIds: string[] };
 
 /** Ids the tab makes up for threads and messages that the server hasn't seen yet. */
 export const isTempId = (id: string) => id.startsWith("tmp_");
@@ -80,6 +82,8 @@ export function remapIds(ops: readonly Op[], ids: ReadonlyMap<string, string>): 
         return { ...o, messageId: m(o.messageId) };
       case "submit":
         return o;
+      case "clear":
+        return { ...o, threadIds: o.threadIds.map(m) };
     }
   });
 }
@@ -155,6 +159,14 @@ export function applyOps(base: ReviewState, ops: readonly Op[]): QueuedView {
         if (hit.t.messages.length === 0) threads.splice(threads.indexOf(hit.t), 1);
         break;
       }
+      case "clear": {
+        const ids = new Set(op.threadIds);
+        for (let k = threads.length - 1; k >= 0; k--) {
+          const t = threads[k]!;
+          if (ids.has(t.id) && isClearable(t)) threads.splice(k, 1);
+        }
+        break;
+      }
       case "submit": {
         submitQueued = true;
         const drafts = threads.some((t) => t.messages.some((m) => m.status === "draft"));
@@ -187,6 +199,8 @@ export function describeOp(op: Op): string {
       return "Delete a draft";
     case "submit":
       return "Submit";
+    case "clear":
+      return `Clear ${op.threadIds.length} resolved thread${op.threadIds.length === 1 ? "" : "s"}`;
   }
 }
 
@@ -201,7 +215,7 @@ export class HttpError extends Error {
   }
 }
 
-export type OpResult = ThreadResponse | SubmitResponse | { rev: number; thread: null };
+export type OpResult = ThreadResponse | SubmitResponse | ClearResolvedResponse | { rev: number; thread: null };
 
 export interface FlushResult {
   sent: number;

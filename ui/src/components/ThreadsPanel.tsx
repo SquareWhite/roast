@@ -5,13 +5,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Clock, FileDiff, FileText, Maximize2, MessageSquarePlus, MessagesSquare, Pencil, RotateCcw, Scissors, Trash2, Unlink, X } from "lucide-react";
+import { isClearable } from "../../../src/shared/api.ts";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
 import { lineLabel, type Span } from "../lib/anchor.ts";
 import { isArrival } from "../lib/arrivals.ts";
 import { isCut } from "../lib/cut.ts";
-import { useLinger } from "../lib/linger.ts";
+import { EXIT_MS, useLinger } from "../lib/linger.ts";
 import { diffWhere, groupByFile } from "../lib/diffModel.ts";
 import { figureWhere, isFigureAnchor } from "../lib/figures.ts";
 import { pageLabel } from "../lib/pages.ts";
@@ -39,6 +40,8 @@ export interface ThreadActions {
   setState: (threadId: string, state: "open" | "resolved") => void;
   edit: (messageId: string, text: string) => void;
   remove: (messageId: string) => void;
+  /** Clear resolved: deletes these threads for good. */
+  clearResolved: (threadIds: string[]) => void;
 }
 
 interface Props {
@@ -125,6 +128,35 @@ function DeleteDraft({ onDelete, last, cut }: { onDelete: () => void; last: bool
           <AlertDialogAction onClick={onDelete}>Delete</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
+      )}
+    </AlertDialog>
+  );
+}
+
+/** Clear resolved: asks first, since the threads go for good (open ones and drafts stay). */
+function ClearResolved({ count, onClear }: { count: number; onClear: () => void }) {
+  const [open, setOpen] = useState(false);
+  // Mounted while open and while it fades out, as DeleteDraft's.
+  const mounted = useLinger(open ? true : null, 150);
+  const noun = `${count} resolved thread${count === 1 ? "" : "s"}`;
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialogTrigger asChild>
+        <Button variant="ghost" size="xs" data-clear-resolved className="-my-1 text-muted-foreground hover:text-destructive">
+          <Trash2 className="size-3" /> Clear resolved
+        </Button>
+      </AlertDialogTrigger>
+      {mounted.value && (
+        <AlertDialogContent forceMount data-clear-resolved-dialog onCloseAutoFocus={(e) => e.preventDefault()}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Clear {noun}?</AlertDialogTitle>
+            <AlertDialogDescription>This can't be undone. Open threads and drafts stay.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={onClear}>Clear</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
       )}
     </AlertDialog>
   );
@@ -251,9 +283,11 @@ export interface ThreadCardProps {
   onClose?: () => void;
   /** A figure thread: opens its figure, enlarged. */
   onOpenFigure?: (id: string) => void;
+  /** Cleared: fades out before it goes. */
+  leaving?: boolean;
 }
 
-export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure }: ThreadCardProps) {
+export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure, leaving = false }: ThreadCardProps) {
   const [open, setOpen] = useState(false);
   const [replying, setReplying] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -321,6 +355,7 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
           !inPopover && (focused ? "border-highlight shadow-[0_0_0_3px_var(--highlight-glow)]" : "border-border hover:border-foreground/15"),
           resolved && !expanded && "bg-card/60 opacity-75 hover:opacity-100",
           arrive && "roast-arrive",
+          leaving && "roast-leave pointer-events-none",
         )}
       >
         <div className="flex items-start gap-1.5">
@@ -423,6 +458,19 @@ function SectionHeading({ icon, tone, children }: { icon: ReactNode; tone: "agen
 
 export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline, heading = true, onOpenFigure }: Props) {
   const [writing, setWriting] = useState(false);
+  /** Threads just cleared: they fade out, then go. */
+  const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
+  const clearable = threads.filter((t) => isClearable(t) && !leaving.has(t.id));
+  const clear = () => {
+    const ids = clearable.map((t) => t.id);
+    setLeaving(new Set([...leaving, ...ids]));
+    // Not cancelled on unmount: the drawer may close meanwhile, and the clear still goes.
+    window.setTimeout(() => {
+      actions.clearResolved(ids);
+      setLeaving((now) => new Set([...now].filter((id) => !ids.includes(id))));
+    }, EXIT_MS);
+  };
+  const clearButton = clearable.length > 0 && <ClearResolved count={clearable.length} onClear={clear} />;
   const whole = threads.filter((t) => t.anchor === null);
   const placed = threads
     .filter((t) => t.anchor !== null && spans.get(t.id))
@@ -432,16 +480,22 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
   const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id) && !changed.includes(t));
   const wholeLabel = kind === "diff" ? "whole review" : "whole file";
   const card = (t: Thread) => (
-    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} onOpenFigure={onOpenFigure} />
+    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} onOpenFigure={onOpenFigure} leaving={leaving.has(t.id)} />
   );
 
   return (
     <div className="space-y-3">
-      {heading && (
-        <div className="flex items-baseline justify-between px-0.5">
+      {heading ? (
+        <div className="flex items-center justify-between gap-2 px-0.5">
           <h2 className="text-[13px] font-semibold text-foreground">Threads</h2>
-          <span className="text-xs text-muted-foreground tabular-nums">{threadCounts(threads)}</span>
+          <span className="flex items-center gap-1.5">
+            {clearButton}
+            <span className="text-xs text-muted-foreground tabular-nums">{threadCounts(threads)}</span>
+          </span>
         </div>
+      ) : (
+        // The drawer's header counts the threads; Clear resolved sits on top of the list.
+        clearButton && <div className="-mt-1 flex justify-end">{clearButton}</div>
       )}
 
       {writing ? (
