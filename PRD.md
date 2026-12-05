@@ -27,7 +27,7 @@ The user works with a coding agent such as Claude Code on a Mac and asks it for 
 **One review, start to finish**
 
 1. You ask the agent for a spec. It writes `spec.md` and runs `roast spec.md`.
-2. The spec opens in your browser, rendered. You highlight three passages and comment on each, and add one note about the whole doc. These wait as drafts.
+2. The spec opens in your browser, rendered (inside Azulejo, in a browser pane next to the agent's terminal, which closes when the review finishes). You highlight three passages and comment on each, and add one note about the whole doc. These wait as drafts.
 3. On a fourth passage you write "@agent where does the 200 ms target come from?". Within a minute the agent's answer appears under your comment. The file doesn't change.
 4. You click Submit. The agent gets the four untagged comments, each with the passage it refers to. It answers each one ("Changed to 31%, matching the appendix", "Kept this section: the API team needs it, see line 40") and edits the file.
 5. The agent runs `roast spec.md` again. The same tab updates with the edited spec, each thread showing the agent's reply under your comment. The agent resolved the three it fixed and left open the one it pushed back on. You reopen one of the three, reply to both open threads, and click Submit.

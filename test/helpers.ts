@@ -64,6 +64,15 @@ export function request(
   });
 }
 
+/** process.env without anything that would point roast at a real Azulejo. */
+export function baseEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("AZULEJO_") || key.startsWith("ROAST_AZ")) delete env[key];
+  // No app-bundle candidates: a test never finds the real Azulejo.app's azj.
+  env.ROAST_AZJ_CANDIDATES = "";
+  return env;
+}
+
 export interface RunningCli {
   child: ChildProcess;
   port: Promise<number>;
@@ -78,7 +87,7 @@ export function runCli(
 ): RunningCli {
   const child = spawn(process.execPath, [CLI, ...args], {
     cwd: opts.cwd,
-    env: { ...process.env, ROAST_PORT: "0", ROAST_NO_BROWSER: "1", ROAST_TIMEOUT: "60", ...opts.env },
+    env: { ...baseEnv(), ROAST_PORT: "0", ROAST_NO_BROWSER: "1", ROAST_TIMEOUT: "60", ...opts.env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   t.after(() => {

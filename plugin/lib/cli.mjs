@@ -2,8 +2,8 @@
 
 // src/cli/main.ts
 import { spawn } from "node:child_process";
-import fs6 from "node:fs";
-import path5 from "node:path";
+import fs7 from "node:fs";
+import path6 from "node:path";
 
 // src/shared/fileKinds.ts
 var CODE = {
@@ -56,8 +56,8 @@ var CODE = {
   csv: "text"
 };
 var IMAGE = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-function fileTypeFor(path6) {
-  const name = path6.split(/[\\/]/).pop() ?? "";
+function fileTypeFor(path7) {
+  const name = path7.split(/[\\/]/).pop() ?? "";
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
   if (ext === "md" || ext === "markdown") return { kind: "markdown" };
@@ -176,7 +176,7 @@ function formatFinished(displayPath) {
 
 // src/server/client.ts
 import http from "node:http";
-function requestJson(port, method, path6, body, timeoutMs = 5e3) {
+function requestJson(port, method, path7, body, timeoutMs = 5e3) {
   return new Promise((resolve, reject) => {
     const payload = body === void 0 ? void 0 : JSON.stringify(body);
     const req = http.request(
@@ -184,7 +184,7 @@ function requestJson(port, method, path6, body, timeoutMs = 5e3) {
         host: "127.0.0.1",
         port,
         method,
-        path: path6,
+        path: path7,
         timeout: timeoutMs,
         headers: payload === void 0 ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
       },
@@ -947,22 +947,143 @@ function createRoastServer(opts) {
   };
 }
 
-// src/store/find.ts
+// src/cli/azulejo.ts
+import { execFile } from "node:child_process";
 import fs5 from "node:fs";
+import os from "node:os";
 import path4 from "node:path";
+var AZJ_TIMEOUT_MS = 5e3;
+function inAzulejo(env = process.env) {
+  return Boolean(env.AZULEJO_TILE_ID && env.AZULEJO_SOCKET) && env.ROAST_AZULEJO !== "0";
+}
+function bundleCandidates(env = process.env) {
+  const override = env.ROAST_AZJ_CANDIDATES;
+  if (override !== void 0) return override.split(path4.delimiter).filter(Boolean);
+  const inApp = path4.join("Azulejo.app", "Contents", "MacOS", "azj");
+  return [path4.join("/Applications", inApp), path4.join(os.homedir(), "Applications", inApp)];
+}
+function isExecutableFile(file) {
+  try {
+    if (!fs5.statSync(file).isFile()) return false;
+    fs5.accessSync(file, fs5.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function findAzj(env = process.env, bundles = bundleCandidates(env)) {
+  const candidates = [];
+  if (env.ROAST_AZJ) candidates.push(env.ROAST_AZJ);
+  for (const dir of (env.PATH ?? "").split(path4.delimiter)) if (dir) candidates.push(path4.join(dir, "azj"));
+  candidates.push(...bundles);
+  return candidates.find(isExecutableFile) ?? null;
+}
+var cachedAzj;
+function azjPath() {
+  cachedAzj ??= { path: findAzj() };
+  return cachedAzj.path;
+}
+function azj(args) {
+  return new Promise((resolve) => {
+    const bin = azjPath();
+    if (!bin) return resolve({ ok: false, stdout: "", why: "not on PATH or in Azulejo.app" });
+    try {
+      execFile(bin, args, { timeout: AZJ_TIMEOUT_MS, maxBuffer: 1024 * 1024 }, (err, stdout) => {
+        if (!err) return resolve({ ok: true, stdout: String(stdout) });
+        const e = err;
+        const why = e.code === "ENOENT" ? "not found" : e.killed ? "timed out" : typeof e.code === "number" ? `exit ${e.code}` : "failed";
+        resolve({ ok: false, stdout: String(stdout ?? ""), why });
+      });
+    } catch {
+      resolve({ ok: false, stdout: "", why: "failed" });
+    }
+  });
+}
+async function openTile(url) {
+  const res = await azj(["browser", "open", "--url", url]);
+  if (!res.ok) return { why: res.why ?? "failed" };
+  const m = /^tile\s+(\S+)\s*$/m.exec(res.stdout);
+  return m ? { tile: m[1] } : { why: "unexpected output" };
+}
+async function tileShowsReview(id, port) {
+  const res = await azj(["tile", "get", "--tile", id, "--json"]);
+  if (!res.ok) return false;
+  let data;
+  try {
+    data = JSON.parse(res.stdout);
+  } catch {
+    return false;
+  }
+  const kinds = [];
+  const urls = [];
+  collect(data, kinds, urls, 0);
+  return kinds.includes("browser") && urls.some((u) => isReviewUrl(u, port));
+}
+function collect(value, kinds, urls, depth) {
+  if (depth > 6 || typeof value !== "object" || value === null) return;
+  if (Array.isArray(value)) {
+    for (const v of value) collect(v, kinds, urls, depth + 1);
+    return;
+  }
+  for (const [key, v] of Object.entries(value)) {
+    if (typeof v === "string") {
+      if (key === "kind") kinds.push(v);
+      else if (/^(url|current_?url)$/i.test(key)) urls.push(v);
+    } else collect(v, kinds, urls, depth + 1);
+  }
+}
+function isReviewUrl(raw, port) {
+  try {
+    const u = new URL(raw);
+    return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port === String(port);
+  } catch {
+    return false;
+  }
+}
+async function closeTileIfReview(id, port) {
+  if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
+}
+function tileFileFor(statePath) {
+  return path4.join(path4.dirname(statePath), `.${path4.basename(statePath, ".json")}.azulejo.json`);
+}
+function readTile(statePath) {
+  try {
+    const data = JSON.parse(fs5.readFileSync(tileFileFor(statePath), "utf8"));
+    return typeof data.tile === "string" && data.tile !== "" ? data.tile : null;
+  } catch {
+    return null;
+  }
+}
+function writeTile(statePath, tile) {
+  try {
+    fs5.mkdirSync(path4.dirname(statePath), { recursive: true });
+    fs5.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
+  } catch {
+  }
+}
+function forgetTile(statePath) {
+  try {
+    fs5.rmSync(tileFileFor(statePath), { force: true });
+  } catch {
+  }
+}
+
+// src/store/find.ts
+import fs6 from "node:fs";
+import path5 from "node:path";
 var MAX_SEARCH_DEPTH = 6;
 function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
   const found = [];
   const walk = (dir, depth) => {
     let entries;
     try {
-      entries = fs5.readdirSync(dir, { withFileTypes: true });
+      entries = fs6.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const full = path4.join(dir, entry.name);
+      const full = path5.join(dir, entry.name);
       if (entry.name === STATE_DIR) {
         found.push(...stateFilesIn(full));
         continue;
@@ -976,7 +1097,7 @@ function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
 }
 function stateFilesIn(dir) {
   try {
-    return fs5.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path4.join(dir, e.name));
+    return fs6.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path5.join(dir, e.name));
   } catch {
     return [];
   }
@@ -1040,9 +1161,9 @@ function parseArgs(argv, valueOptions, flagOptions = []) {
   return { positionals, options, flags };
 }
 function displayPathFor(arg, cwd = process.cwd()) {
-  if (!path5.isAbsolute(arg)) return arg;
-  const rel = path5.relative(cwd, arg);
-  return rel && !rel.startsWith("..") && !path5.isAbsolute(rel) ? rel : arg;
+  if (!path6.isAbsolute(arg)) return arg;
+  const rel = path6.relative(cwd, arg);
+  return rel && !rel.startsWith("..") && !path6.isAbsolute(rel) ? rel : arg;
 }
 function parseTimeout(value, source) {
   const n = Number(value);
@@ -1061,17 +1182,44 @@ function openBrowser(url) {
 `);
   }
 }
+async function openReview(url, port, statePath, stillWanted) {
+  if (inAzulejo()) {
+    const stored = readTile(statePath);
+    if (stored && await tileShowsReview(stored, port)) return;
+    if (!stillWanted()) return;
+    const opened = await openTile(url);
+    if ("tile" in opened) {
+      writeTile(statePath, opened.tile);
+      return;
+    }
+    if (stored) forgetTile(statePath);
+    process.stderr.write(`roast: couldn't open an Azulejo tile (azj ${opened.why}); using the system browser
+`);
+    if (!stillWanted()) return;
+  }
+  openBrowser(url);
+}
+async function closeReviewTile(port, statePath) {
+  const stored = readTile(statePath);
+  if (!stored) return;
+  if (inAzulejo()) await closeTileIfReview(stored, port);
+  forgetTile(statePath);
+}
+function browserWaitMs() {
+  const n = Number(process.env.ROAST_BROWSER_WAIT_MS);
+  return process.env.ROAST_BROWSER_WAIT_MS && Number.isFinite(n) && n >= 0 ? n : BROWSER_WAIT_MS;
+}
 var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function review(argv) {
   const { positionals, options } = parseArgs(argv, ["timeout"]);
   if (positionals.length !== 1) throw new CliError(positionals.length ? "give one file to review" : USAGE.trimEnd());
   const arg = positionals[0];
-  const absPath = path5.resolve(arg);
+  const absPath = path6.resolve(arg);
   const displayPath = displayPathFor(arg);
   if (!fileTypeFor(absPath)) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, PDFs and images`);
   let stat;
   try {
-    stat = fs6.statSync(absPath);
+    stat = fs7.statSync(absPath);
   } catch {
     throw new CliError(`${displayPath} doesn't exist`);
   }
@@ -1086,7 +1234,7 @@ async function review(argv) {
     throw err;
   }
   state.finished = false;
-  state.file = path5.basename(absPath);
+  state.file = path6.basename(absPath);
   let signalled = false;
   let onSignal = () => {
     signalled = true;
@@ -1095,7 +1243,9 @@ async function review(argv) {
   process.once("SIGINT", signalHandler);
   process.once("SIGTERM", signalHandler);
   let tabSeen = false;
+  let waiting = true;
   let browserTimer;
+  let opening;
   const app = createRoastServer({
     absPath,
     displayPath,
@@ -1120,10 +1270,11 @@ async function review(argv) {
   const url = `http://127.0.0.1:${listened.port}/`;
   process.stderr.write(`roast: waiting for your review of ${displayPath} at ${url}
 `);
-  if (process.env.ROAST_NO_BROWSER !== "1") {
+  const browserOn = process.env.ROAST_NO_BROWSER !== "1";
+  if (browserOn) {
     browserTimer = setTimeout(() => {
-      if (!tabSeen) openBrowser(url);
-    }, BROWSER_WAIT_MS);
+      if (!tabSeen) opening = openReview(url, listened.port, statePath, () => !tabSeen && waiting);
+    }, browserWaitMs());
   }
   const outcome = await new Promise((resolve) => {
     const timer = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
@@ -1134,11 +1285,17 @@ async function review(argv) {
       resolve(reason);
     });
   });
+  waiting = false;
   if (browserTimer) clearTimeout(browserTimer);
   app.stopChanges();
   if (outcome.kind !== "timeout") await delay(FLUSH_MS);
   await app.close();
   saveState(statePath, app.getState());
+  await opening;
+  if (outcome.kind === "finished") {
+    if (browserOn) await closeReviewTile(listened.port, statePath);
+    else forgetTile(statePath);
+  }
   const final = app.getState();
   switch (outcome.kind) {
     case "question":
@@ -1154,7 +1311,7 @@ async function review(argv) {
 function findByThreadId(threadId, file) {
   let loaded;
   if (file !== void 0) {
-    const absPath = path5.resolve(file);
+    const absPath = path6.resolve(file);
     const statePath = statePathFor(absPath);
     let state;
     try {

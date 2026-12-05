@@ -15,6 +15,7 @@ import { fileTypeFor } from "../shared/fileKinds.ts";
 import { findRunningServer, listenForFile } from "../server/port.ts";
 import { createRoastServer, type WakeReason } from "../server/server.ts";
 import { resolveUiDir } from "../server/static.ts";
+import { closeTileIfReview, forgetTile, inAzulejo, openTile, readTile, tileShowsReview, writeTile } from "./azulejo.ts";
 import { findStateFiles, readStates, type LoadedState } from "../store/find.ts";
 import { addAgentReply, findThread } from "../store/review.ts";
 import { loadState, readState, reviewedFileFor, saveState, statePathFor, StateFileError } from "../store/state.ts";
@@ -103,6 +104,43 @@ function openBrowser(url: string): void {
   }
 }
 
+/**
+ * Opens the review: in an Azulejo browser tile next to the caller when roast
+ * runs inside Azulejo, otherwise (or when that fails) in the system browser.
+ * `stillWanted` turns false once a tab connects or the wait ends.
+ */
+async function openReview(url: string, port: number, statePath: string, stillWanted: () => boolean): Promise<void> {
+  if (inAzulejo()) {
+    // The tile from an earlier round may sit in a workspace the user isn't
+    // looking at, so its tab hasn't connected yet. Keep it rather than open another.
+    const stored = readTile(statePath);
+    if (stored && (await tileShowsReview(stored, port))) return;
+    if (!stillWanted()) return;
+    const opened = await openTile(url);
+    if ("tile" in opened) {
+      writeTile(statePath, opened.tile);
+      return;
+    }
+    if (stored) forgetTile(statePath);
+    process.stderr.write(`roast: couldn't open an Azulejo tile (azj ${opened.why}); using the system browser\n`);
+    if (!stillWanted()) return;
+  }
+  openBrowser(url);
+}
+
+/** Closes the Azulejo tile roast opened for this review, if it still shows it, and forgets it. */
+async function closeReviewTile(port: number, statePath: string): Promise<void> {
+  const stored = readTile(statePath);
+  if (!stored) return;
+  if (inAzulejo()) await closeTileIfReview(stored, port);
+  forgetTile(statePath);
+}
+
+function browserWaitMs(): number {
+  const n = Number(process.env.ROAST_BROWSER_WAIT_MS); // for tests
+  return process.env.ROAST_BROWSER_WAIT_MS && Number.isFinite(n) && n >= 0 ? n : BROWSER_WAIT_MS;
+}
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 type Outcome = WakeReason | { kind: "timeout" };
@@ -151,7 +189,9 @@ async function review(argv: string[]): Promise<string> {
   process.once("SIGTERM", signalHandler);
 
   let tabSeen = false;
+  let waiting = true;
   let browserTimer: NodeJS.Timeout | undefined;
+  let opening: Promise<void> | undefined;
   const app = createRoastServer({
     absPath,
     displayPath,
@@ -177,10 +217,11 @@ async function review(argv: string[]): Promise<string> {
 
   const url = `http://127.0.0.1:${listened.port}/`;
   process.stderr.write(`roast: waiting for your review of ${displayPath} at ${url}\n`);
-  if (process.env.ROAST_NO_BROWSER !== "1") {
+  const browserOn = process.env.ROAST_NO_BROWSER !== "1";
+  if (browserOn) {
     browserTimer = setTimeout(() => {
-      if (!tabSeen) openBrowser(url);
-    }, BROWSER_WAIT_MS);
+      if (!tabSeen) opening = openReview(url, listened.port, statePath, () => !tabSeen && waiting);
+    }, browserWaitMs());
   }
 
   const outcome = await new Promise<Outcome>((resolve) => {
@@ -192,11 +233,18 @@ async function review(argv: string[]): Promise<string> {
       resolve(reason);
     });
   });
+  waiting = false;
   if (browserTimer) clearTimeout(browserTimer);
   app.stopChanges();
   if (outcome.kind !== "timeout") await delay(FLUSH_MS); // let the tab's response go out first
   await app.close();
   saveState(statePath, app.getState());
+  await opening; // so a tile it opened is on file before we look for it
+  // The tab may still be showing "finished"; closing its tile now is fine.
+  if (outcome.kind === "finished") {
+    if (browserOn) await closeReviewTile(listened.port, statePath);
+    else forgetTile(statePath);
+  }
 
   const final = app.getState();
   switch (outcome.kind) {

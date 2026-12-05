@@ -11,7 +11,7 @@ allowed-tools: Bash(roast *)
 
 ## Wait
 
-Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7200000`. Tell the user the review is open in their browser, then end your turn. Don't poll, sleep or read the output early: you're woken when it exits. Then read its output and act on the first line.
+Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7200000`. Tell the user the review is open in their browser (if `AZULEJO_TILE_ID` is set: in the pane next to this one), then end your turn. Don't poll, sleep or read the output early: you're woken when it exits. Then read its output and act on the first line.
 
 ## Act on the output
 
