@@ -86,6 +86,12 @@ export interface Message {
 export interface Thread {
   /** `c_` + 4 hex chars. Shown to the agent, used by `roast reply`. */
   id: string;
+  /**
+   * "cut": you want the anchored passage removed. The tab strikes it through;
+   * the agent is told to delete exactly that passage. Its first message is
+   * your optional note, and may have empty text. Unset means "comment".
+   */
+  kind?: "comment" | "cut";
   anchor: Anchor | null;
   state: "open" | "resolved";
   /** Who resolved it. Unset while open; cleared on reopen. */

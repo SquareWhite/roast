@@ -90,7 +90,10 @@ export interface DiffSidesResponse {
  */
 export interface CreateThreadRequest {
   anchor: Anchor | null;
+  /** May be "" only for a cut (`cut: true`): a cut's note is optional. */
   text: string;
+  /** Start a cut thread instead of a comment. Needs an anchor with text (not a whole-file or marked-area anchor). */
+  cut?: boolean;
   /**
    * PDF and images, region comments, and markdown figure comments: a PNG of the marked area as a
    * `data:image/png;base64,…` URL. The server saves it under `.roast/` and
