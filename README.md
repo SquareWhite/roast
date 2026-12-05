@@ -1,6 +1,6 @@
 # roast
 
-A review loop for agent-made files. Your agent runs `roast spec.md`, the file opens in your browser, you comment on passages, and the agent replies under each comment and edits the file, round after round, until you're done.
+A review loop for agent-made files and code changes. Your agent runs `roast spec.md` (or `roast diff`), the file opens in your browser, you comment on passages, and the agent replies under each comment and edits the file, round after round, until you're done.
 
 Work in progress. See [PRD.md](PRD.md).
 
@@ -15,6 +15,10 @@ You need Node.js 22 or later. In Claude Code:
 
 Then run `/reload-plugins` or start a new session. The plugin puts `roast` on the agent's PATH and teaches it the review loop; there's nothing else to install.
 
+Plugins live in Claude Code's config folder. If you run Claude Code with more than one (`CLAUDE_CONFIG_DIR`), install roast in each.
+
+To update, reinstall: `/plugin uninstall roast@roast`, then `/plugin install roast@roast`.
+
 ## Use
 
 Ask the agent to write a doc, then say "roast it" (or "let me review spec.md"). You can also run `/roast:roast spec.md`.
@@ -23,6 +27,31 @@ Ask the agent to write a doc, then say "roast it" (or "let me review spec.md"). 
 - Tag **@agent** in a comment to ask a quick question: the answer shows up under it within a minute, and the file stays as it is.
 - On **Submit**, the agent replies under every comment and edits the file. The same tab picks up the new version, with each thread still on its passage.
 - Resolve the threads you're happy with. Submit with every thread resolved and the agent carries on with its task.
+
+### What roast opens
+
+| File | How you comment |
+| --- | --- |
+| Markdown | Select a passage |
+| Code and plain text | Select text, or click and drag over line numbers |
+| PDF | Select text, or hold Alt (⌥) and drag to mark an area |
+| Image | Draw a box, arrow, circle or pen line |
+
+For a marked area, roast saves a picture of it, and the agent opens the picture before it replies.
+
+### Code review
+
+`roast diff` reviews a set of changes, like "Files changed" on a pull request:
+
+```text
+roast diff                 # everything since the default branch
+roast diff <base>          # since another branch or commit
+roast diff --uncommitted   # only what isn't committed yet
+roast diff --staged        # only the index
+roast diff <pr-url>        # a GitHub pull request you have checked out
+```
+
+Comment on a line or a range in the gutter, on the old or the new side, or on a whole file. After the agent edits the code, each thread stays put, moves with its lines, or shows under **Code changed** with the code you commented on. Review history lives in `.roast/diff/` at the repository root.
 
 The agent waits in the background, so it uses nothing while you read. Each `roast` run asks for Bash permission; add `Bash(roast *)` to your allow rules to skip the prompt.
 

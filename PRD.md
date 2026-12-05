@@ -106,12 +106,12 @@ Next: reply with `roast reply c_4d10 "..."`, then run `roast spec.md` to keep wa
 
 ## Later
 
-Everything below is out of scope for v0. Item 1 and the plain-text and code half of item 2 are built (see [docs/file-types.md](docs/file-types.md)): code and text files, PDFs and images, with box, arrow, circle and pen marks. The order is the order of adding it, and each step starts only once the loop works well on the previous one.
+Everything below is out of scope for v0. Item 1, the plain-text and code half of item 2, and item 4 are built: code and text files, PDFs and images, with box, arrow, circle and pen marks (see [docs/file-types.md](docs/file-types.md)), and code review with `roast diff` (see [docs/code-review.md](docs/code-review.md)). The order is the order of adding it, and each step starts only once the loop works well on the previous one.
 
 1. **PDF and images.** Comments on a region (a box, an arrow, a freehand mark) as well as on text, with a picture of the marked area sent to the agent.
 2. **HTML and plain-text files.** HTML shown as the real page, not converted.
 3. **Office files** (Word, PowerPoint, Excel), shown with their real layout. How to handle large spreadsheets is still open.
-4. **Code review.** Comments on diffs and pull requests. Until then, use Plannotator directly for code.
+4. **Code review.** Comments on diffs and pull requests. Built as `roast diff`; posting comments to GitHub is still to come.
 5. **Live edits.** Changed passages are highlighted after each Submit, and comments re-attach even when their passage was reworded.
 6. **Refinements.** An approval gate the agent must wait on, the agent asking you questions in a new thread, suggested replacement text, JSON output for scripts, and support for agents beyond Claude Code.
 
