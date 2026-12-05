@@ -8,6 +8,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { CheckCircle2, ChevronDown, CircleAlert, Clock, MessageSquare, PlugZap, X } from "lucide-react";
 import type { Anchor, Thread } from "../../src/shared/types.ts";
 import { submitButton } from "./lib/submit.ts";
+import { pageTitle } from "./lib/pageTitle.ts";
 import { anchorFor, locate, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type PopoverPlace, type RectPick } from "./lib/popover.ts";
@@ -57,6 +58,10 @@ function popoverAt(rect: DOMRect): { top: number; left: number } {
 
 export function App() {
   const r = useReview();
+  const title = pageTitle(r.loaded);
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
   const docRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   /** The PDF or image view's thread locator. */
