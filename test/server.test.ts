@@ -41,7 +41,7 @@ test("health and state", async (t) => {
   const s = await request(port, "GET", "/api/state");
   assert.equal(s.status, 200);
   assert.equal(s.body.displayPath, "spec.md");
-  assert.equal(s.body.markdown, "# Spec\n\nline three\n");
+  assert.equal(s.body.text, "# Spec\n\nline three\n");
   assert.equal(s.body.state.round, 1);
   assert.equal(s.body.session, app.session);
 });

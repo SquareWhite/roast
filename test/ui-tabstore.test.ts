@@ -20,7 +20,8 @@ const state = (displayPath: string): StateResponse => ({
   session: "s1",
   rev: 1,
   displayPath,
-  markdown: "# Doc\n",
+  kind: "markdown",
+  text: "# Doc\n",
   state: { version: 1, file: displayPath, round: 1, finished: false, threads: [] },
 });
 

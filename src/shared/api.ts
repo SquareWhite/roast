@@ -14,6 +14,7 @@
 // being gone: the agent is working, so it holds the change and replays it
 // when the next `roast` starts.
 
+import type { FileKind } from "./fileKinds.ts";
 import type { Anchor, ReviewState, Thread } from "./types.ts";
 
 /** GET /api/health. The tab polls this about once a second. */
@@ -32,10 +33,16 @@ export interface StateResponse {
   rev: number;
   /** Path of the file as the user gave it, for display. */
   displayPath: string;
-  /** The current file contents. */
-  markdown: string;
+  /** How the tab shows the file. See `fileKinds.ts`. */
+  kind: FileKind;
+  /** Code only: the language for syntax highlighting. */
+  language?: string;
+  /** Text kinds (markdown, code): the current file contents. PDF and images: "" (fetch `GET /api/file`). */
+  text: string;
   state: ReviewState;
 }
+
+/** GET /api/file: the reviewed file's raw bytes, with its content type. For PDF and images. */
 
 /**
  * POST /api/threads: start a thread.
@@ -45,6 +52,12 @@ export interface StateResponse {
 export interface CreateThreadRequest {
   anchor: Anchor | null;
   text: string;
+  /**
+   * PDF and images, region comments only: a PNG of the marked area as a
+   * `data:image/png;base64,…` URL. The server saves it under `.roast/` and
+   * sets `anchor.picture`. At most 2 MB.
+   */
+  picture?: string;
 }
 export interface ThreadResponse {
   rev: number;

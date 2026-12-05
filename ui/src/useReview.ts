@@ -136,7 +136,7 @@ export function useReview(): Review {
   /** Fetch the state, re-attach threads to this version of the file, record what moved. */
   const load = useCallback(async () => {
     let s = await getState();
-    const model = modelFor(s.markdown);
+    const model = modelFor(s.text);
     const patches = (endedSession.current === s.session ? [] : reanchor(model, s.state.threads)).filter((p) => {
       const key = `${s.session}:${JSON.stringify(p)}`;
       if (sentPatches.current.has(key)) return false;
@@ -287,7 +287,7 @@ export function useReview(): Review {
 
   const now = () => new Date().toISOString();
 
-  const model = useMemo(() => (loaded ? modelFor(loaded.markdown) : null), [loaded]);
+  const model = useMemo(() => (loaded ? modelFor(loaded.text) : null), [loaded]);
   const view = useMemo(() => (loaded ? applyOps(loaded.state, queue) : null), [loaded, queue]);
 
   return {

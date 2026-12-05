@@ -11,6 +11,7 @@ import path from "node:path";
 import { formatFinished, formatQuestion, formatRound, formatTimeout } from "../output/format.ts";
 import { requestJson } from "../server/client.ts";
 import type { AgentReplyRequest } from "../shared/api.ts";
+import { fileTypeFor } from "../shared/fileKinds.ts";
 import { findRunningServer, listenForFile } from "../server/port.ts";
 import { createRoastServer, type WakeReason } from "../server/server.ts";
 import { resolveUiDir } from "../server/static.ts";
@@ -113,7 +114,7 @@ async function review(argv: string[]): Promise<string> {
   const absPath = path.resolve(arg);
   const displayPath = displayPathFor(arg);
 
-  if (!/\.(md|markdown)$/i.test(absPath)) throw new CliError(`${displayPath} isn't a markdown file (.md or .markdown)`);
+  if (!fileTypeFor(absPath)) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, PDFs and images`);
   let stat: fs.Stats;
   try {
     stat = fs.statSync(absPath);

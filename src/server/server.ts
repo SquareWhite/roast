@@ -11,6 +11,7 @@ import type {
   SubmitResponse,
   ThreadResponse,
 } from "../shared/api.ts";
+import { fileTypeFor, isTextKind } from "../shared/fileKinds.ts";
 import type { ReviewState, Thread } from "../shared/types.ts";
 import {
   addAgentReply,
@@ -169,13 +170,16 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       return sendJson(res, 200, body);
     }
     if (route("GET", "state")) {
-      let markdown: string;
-      try {
-        markdown = fs.readFileSync(opts.absPath, "utf8");
-      } catch {
-        throw new HttpError(500, "can't read the reviewed file");
+      const type = fileTypeFor(opts.absPath) ?? { kind: "markdown" as const };
+      let text = "";
+      if (isTextKind(type.kind)) {
+        try {
+          text = fs.readFileSync(opts.absPath, "utf8");
+        } catch {
+          throw new HttpError(500, "can't read the reviewed file");
+        }
       }
-      const body: StateResponse = { session, rev, displayPath: opts.displayPath, markdown, state };
+      const body: StateResponse = { session, rev, displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
       return sendJson(res, 200, body);
     }
     if (route("POST", "threads")) {

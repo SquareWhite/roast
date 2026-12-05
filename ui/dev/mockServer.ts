@@ -263,7 +263,7 @@ export function roastMock(): Plugin {
       return send(res, 200, { session, rev, path: "/demo/docs/kiln-spec.md" } satisfies HealthResponse);
     }
     if (method === "GET" && path === "/api/state") {
-      return send(res, 200, { session, rev, displayPath: "docs/kiln-spec.md", markdown: md, state } satisfies StateResponse);
+      return send(res, 200, { session, rev, displayPath: "docs/kiln-spec.md", kind: "markdown", text: md, state } satisfies StateResponse);
     }
     if (method === "GET") return send(res, 404, { error: "not found" });
     if (ended) return send(res, 503, { error: "the agent is working; try again when roast runs" });

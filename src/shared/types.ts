@@ -6,13 +6,31 @@ export const STATE_VERSION = 1;
 
 export type Author = "you" | "agent";
 
+/** A box on a PDF page or an image, as fractions (0-1) of the page's width and height from its top-left corner. */
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 /** Where a thread sits in the file. `null` on a thread means the whole file. */
 export interface Anchor {
-  /** The selected text, as rendered in the tab. */
+  /** The selected text, as rendered in the tab. "" for a region comment with no text in it. */
   quote: string;
-  /** 1-based source lines of the quote in the markdown file. */
+  /** Text files (markdown, code): 1-based source lines of the quote. PDF and images: 0. */
   startLine: number;
   endLine: number;
+  /** PDF: 1-based page. Images: always 1. Unset for text files. */
+  page?: number;
+  /** PDF and images, region comments only: the marked box on the page. */
+  rect?: Rect;
+  /**
+   * PDF and images, region comments only: a PNG of the marked area, saved by
+   * the server under `.roast/`, as a path relative to the reviewed file's folder.
+   * The agent opens it to see what you marked.
+   */
+  picture?: string;
   /** Opaque data the tab uses to restore the exact highlight. The CLI and server never read it. */
   hint?: unknown;
 }

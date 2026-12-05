@@ -12,14 +12,14 @@ const SPEC = "# Spec\n\nrevenue grew 40% year on year\n\n## Rollout\n";
 
 test("bad arguments: missing file, not markdown, no args", async (t) => {
   const dir = tempDir(t);
-  writeFile(dir, "notes.txt", "x");
+  writeFile(dir, "notes.docx", "x");
   const missing = await runCliToEnd(t, ["nope.md"], { cwd: dir });
   assert.equal(missing.code, 1);
   assert.equal(missing.stdout, "");
   assert.match(missing.stderr, /^roast: nope\.md doesn't exist\n$/);
-  const txt = await runCliToEnd(t, ["notes.txt"], { cwd: dir });
+  const txt = await runCliToEnd(t, ["notes.docx"], { cwd: dir });
   assert.equal(txt.code, 1);
-  assert.match(txt.stderr, /isn't a markdown file/);
+  assert.match(txt.stderr, /can.t review notes\.docx/);
   const none = await runCliToEnd(t, [], { cwd: dir });
   assert.notEqual(none.code, 0);
   assert.match(none.stderr, /Usage/);
