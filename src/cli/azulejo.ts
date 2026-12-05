@@ -106,8 +106,8 @@ export async function openTile(url: string): Promise<{ tile: string } | { why: s
 
 /**
  * Whether tile `id` still exists and is a browser tile on this review's server
- * (http://127.0.0.1:<port>). Anything else, including errors, is false: the
- * user may have closed the tile or browsed it elsewhere.
+ * (see isReviewUrl). Anything else, including errors, is false: the user may
+ * have closed the tile or browsed it elsewhere.
  */
 export async function tileShowsReview(id: string, port: number): Promise<boolean> {
   const res = await azj(["tile", "get", "--tile", id, "--json"]);
@@ -134,23 +134,39 @@ function collect(value: unknown, kinds: string[], urls: string[], depth: number)
   for (const [key, v] of Object.entries(value)) {
     if (typeof v === "string") {
       if (key === "kind") kinds.push(v);
-      else if (/^(url|current_?url)$/i.test(key)) urls.push(v);
+      else if (/^(url|current_?url|href)$/i.test(key)) urls.push(v);
     } else collect(v, kinds, urls, depth + 1);
   }
 }
 
-function isReviewUrl(raw: string, port: number): boolean {
+/** The names a browser may show this machine's loopback address under. */
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * Whether a tile's URL is on this review's server: http on the loopback
+ * address (127.0.0.1, localhost or [::1], any case, a trailing dot on
+ * localhost too) at `port`. Path, query and #fragment don't matter: the tab
+ * adds a fragment for section links, and a URL may come with or without its
+ * trailing slash. A URL without its scheme counts as http.
+ */
+export function isReviewUrl(raw: string, port: number): boolean {
+  const text = raw.trim();
   try {
-    const u = new URL(raw);
-    return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port === String(port);
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+    const host = u.hostname.replace(/\.$/, "");
+    return u.protocol === "http:" && LOOPBACK.has(host) && (u.port || "80") === String(port);
   } catch {
     return false;
   }
 }
 
-/** Closes tile `id`, but only while it still shows this review. Failures are ignored. */
+/** Closes tile `id`, but only while it still shows this review. Never throws: failures are ignored. */
 export async function closeTileIfReview(id: string, port: number): Promise<void> {
-  if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
+  try {
+    if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
+  } catch {
+    // the tile stays; the review's output matters more
+  }
 }
 
 // The sidecar.

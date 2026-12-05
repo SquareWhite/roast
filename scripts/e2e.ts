@@ -920,15 +920,24 @@ ${NEXT_ROUND}`,
     const b = await submitButton();
     return b.label === "Submit" && !b.disabled && (await submitTip()).text === "Everything's resolved: Submit finishes the review";
   });
+  // Record the finished screen's phases as they come.
+  await js(`window.__finishPhases = []; new MutationObserver(() => {
+    const p = document.querySelector("[data-finished-screen]")?.dataset.finishedScreen;
+    if (p && window.__finishPhases.at(-1) !== p) window.__finishPhases.push(p);
+  }).observe(document.body, { subtree: true, childList: true, attributes: true }); 0`);
   await doubleClickButton("Submit"); // an impatient double-click must not queue a second Submit
   out = await ended(run, "the final Submit");
   equal("finished line", out.stdout.trim(), "The review of doc.md is finished: every thread is resolved. Carry on with your task.");
   await waitText("the finished status", "Review finished");
+  // This tab wasn't opened by a script (and has history): Chrome won't let it close itself.
+  await waitFor("the you-can-close screen", () => js<boolean>(`!!document.querySelector('[data-finished-screen="stayed"]')`), 5000);
+  equal("the tab confirmed, tried to close, then stayed", await js<string[]>(`window.__finishPhases`), ["closing", "stayed"]);
+  check("it says you can close the tab", (await bodyText()).includes("You can close this tab"));
+  check("the finished screen replaces the review", await js<boolean>(`!document.querySelector("[data-submit]") && !document.querySelector("article.doc")`));
   await sleep(1500);
   check("finished stays shown after roast exits", (await bodyText()).includes("Review finished"));
-  equal("after finishing, Submit is just disabled", await submitButton(), { label: "Submit", disabled: true });
   equal("nothing left queued", await queuedCount(), 0);
-  await shot("3-finished");
+  await themedShots("3-finished");
 
   step("7. roast again reopens the review; --timeout 2 ends cleanly; the tab reconnects");
   run = await startRoast(["--timeout", "2"]);
@@ -1009,6 +1018,7 @@ ${NEXT_ROUND}`,
   await markdownTables();
   await markdownRendering();
   await markdownFigures();
+  await closesItself();
 
   step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
@@ -2666,6 +2676,55 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   await stop(run.child);
   await ended(run, "SIGTERM");
   reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- a tab a script opened closes itself
+
+/**
+ * A helper page opens the review with window.open (as a script-opened tab,
+ * which a browser lets close itself). Finishing the review there shows the
+ * confirmation, then the tab closes. The main tab, not opened by script,
+ * stays (step 6).
+ */
+async function closesItself(): Promise<void> {
+  step("12f. A tab a script opened: finish the review, it confirms and closes itself");
+  const file = "close.md";
+  fs.writeFileSync(path.join(workDir, file), "# Close Me\n\nA short note for the walk's crew.\n");
+  const run = await startRoast([], file);
+  const url = `http://127.0.0.1:${reviewPort}/`;
+  const helper = await openTab("about:blank");
+  const before = new Set(((await (await fetch(`${devtools}/json/list`)).json()) as { id: string }[]).map((t) => t.id));
+  const opened = await helper.tab.send("Runtime.evaluate", { expression: `!!(window.__review = window.open(${JSON.stringify(url)}, "_blank"))`, userGesture: true, returnByValue: true });
+  check("the helper page opened the review", opened.result?.value === true, opened);
+  const target = await waitFor("the review's tab", async () => {
+    const list = (await (await fetch(`${devtools}/json/list`)).json()) as { id: string; type: string; url: string; webSocketDebuggerUrl: string }[];
+    return list.find((t) => t.type === "page" && !before.has(t.id) && t.url.startsWith(url));
+  });
+  const main = cdp;
+  cdp = await attach(target.webSocketDebuggerUrl);
+  try {
+    await waitText("the doc in the opened tab", "A short note for the walk's crew.");
+    await clickButton("Submit");
+    await waitFor("the confirmation", () => js<boolean>(`document.querySelector("[data-finished-screen]")?.dataset.finishedScreen === "closing"`), 5000);
+    check("it says the review is finished", (await bodyText()).includes("Review finished"));
+  } finally {
+    cdp = main;
+  }
+  const out = await ended(run, "the Submit in the opened tab");
+  equal("finished line", out.stdout.trim(), `The review of ${file} is finished: every thread is resolved. Carry on with your task.`);
+  const gone = await waitFor(
+    "the opened tab to close",
+    async () => {
+      const list = (await (await fetch(`${devtools}/json/list`)).json()) as { id: string }[];
+      return !list.some((t) => t.id === target.id);
+    },
+    5000,
+  ).catch(() => false);
+  check("the opened tab closed itself", gone);
+  const closed = await helper.tab.send("Runtime.evaluate", { expression: `window.__review.closed`, returnByValue: true });
+  equal("the helper sees it closed", closed.result?.value, true);
+  helper.tab.close();
+  await fetch(`${devtools}/json/close/${helper.id}`);
 }
 
 let exitCode = 0;

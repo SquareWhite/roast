@@ -10,7 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { azjPath, bundleCandidates, findAzj, inAzulejo, resetAzjCache } from "../src/cli/azulejo.ts";
+import { azjPath, bundleCandidates, findAzj, inAzulejo, isReviewUrl, resetAzjCache } from "../src/cli/azulejo.ts";
 import { request, runCli, tempDir, writeFile } from "./helpers.ts";
 
 const SPEC = "# Spec\n\nrevenue grew 40% year on year\n";
@@ -24,6 +24,8 @@ case "$1 $2" in
     echo "tile \${FAKE_AZJ_NEW:-tile_test1}" ;;
   "tile get")
     if [ -f "$FAKE_AZJ_TILE" ]; then /bin/cat "$FAKE_AZJ_TILE"; else echo "no such tile" >&2; exit 1; fi ;;
+  "tile close")
+    if [ -n "$FAKE_AZJ_CLOSE_FAIL" ]; then echo "socket gone" >&2; echo "half a reply"; exit 3; fi ;;
 esac
 `;
 const FAKE_OPEN = `#!/bin/sh
@@ -338,6 +340,96 @@ test("finished: closes the stored tile when it still shows the review, then forg
   assert.match(out.stdout, /^The review of spec\.md is finished/);
   assert.deepEqual(r.azjLog(), ["tile get --tile tile_test1 --json", "tile close --tile tile_test1"]);
   assert.ok(!fs.existsSync(r.sidecar));
+});
+
+test("isReviewUrl: the review's port on loopback, whatever the path, query, fragment or host spelling", () => {
+  const yes = [
+    "http://127.0.0.1:4321/",
+    "http://127.0.0.1:4321",
+    "http://localhost:4321/",
+    "http://localhost:4321",
+    "http://LOCALHOST:4321/",
+    "http://localhost.:4321/",
+    "http://[::1]:4321/",
+    "http://127.0.0.1:4321/#risks",
+    "http://localhost:4321/#section-2-budget",
+    "http://127.0.0.1:4321/?x=1",
+    "http://127.0.0.1:4321/?x=1#risks",
+    "http://127.0.0.1:4321/index.html",
+    "  http://127.0.0.1:4321/  ",
+    "127.0.0.1:4321/",
+    "localhost:4321/#risks",
+  ];
+  for (const u of yes) assert.equal(isReviewUrl(u, 4321), true, u);
+  const no = [
+    "http://127.0.0.1:4322/",
+    "http://localhost:43210/",
+    "https://127.0.0.1:4321/",
+    "http://example.invalid:4321/",
+    "http://127.0.0.2:4321/",
+    "http://localhost.example.invalid:4321/",
+    "http://127.0.0.1/",
+    "file:///tmp/x.html",
+    "about:blank",
+    "",
+    "not a url",
+  ];
+  for (const u of no) assert.equal(isReviewUrl(u, 4321), false, u);
+  assert.equal(isReviewUrl("http://127.0.0.1/", 80), true, "the default port");
+});
+
+test("finished: the tile shows the review under localhost with a section fragment: closes it", async (t) => {
+  const r = rig(t);
+  const port = await freePort();
+  seedSidecar(r);
+  fs.writeFileSync(r.tileFile, tileJson("browser", `http://localhost:${port}/#risks`));
+  const run = runCli(t, ["spec.md"], { cwd: r.dir, env: { ...r.env, ROAST_PORT: String(port), ROAST_BROWSER_WAIT_MS: "60000" } });
+  await run.port;
+  await actAsTab(port);
+  assert.equal((await request(port, "POST", "/api/submit")).body.outcome, "finished");
+  assert.equal((await run.done).code, 0);
+  assert.deepEqual(r.azjLog(), ["tile get --tile tile_test1 --json", "tile close --tile tile_test1"]);
+});
+
+test("finished: a queued Submit replayed as roast starts (tile check in flight) still closes the tile", async (t) => {
+  const r = rig(t);
+  const port = await freePort();
+  seedSidecar(r);
+  fs.writeFileSync(r.tileFile, tileJson("browser", `http://127.0.0.1:${port}/`));
+  const run = runCli(t, ["spec.md"], { cwd: r.dir, env: { ...r.env, ROAST_PORT: String(port), ROAST_BROWSER_WAIT_MS: "0" } });
+  await run.port;
+  // The tab's outbox replays at once: a health check, then the Submit it queued while roast was down.
+  await actAsTab(port);
+  assert.equal((await request(port, "POST", "/api/submit")).body.outcome, "finished");
+  const out = await run.done;
+  assert.equal(out.code, 0);
+  assert.equal(out.stdout, "The review of spec.md is finished: every thread is resolved. Carry on with your task.\n");
+  assert.equal(r.azjLog().at(-1), "tile close --tile tile_test1");
+  assert.ok(!r.azjLog().some((l) => l.startsWith("browser open")), "no new tile");
+  assert.deepEqual(r.openLog(), []);
+  assert.ok(!fs.existsSync(r.sidecar));
+});
+
+test("finished: azj fails to close the tile: the output is untouched", async (t) => {
+  const envs: Record<string, string>[] = [{ FAKE_AZJ_CLOSE_FAIL: "1" }, { ROAST_AZJ: "/nonexistent/azj", PATH: "/nonexistent" }];
+  for (const env of envs) {
+    const r = rig(t);
+    const port = await freePort();
+    seedSidecar(r);
+    fs.writeFileSync(r.tileFile, tileJson("browser", `http://127.0.0.1:${port}/`));
+    const run = runCli(t, ["spec.md"], {
+      cwd: r.dir,
+      env: { ...r.env, ROAST_AZJ_CANDIDATES: "", ROAST_PORT: String(port), ROAST_BROWSER_WAIT_MS: "60000", ...env },
+    });
+    await run.port;
+    await actAsTab(port);
+    assert.equal((await request(port, "POST", "/api/submit")).body.outcome, "finished");
+    const out = await run.done;
+    assert.equal(out.code, 0);
+    assert.equal(out.stdout, "The review of spec.md is finished: every thread is resolved. Carry on with your task.\n");
+    assert.doesNotMatch(out.stderr, /socket gone|half a reply|Error|\n\s+at /);
+    assert.ok(!fs.existsSync(r.sidecar), "forgets the tile all the same");
+  }
 });
 
 test("finished: leaves a tile alone that the user repurposed, and forgets it", async (t) => {

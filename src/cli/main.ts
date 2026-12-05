@@ -150,11 +150,18 @@ async function openReview(url: string, port: number, statePath: string, stillWan
   openBrowser(url);
 }
 
-/** Closes the Azulejo tile roast opened for this review, if it still shows it, and forgets it. */
+/**
+ * Closes the Azulejo tile roast opened for this review, if it still shows it,
+ * and forgets it. Never throws: a tile left open mustn't cost the agent its output.
+ */
 async function closeReviewTile(port: number, statePath: string): Promise<void> {
-  const stored = readTile(statePath);
-  if (!stored) return;
-  if (inAzulejo()) await closeTileIfReview(stored, port);
+  try {
+    const stored = readTile(statePath);
+    if (!stored) return;
+    if (inAzulejo()) await closeTileIfReview(stored, port);
+  } catch {
+    // leave the tile
+  }
   forgetTile(statePath);
 }
 
@@ -331,8 +338,10 @@ async function waitForReview(run: ReviewRun): Promise<string> {
   if (outcome.kind !== "timeout") await delay(FLUSH_MS); // let the tab's response go out first
   await app.close();
   saveState(statePath, app.getState());
-  await opening; // so a tile it opened is on file before we look for it
-  // The tab may still be showing "finished"; closing its tile now is fine.
+  await opening?.catch(() => {}); // so a tile it opened is on file before we look for it
+  // Every finish ends here: a Submit from the tab, or one it queued while
+  // roast was down and replayed into this session. The tab may still be
+  // showing "finished"; closing its tile now is fine.
   if (outcome.kind === "finished") {
     if (browserOn) await closeReviewTile(listened.port, statePath);
     else forgetTile(statePath);

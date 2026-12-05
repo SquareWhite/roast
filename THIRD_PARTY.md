@@ -35,6 +35,8 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/lib/htmlBlock.ts` (dropped tags) | `packages/core/markdown-structure.ts` (`DROPPED_HTML_BLOCK_TAGS`) |
 | `ui/src/lib/sanitize.ts` | `packages/ui/utils/sanitizeHtml.ts` (the DOMPurify allowlist, a private instance), cut down: no markdown pass, no author colours, no media |
 | `ui/src/lib/mermaid.ts` | `packages/ui/utils/mermaid.ts` (lazy runtime, `MERMAID_CONFIG`: strict security, the label pass, `secure` keys) and `packages/ui/utils/diagram-render.ts` (render, leftover clean-up, the svg re-sanitised into a detached fragment), cut down: Mermaid's own light and dark themes |
+| `ui/src/lib/closeTab.ts` | `packages/ui/hooks/useAutoClose.ts` (`tryClose`: `window.close()`, then check `window.closed` to tell a refused close), cut down: no countdown setting, no native-window bridge |
+| `ui/src/components/FinishedScreen.tsx` | `packages/ui/components/CompletionOverlay.tsx` (the full-page done screen: check badge, title, close-tab line), cut down and restyled |
 | `src/server/asset.ts` (response headers) | `packages/shared/local-image.ts` (`LOCAL_IMAGE_CSP`, nosniff, same-origin resource policy); the path rules are roast's |
 
 ## Bundled libraries

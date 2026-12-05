@@ -2,7 +2,9 @@
 // a sidebar beside the file. Narrow ones show a thread in a popover by its
 // passage, and the whole list in a drawer from the top bar. The page never
 // scrolls by itself: only picking a thread in the list moves it. A figure in
-// a markdown doc opens enlarged (FigureLightbox) to mark an area on it.
+// a markdown doc opens enlarged (FigureLightbox) to mark an area on it. When
+// this tab's Submit finishes the review, FinishedScreen takes the page and the
+// tab closes itself.
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Clock, MessageSquare, PlugZap, X } from "lucide-react";
@@ -16,6 +18,7 @@ import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, own
 import type { Locate, Located } from "./components/PagedView.tsx";
 import { locateInDiff } from "./components/DiffView.tsx";
 import { CommentBox } from "./components/CommentBox.tsx";
+import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
 import { ThreadCard, ThreadsPanel, threadCounts, Working, type ThreadActions } from "./components/ThreadsPanel.tsx";
 import { ThreadsDrawer } from "./components/ThreadsDrawer.tsx";
@@ -402,6 +405,11 @@ export function App() {
   // The popovers keep their last content while they animate out.
   const comment = useLinger(sel);
   const threadPop = useLinger(!wide && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
+
+  // This tab's Submit finished the review: a moment's confirmation, then the
+  // tab closes itself, or says you can close it. A new round brings the review back.
+  const finishPhase = useFinishClose(r.outcome === "finished");
+  if (finishPhase) return <FinishedScreen phase={finishPhase} file={r.loaded?.displayPath} />;
 
   return (
     <div className="min-h-screen">

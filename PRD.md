@@ -31,7 +31,7 @@ The user works with a coding agent such as Claude Code on a Mac and asks it for 
 3. On a fourth passage you write "@agent where does the 200 ms target come from?". Within a minute the agent's answer appears under your comment. The file doesn't change.
 4. You click Submit. The agent gets the four untagged comments, each with the passage it refers to. It answers each one ("Changed to 31%, matching the appendix", "Kept this section: the API team needs it, see line 40") and edits the file.
 5. The agent runs `roast spec.md` again. The same tab updates with the edited spec, each thread showing the agent's reply under your comment. The agent resolved the three it fixed and left open the one it pushed back on. You reopen one of the three, reply to both open threads, and click Submit.
-6. After one more round every thread is resolved. You click Submit, the agent is told the review is finished, and it carries on with the task.
+6. After one more round every thread is resolved. You click Submit, the agent is told the review is finished, and it carries on with the task. The tab says "Review finished" for a moment and closes itself; when the browser won't let a page close a tab it didn't open, it says you can close it.
 
 ## The review loop
 

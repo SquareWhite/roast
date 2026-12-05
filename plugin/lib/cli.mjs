@@ -2004,20 +2004,26 @@ function collect(value, kinds, urls, depth) {
   for (const [key, v] of Object.entries(value)) {
     if (typeof v === "string") {
       if (key === "kind") kinds.push(v);
-      else if (/^(url|current_?url)$/i.test(key)) urls.push(v);
+      else if (/^(url|current_?url|href)$/i.test(key)) urls.push(v);
     } else collect(v, kinds, urls, depth + 1);
   }
 }
+var LOOPBACK = /* @__PURE__ */ new Set(["127.0.0.1", "localhost", "[::1]"]);
 function isReviewUrl(raw, port) {
+  const text = raw.trim();
   try {
-    const u = new URL(raw);
-    return u.protocol === "http:" && u.hostname === "127.0.0.1" && u.port === String(port);
+    const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`);
+    const host = u.hostname.replace(/\.$/, "");
+    return u.protocol === "http:" && LOOPBACK.has(host) && (u.port || "80") === String(port);
   } catch {
     return false;
   }
 }
 async function closeTileIfReview(id, port) {
-  if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
+  try {
+    if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
+  } catch {
+  }
 }
 function tileFileFor(statePath) {
   return path7.join(path7.dirname(statePath), `.${path7.basename(statePath, ".json")}.azulejo.json`);
@@ -2180,9 +2186,12 @@ async function openReview(url, port, statePath, stillWanted) {
   openBrowser(url);
 }
 async function closeReviewTile(port, statePath) {
-  const stored = readTile(statePath);
-  if (!stored) return;
-  if (inAzulejo()) await closeTileIfReview(stored, port);
+  try {
+    const stored = readTile(statePath);
+    if (!stored) return;
+    if (inAzulejo()) await closeTileIfReview(stored, port);
+  } catch {
+  }
   forgetTile(statePath);
 }
 function browserWaitMs() {
@@ -2319,7 +2328,8 @@ async function waitForReview(run) {
   if (outcome.kind !== "timeout") await delay(FLUSH_MS);
   await app.close();
   saveState(statePath, app.getState());
-  await opening;
+  await opening?.catch(() => {
+  });
   if (outcome.kind === "finished") {
     if (browserOn) await closeReviewTile(listened.port, statePath);
     else forgetTile(statePath);
