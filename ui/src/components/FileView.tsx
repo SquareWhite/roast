@@ -2,7 +2,7 @@
 // code) render from their source model (lib/fileModel.ts); PDFs and images
 // render as pages (PagedView, loaded on demand).
 
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type MutableRefObject } from "react";
 import type { StateResponse } from "../../../src/shared/api.ts";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
@@ -10,6 +10,7 @@ import type { Span } from "../lib/anchor.ts";
 import type { DocModel } from "../lib/docModel.ts";
 import { CodeView, type LineRange } from "./CodeView.tsx";
 import { Doc } from "./Doc.tsx";
+import type { Locate } from "./PagedView.tsx";
 
 // Loaded on demand: a markdown or code review never downloads the page view (or pdf.js, which it loads in turn).
 const PagedView = lazy(() => import("./PagedView.tsx").then((m) => ({ default: m.PagedView })));
@@ -70,8 +71,13 @@ export interface PagedFileViewProps {
   loaded: StateResponse;
   threads: Thread[];
   focusId: string | null;
-  onFocus: (id: string | null) => void;
+  /** A click on a thread's highlight or marked area, with where it landed. */
+  onFocus: (id: string | null, at?: { x: number; y: number }) => void;
+  /** Filled with the view's thread locator (where a thread sits on screen). */
+  locate?: MutableRefObject<Locate | null>;
   onCreate: (anchor: Anchor, text: string, picture?: string) => void;
+  /** You moved a mark of your draft region comment: its new anchor and picture. */
+  onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
 }
 

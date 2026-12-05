@@ -17,6 +17,7 @@ import { fileTypeFor, isTextKind } from "../shared/fileKinds.ts";
 import type { ReviewState, Thread } from "../shared/types.ts";
 import {
   addAgentReply,
+  checkPictureMove,
   createThread,
   deleteDraft,
   editDraft,
@@ -277,11 +278,19 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       return;
     }
     if (route("PATCH", "threads", "*")) {
-      const body = await readJson(req);
-      if (diff && ["anchor", "lost", "changed"].some((key) => field(body, key) !== undefined)) {
+      const body = await readJson(req, MAX_THREAD_BODY);
+      if (diff && ["anchor", "lost", "changed", "picture"].some((key) => field(body, key) !== undefined)) {
         throw new HttpError(400, "roast re-attaches diff threads itself: send only state");
       }
-      const thread = mutate(() => updateThread(state, parts[1]!, body));
+      // A mark moved on a draft region comment: a new picture of the area.
+      const rawPicture = field(body, "picture");
+      const picture = rawPicture === undefined ? null : decodePicture(rawPicture);
+      const thread = mutate(() => {
+        if (picture) checkPictureMove(state, parts[1]!, field(body, "anchor"));
+        const t = updateThread(state, parts[1]!, body);
+        if (picture && t.anchor) t.anchor.picture = savePicture(opts.absPath, t.id, picture);
+        return t;
+      });
       return sendJson(res, 200, threadResponse(thread));
     }
     if (route("PATCH", "messages", "*")) {

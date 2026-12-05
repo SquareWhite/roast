@@ -10,7 +10,10 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/lib/highlight.ts` (fence labels) | `packages/ui/utils/codeHighlight.ts` (fence label aliases; unlabelled or unknown fences stay plain, no auto-detect), rewritten for highlight.js |
 | `ui/src/components/marks/types.ts` | `packages/ui/components/ImageAnnotator/types.ts` (tools, strokes, colours), cut down; adds the box tool |
 | `ui/src/components/marks/render.ts` | `packages/ui/components/ImageAnnotator/utils.ts` (pen through perfect-freehand, arrow, circle); adds the box and mark bounds |
-| `ui/src/components/marks/history.ts` | `packages/ui/components/ImageAnnotator/strokeHistory.ts` (record, undo), cut down |
+| `ui/src/components/marks/history.ts` | `packages/ui/components/ImageAnnotator/strokeHistory.ts` (record, undo), cut down; adds moving a mark (undo takes it back) |
+| `ui/src/lib/popover.ts` | `packages/ui/components/CommentPopover.tsx` (`computeCommentPopoverPosition`: below the anchor, flipped above, kept in bounds) and `packages/ui/hooks/useIsMobile.ts` (a matchMedia hook), cut down |
+| `ui/src/lib/submitKey.ts` | `packages/ui/utils/commentSubmitKey.ts` (which key sends, IME composition), cut down: Enter always sends |
+| `ui/src/components/ThreadsDrawer.tsx` | `packages/ui/components/AnnotationPanel.tsx` (the mobile panel: backdrop, panel fixed to the right edge, close button), cut down |
 | `ui/src/components/marks/Toolbar.tsx` | `packages/ui/components/ImageAnnotator/Toolbar.tsx` (tool buttons, swatches, undo, icons), cut down; adds box and text tools |
 | `ui/src/components/PagedView.tsx` (stroke input, picture compositing) | `packages/ui/components/ImageAnnotator/Canvas.tsx` and `index.tsx`, adapted onto PDF pages and images |
 | `src/diff/files.ts` | `packages/core/diff-files.ts` (`parseDiffToFiles`, `countPatchChanges`, `diffHunkLines`), cut down; hunks keep their function-context header |

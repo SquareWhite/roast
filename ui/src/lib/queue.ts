@@ -23,7 +23,8 @@ export const isTempId = (id: string) => id.startsWith("tmp_");
 /**
  * Add an op. Edits and deletes of messages still in the queue change or drop
  * the queued op instead, and deleting a queued thread's first message drops
- * everything queued for that thread.
+ * everything queued for that thread. Moving the marks of a queued comment
+ * changes its anchor and picture.
  */
 export function enqueue(ops: readonly Op[], op: Op): Op[] {
   if ((op.kind === "edit" || op.kind === "delete") && isTempId(op.messageId)) {
@@ -34,6 +35,12 @@ export function enqueue(ops: readonly Op[], op: Op): Op[] {
       return ops.filter((o) => o !== origin && !("threadId" in o && o.threadId === origin.threadId));
     }
     return ops.filter((o) => o !== origin);
+  }
+  // Marks moved on a comment still in the queue: the comment goes out with them.
+  if (op.kind === "update" && op.body.picture && op.body.anchor && isTempId(op.threadId)) {
+    const origin = ops.find((o) => o.kind === "create" && o.threadId === op.threadId);
+    if (!origin) return [...ops];
+    return ops.map((o) => (o === origin ? { ...o, anchor: op.body.anchor!, picture: op.body.picture! } : o));
   }
   return [...ops, op];
 }
@@ -171,6 +178,7 @@ export function describeOp(op: Op): string {
     case "update":
       if (op.body.state === "resolved") return "Resolve a thread";
       if (op.body.state === "open") return "Reopen a thread";
+      if (op.body.picture) return "Move a mark";
       return "Re-attach a thread";
     case "edit":
       return mentionsAgent(op.text) ? `Ask the agent: “${clip(op.text)}”` : `Edit a draft: “${clip(op.text)}”`;
@@ -219,12 +227,15 @@ export function endsWait(op: Op): boolean {
  * ops that point at its temporary ids are rewritten to the server's ids.
  *
  * `read` and `write` give the live queue, so ops added while a request is in
- * flight are kept (and remapped too).
+ * flight are kept (and remapped too). `onIds` hears of each swap first, so the
+ * tab can follow a thread it shows from its temporary id to the server's.
  */
 export async function flushQueue(
   read: () => readonly Op[],
   write: (ops: Op[]) => void,
   send: (op: Op) => Promise<OpResult>,
+  /** Told each temporary id the server replaced, and with what. */
+  onIds?: (ids: ReadonlyMap<string, string>) => void,
 ): Promise<FlushResult> {
   const result: FlushResult = { sent: 0, waitEnded: false, offline: false, refused: [], submitOutcome: null };
   const without = (op: Op) => read().filter((o) => o.opId !== op.opId);
@@ -250,6 +261,7 @@ export async function flushQueue(
       if (last) ids.set(op.messageId, last.id);
     }
     if ("outcome" in res) result.submitOutcome = res.outcome;
+    if (ids.size > 0) onIds?.(ids);
     write(ids.size > 0 ? remapIds(without(op), ids) : without(op));
     if (endsWait(op)) {
       result.waitEnded = true;

@@ -80,9 +80,13 @@ export interface Review {
   createThread: (anchor: Anchor | null, text: string, picture?: string) => string;
   reply: (threadId: string, text: string) => void;
   setThreadState: (threadId: string, state: "open" | "resolved") => void;
+  /** Your draft region comment's marks moved: its new anchor and picture. */
+  moveMarks: (threadId: string, anchor: Anchor, picture?: string) => void;
   editMessage: (messageId: string, text: string) => void;
   deleteMessage: (messageId: string) => void;
   submit: () => void;
+  /** The id a thread goes by now: the server's, once it replaced the temporary one `id`; else `id`. */
+  currentId: (id: string) => string;
 }
 
 export function useReview(): Review {
@@ -102,6 +106,8 @@ export function useReview(): Review {
   const sentPatches = useRef(new Set<string>());
   /** The session whose wait ended (Submit, @agent, or it answered a change with 503). */
   const endedSession = useRef<string | null>(null);
+  /** Temporary ids the server replaced, and with what. */
+  const renamed = useRef(new Map<string, string>());
 
   const setQueue = useCallback((ops: Op[]) => {
     queueRef.current = ops;
@@ -213,7 +219,7 @@ export function useReview(): Review {
       // One tab at a time sends the shared outbox; the others skip this turn.
       const res = await oneTabAtATime(`roast-outbox:${location.host}:${pathRef.current}`, async () => {
         if (fresh && modelCache.current) setQueue(retargetQueued(modelCache.current.model, readQueue()));
-        return flushQueue(readQueue, setQueue, sendOp);
+        return flushQueue(readQueue, setQueue, sendOp, (ids) => ids.forEach((to, from) => renamed.current.set(from, to)));
       });
       if (res) {
         if (res.sent > 0) mustLoad = true;
@@ -310,8 +316,10 @@ export function useReview(): Review {
     },
     reply: (threadId, text) => push({ kind: "reply", opId: tempId("o"), threadId, messageId: tempId("m"), text, at: now() }),
     setThreadState: (threadId, state) => push({ kind: "update", opId: tempId("o"), threadId, body: { state } }),
+    moveMarks: (threadId, anchor, picture) => push({ kind: "update", opId: tempId("o"), threadId, body: { anchor, ...(picture ? { picture } : {}) } }),
     editMessage: (messageId, text) => push({ kind: "edit", opId: tempId("o"), messageId, text }),
     deleteMessage: (messageId) => push({ kind: "delete", opId: tempId("o"), messageId }),
     submit: () => push({ kind: "submit", opId: tempId("o") }),
+    currentId: (id) => renamed.current.get(id) ?? id,
   };
 }

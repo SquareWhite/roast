@@ -1,10 +1,12 @@
 // The one comment box: new comments, replies and draft edits. Written for roast.
 // Without @agent the text becomes (or stays) a draft; with @agent it goes to
 // the agent at once, and the send button says so before you press it.
+// Enter sends, Shift+Enter is a new line (lib/submitKey.ts).
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AtSign, Send } from "lucide-react";
 import { mentionsAgent } from "../../../src/shared/types.ts";
+import { isImeCompositionKey, isSubmitKey } from "../lib/submitKey.ts";
 
 interface Props {
   /** Any mode can ask the agent: an edit that adds @agent sends the draft. */
@@ -64,10 +66,11 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
   };
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mention !== null && (e.key === "Tab" || e.key === "Enter")) {
+    if (isImeCompositionKey(e)) return;
+    if (mention !== null && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
       e.preventDefault();
       pickMention();
-    } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    } else if (isSubmitKey(e)) {
       e.preventDefault();
       send();
     } else if (e.key === "Escape" && onCancel) {
@@ -111,8 +114,9 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
         </button>
       )}
       <div className="mt-1.5 flex items-center justify-between gap-2">
-        <span className="text-[0.7rem] text-[var(--muted)]">
-          {asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : "Waits as a draft until Submit"}
+        <span className="flex min-w-0 flex-col text-[0.7rem] leading-snug text-[var(--muted)]">
+          <span>{asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : "Waits as a draft until Submit"}</span>
+          <span data-keys-hint className="text-[0.65rem] opacity-80">Enter to send · Shift+Enter for a new line</span>
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
           {onCancel && (
@@ -124,7 +128,7 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
             type="button"
             onClick={send}
             disabled={!text.trim()}
-            title="⌘/Ctrl + Enter"
+            title="Enter"
             className={`flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-40 ${
               asks ? "bg-[var(--agent)] text-[var(--on-agent)]" : "bg-[var(--accent)] text-[var(--on-accent)]"
             }`}

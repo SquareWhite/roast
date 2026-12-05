@@ -1314,6 +1314,15 @@ function updateThread(state, threadId, patch) {
   if (p.lost !== void 0) thread.lost = p.lost;
   return thread;
 }
+function checkPictureMove(state, threadId, anchor) {
+  const thread = findThread(state, threadId);
+  if (!thread.anchor?.rect || thread.messages.some((m) => m.status !== "draft")) {
+    throw new ReviewError(409, "only a draft region comment's marks can move");
+  }
+  if (typeof anchor !== "object" || anchor === null || anchor.rect === void 0) {
+    throw new ReviewError(400, "a picture goes with a region comment (anchor.rect)");
+  }
+}
 function draftOrRefuse(state, messageId) {
   const found = findMessage(state, messageId);
   if (found.message.status !== "draft") throw new ReviewError(409, "only drafts can be changed");
@@ -1708,11 +1717,18 @@ function createRoastServer(opts) {
       return;
     }
     if (route("PATCH", "threads", "*")) {
-      const body = await readJson(req);
-      if (diff && ["anchor", "lost", "changed"].some((key) => field(body, key) !== void 0)) {
+      const body = await readJson(req, MAX_THREAD_BODY);
+      if (diff && ["anchor", "lost", "changed", "picture"].some((key) => field(body, key) !== void 0)) {
         throw new HttpError(400, "roast re-attaches diff threads itself: send only state");
       }
-      const thread = mutate(() => updateThread(state, parts[1], body));
+      const rawPicture = field(body, "picture");
+      const picture = rawPicture === void 0 ? null : decodePicture(rawPicture);
+      const thread = mutate(() => {
+        if (picture) checkPictureMove(state, parts[1], field(body, "anchor"));
+        const t = updateThread(state, parts[1], body);
+        if (picture && t.anchor) t.anchor.picture = savePicture(opts.absPath, t.id, picture);
+        return t;
+      });
       return sendJson(res, 200, threadResponse(thread));
     }
     if (route("PATCH", "messages", "*")) {

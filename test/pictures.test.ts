@@ -7,7 +7,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { createRoastServer } from "../src/server/server.ts";
 import { decodePicture, isPng, MAX_PICTURE_BYTES, pictureRelPath, savePicture } from "../src/store/picture.ts";
-import { createThread, ReviewError, updateThread, validateAnchor } from "../src/store/review.ts";
+import { checkPictureMove, createThread, ReviewError, updateThread, validateAnchor } from "../src/store/review.ts";
 import { newState, statePathFor } from "../src/store/state.ts";
 import { makePng, pngDataUrl, readJsonFile, request, tempDir, writeFile } from "./helpers.ts";
 
@@ -144,4 +144,36 @@ test("POST /api/threads refuses a bad picture, one without a region, and one on 
     body: { anchor: { quote: "Spec", startLine: 1, endLine: 1 }, text: "x", picture: pngDataUrl(RED) },
   });
   assert.equal(refused.status, 400);
+});
+
+const BLUE = makePng(5, 2, () => [20, 20, 220]);
+const MOVED = { ...REGION, rect: { x: 0.4, y: 0.5, w: 0.3, h: 0.25 } };
+
+test("PATCH /api/threads/:id with a picture: a draft region comment's moved marks replace its rect and picture", async (t) => {
+  const { dir, port, statePath } = await serve(t, "report.pdf", "%PDF-1.4\n");
+  const th = (await request(port, "POST", "/api/threads", { body: { anchor: REGION, text: "Is this to scale?", picture: pngDataUrl(RED) } })).body.thread;
+  const res = await request(port, "PATCH", `/api/threads/${th.id}`, { body: { anchor: MOVED, picture: pngDataUrl(BLUE) } });
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.thread.anchor.rect, MOVED.rect);
+  assert.equal(res.body.thread.anchor.picture, th.anchor.picture);
+  assert.deepEqual(fs.readFileSync(path.join(dir, th.anchor.picture)), BLUE);
+  assert.deepEqual(readJsonFile(statePath).threads[0].anchor.rect, MOVED.rect);
+
+  // a bad picture, or one without a rect, changes nothing
+  assert.equal((await request(port, "PATCH", `/api/threads/${th.id}`, { body: { anchor: MOVED, picture: "data:image/png;base64,aGVsbG8=" } })).status, 400);
+  const { rect: _, ...noRect } = MOVED;
+  assert.equal((await request(port, "PATCH", `/api/threads/${th.id}`, { body: { anchor: noRect, picture: pngDataUrl(RED) } })).status, 400);
+  assert.deepEqual(fs.readFileSync(path.join(dir, th.anchor.picture)), BLUE);
+  assert.deepEqual(readJsonFile(statePath).threads[0].anchor.rect, MOVED.rect);
+  // a text comment on a page has no marks to move
+  const text = (await request(port, "POST", "/api/threads", { body: { anchor: { quote: "Total", startLine: 0, endLine: 0, page: 1 }, text: "Round it." } })).body.thread;
+  assert.equal((await request(port, "PATCH", `/api/threads/${text.id}`, { body: { anchor: MOVED, picture: pngDataUrl(RED) } })).status, 409);
+});
+
+test("checkPictureMove: what the agent has seen stays put", () => {
+  const state = newState("/tmp/example.invalid/report.pdf");
+  const asked = createThread(state, REGION, "@agent is this to scale?").thread;
+  assert.throws(() => checkPictureMove(state, asked.id, MOVED), (e: unknown) => e instanceof ReviewError && e.status === 409);
+  const draft = createThread(state, REGION, "Is this to scale?").thread;
+  assert.doesNotThrow(() => checkPictureMove(state, draft.id, MOVED));
 });

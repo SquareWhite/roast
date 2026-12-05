@@ -436,7 +436,7 @@ const FIND_BUTTON = `(scope, label) => {
   if (!b) return null;
   b.scrollIntoView({ block: "center" });
   const r = b.getBoundingClientRect();
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, disabled: b.disabled };
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, disabled: b.disabled || b.getAttribute("aria-disabled") === "true" };
 }`;
 const CARD = (quote: string | null) =>
   quote?.startsWith("#thread-")
@@ -487,6 +487,36 @@ async function clickButton(label: string, card?: string | null): Promise<void> {
 async function type(text: string): Promise<void> {
   await waitFor("a focused text box", () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA"`));
   await cdp.send("Input.insertText", { text });
+}
+
+const SHIFT = 8;
+/** Presses Enter in the focused box: it sends; with Shift (`modifiers` 8) it's a new line. */
+async function pressEnter(modifiers = 0): Promise<void> {
+  const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers };
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", text: "\r", unmodifiedText: "\r", ...key });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
+/** The point in the middle of the element `selector` matches (inside `scope`, when given), without scrolling. */
+const centreOf = (selector: string) =>
+  js<{ x: number; y: number } | null>(
+    `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+  );
+
+/** The Submit button's tooltip: shown, and what it says. */
+const submitTip = () =>
+  js<{ shown: boolean; text: string }>(`(() => { const b = document.querySelector("[data-submit]"); const tip = document.getElementById(b.getAttribute("aria-describedby")); return { shown: !!tip && !tip.hidden && tip.getBoundingClientRect().width > 0, text: tip?.textContent ?? "" }; })()`);
+
+/** Hovers Submit with the mouse and reads its tooltip, then moves away. */
+async function hoverSubmit(): Promise<{ shown: boolean; text: string }> {
+  const at = (await centreOf("[data-submit]"))!;
+  await mouse("mouseMoved", at.x, at.y, { button: "none" });
+  const tip = await waitFor("the Submit tooltip", async () => {
+    const t = await submitTip();
+    return t.shown && t;
+  }).catch(() => submitTip());
+  await mouse("mouseMoved", 5, 600, { button: "none" });
+  return tip;
 }
 
 /** Selects a passage of the rendered doc by dragging the mouse across it. */
@@ -579,7 +609,8 @@ const cards = () =>
     collapsed: !c.querySelector("ul") && /\\d+ messages?/.test(c.innerText),
   }))`);
 const cardFor = async (quote: string | null) => (await cards()).find((c) => (quote === null ? c.quote === null : c.quote?.includes(quote)));
-const submitButton = () => js<{ label: string; disabled: boolean }>(`(() => { const b = [...document.querySelectorAll("header button")].pop(); return { label: b.textContent.trim(), disabled: b.disabled }; })()`);
+const submitButton = () =>
+  js<{ label: string; disabled: boolean }>(`(() => { const b = document.querySelector("[data-submit]"); return { label: b.textContent.trim(), disabled: b.getAttribute("aria-disabled") === "true" }; })()`);
 
 /** Saves a screenshot when ROAST_E2E_SHOTS is set. `show` is a selector to scroll into view in the threads panel. */
 async function shot(name: string, show?: string): Promise<void> {
@@ -620,9 +651,14 @@ async function main(): Promise<void> {
   await commentOn(Q.spacing, "Is 2m spacing enough for the wind?");
   await commentOn(Q.rain, "Add a covered fallback route.");
   await clickButton("Comment on the whole file");
-  await type("Add a timeline.");
-  await clickButton("Add draft");
+  check("the box says what Enter does", (await bodyText()).includes("Enter to send · Shift+Enter for a new line"));
+  await type("Add a");
+  await pressEnter(SHIFT);
+  await type("timeline.");
+  equal("Shift+Enter makes a new line", await js<string>(`document.activeElement.value`), "Add a\ntimeline.");
+  await pressEnter();
   await waitFor("four threads stored", async () => stored().threads.length === 4 && (await queuedCount()) === 0);
+  equal("Enter sends", stored().threads.find((t) => t.anchor === null)?.messages[0]?.text, "Add a\ntimeline.");
   await clickTitled("Edit draft", null);
   await js(`document.activeElement.select()`);
   await type("Add a timeline section.");
@@ -652,7 +688,9 @@ async function main(): Promise<void> {
   equal("deleting a thread's only draft deletes the thread", stored().threads.length, 4);
   equal("the tab shows four Draft badges", (await cards()).map((c) => c.drafts), [1, 1, 1, 1]);
   equal("Submit reads just Submit with drafts waiting", await submitButton(), { label: "Submit", disabled: false });
-  check("the hint counts the drafts", (await bodyText()).includes("Sends 4 drafts"));
+  check("the hint isn't on the bar", !(await js<string>(`document.querySelector("header").innerText`)).includes("Sends 4 drafts"));
+  equal("hovering Submit shows the hint in a tooltip", await hoverSubmit(), { shown: true, text: "Sends 4 drafts: the agent replies and edits the file" });
+  equal("the tooltip hides again", (await submitTip()).shown, false);
 
   step("2. @agent: roast wakes for that thread only; the reply shows up without a reload");
   await commentOn(Q.cost, "@agent where does the 240 come from?");
@@ -836,6 +874,17 @@ ${NEXT_ROUND}`,
   await waitFor("the tab back online", async () => !(await bodyText()).includes("Agent is working"));
   const sb = await submitButton();
   check("Submit greyed out: nothing new, threads open", sb.disabled && sb.label === "Submit", sb);
+  // On touch there's no hover: tapping the greyed-out Submit shows why.
+  const sAt = (await centreOf("[data-submit]"))!;
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: sAt.x, y: sAt.y }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  const tapped = await waitFor("the tooltip after a tap", async () => {
+    const t = await submitTip();
+    return t.shown && t;
+  }, 3000).catch(() => submitTip());
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  equal("a tap on the greyed-out Submit shows its tooltip", tapped, { shown: true, text: "Nothing new to send" });
   const directResolve = await waitFor("the direct-write resolve in the tab", async () => (await cardFor(Q.cost))?.badge === "Resolved by agent", 5000).catch(() => false);
   check("the agent's direct-write resolve shows in the tab", directResolve, await cardFor(Q.cost));
   roastReply(rain, "Added the map link.", true); // with roast running: goes over HTTP, the tab picks it up
@@ -847,7 +896,7 @@ ${NEXT_ROUND}`,
   equal("your resolve shows a plain badge", (await cardFor(Q.volunteers))?.badge, "Resolved");
   await waitFor("Submit offered to finish", async () => {
     const b = await submitButton();
-    return b.label === "Submit" && !b.disabled && (await bodyText()).includes("Submit finishes the review");
+    return b.label === "Submit" && !b.disabled && (await submitTip()).text === "Everything's resolved: Submit finishes the review";
   });
   await doubleClickButton("Submit"); // an impatient double-click must not queue a second Submit
   out = await ended(run, "the final Submit");
@@ -929,6 +978,7 @@ ${NEXT_ROUND}`,
   await stop(run.child);
   await ended(run, "SIGTERM");
 
+  await narrowScreen();
   await codeFile();
   await pdfReview();
   await imageReview();
@@ -1014,7 +1064,8 @@ async function codeFile(): Promise<void> {
     [CQ.imports]: [1, 1, false],
     [codeQuote(5, 9)]: [5, 9, false],
   });
-  equal("every open thread is painted", await layer("roast-thread"), [CQ.empty, CQ.nulls, CQ.imports, codeQuote(5, 9)].sort());
+  // The last one made stays focused (it followed its id from the tab's to the server's).
+  equal("every open thread is painted, the newest focused", [await layer("roast-thread"), await layer("roast-focus")], [[CQ.empty, CQ.nulls, CQ.imports].sort(), [codeQuote(5, 9)]]);
 
   // Clicking a highlight focuses the smallest thread under it (line 7 sits inside lines 5-9).
   const point = await js<{ x: number; y: number }>(
@@ -1138,6 +1189,8 @@ const REPORT_V2 = [pdfText(72, 700, 28, "Lantern Walk Report, second draft"), pd
 
 const storedOf = (file: string): Stored & { threads: (StoredThread & { anchor: StoredThread["anchor"] & { page?: number; rect?: Record<string, number>; picture?: string } })[] } =>
   JSON.parse(fs.readFileSync(path.join(workDir, ".roast", `${file}.json`), "utf8"));
+type PagedThread = ReturnType<typeof storedOf>["threads"][number];
+const pagedThreads = (file: string): PagedThread[] => storedOf(file).threads;
 
 /** Drags across a page from one point to another, given as fractions of the page. `modifiers`: 1 holds Alt. */
 async function dragOnPage(n: number, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
@@ -1255,6 +1308,45 @@ async function pdfReview(): Promise<void> {
   await js(`window.scrollTo(0, 0)`);
   await shotHere("5-pdf-text-comment");
 
+  // Moving a mark: while you write the comment, on your draft comment, and undo takes a move back.
+  await clickLabelled("Box");
+  await dragOnPage(3, [0.6, 0.65], [0.8, 0.75]);
+  const edge = await js<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-page="3"]').getBoundingClientRect(); return { x: r.left + r.width * 0.7, y: r.top + r.height * 0.65 }; })()`);
+  await mouse("mouseMoved", edge.x, edge.y, { button: "none" });
+  check("over a mark's line: a move cursor", await js<boolean>(`document.querySelector('[data-page="3"]').classList.contains("roast-grab")`));
+  await dragOnPage(3, [0.7, 0.65], [0.6, 0.75]); // the top edge: 0.1 left, 0.1 down
+  await clickLabelled("Comment…", "[data-popover] textarea");
+  await type("Moved box.");
+  await pressEnter();
+  const movedT = await waitFor("the moved box's comment", () => pagedThreads(file).find((t) => t.messages[0]?.text === "Moved box."));
+  const mr = movedT.anchor!.rect!;
+  check("the comment goes out with the box where you moved it", mr.x! > 0.48 && mr.x! < 0.51 && mr.y! > 0.73 && mr.y! < 0.76 && mr.w! < 0.22, mr);
+  const movedPic = path.join(workDir, movedT.anchor!.picture!);
+  check("and its picture", isPng(fs.readFileSync(movedPic)));
+
+  await dragOnPage(3, [0.78, 0.86], [0.92, 0.93]);
+  await dragOnPage(3, [0.85, 0.86], [0.85, 0.81]); // move it up
+  await clickLabelled("Undo"); // takes the move back, keeps the box
+  await clickLabelled("Comment…", "[data-popover] textarea");
+  await type("Undone move.");
+  await pressEnter();
+  const undone = await waitFor("the undone move's comment", () => pagedThreads(file).find((t) => t.messages[0]?.text === "Undone move."));
+  const ur = undone.anchor!.rect!;
+  check("undo takes back a move", ur.y! > 0.85 && ur.y! < 0.87 && ur.x! > 0.77 && ur.x! < 0.79, ur);
+
+  // Your draft comment's box moves too: a new rect and picture.
+  const before = fs.readFileSync(movedPic);
+  await dragOnPage(3, [0.6, 0.75], [0.7, 0.75]); // the moved box's top edge, 0.1 right
+  await waitFor("the draft's box moved", () => (pagedThreads(file).find((t) => t.id === movedT.id)?.anchor?.rect?.x ?? 0) > 0.58, 5000).catch(() => null);
+  const mr2 = pagedThreads(file).find((t) => t.id === movedT.id)!.anchor!.rect!;
+  check("a draft comment's mark moves, and its rect follows", mr2.x! > 0.58 && mr2.x! < 0.61 && Math.abs(mr2.y! - mr.y!) < 0.005, mr2);
+  check("and its picture is made again", !fs.readFileSync(movedPic).equals(before));
+  for (const t of [movedT, undone]) {
+    await clickTitled("Delete draft", `#thread-${t.id}`);
+    await waitFor("the draft deleted", () => !storedOf(file).threads.some((x) => x.id === t.id));
+  }
+  await clickLabelled("Select text");
+
   await clickButton("Submit");
   const out = await ended(run, "Submit of the PDF review");
   sameText(
@@ -1289,6 +1381,221 @@ ${PAGED_NEXT(file)}`,
   equal("the marked area on a page that's gone is lost, keeping its page and picture", [g2!.anchor!.page, g2!.lost, g2!.anchor!.picture], [3, true, region!.anchor!.picture]);
   await waitFor("two pages shown", () => js<boolean>(`document.querySelectorAll(".roast-page").length === 2`));
   await waitFor("the Lost section", async () => (await cards()).some((c) => c.lost && c.text.includes("Is this bar to scale?")));
+
+  // Resolved threads stay on the page, faint, and a click still opens them.
+  await clickButton("Resolve", "Paper lanterns glow");
+  await clickButton("Resolve", `#thread-${drawn!.id}`);
+  await waitFor("both resolved", async () => (await cards()).filter((c) => c.resolved).length === 2);
+  await js(`document.querySelector('[data-page="2"]').scrollIntoView({ block: "start" }); window.scrollBy(0, -80)`);
+  await settle();
+  await waitFor("the resolved highlight", async () => (await layer("roast-resolved")).includes("Paper lanterns glow"));
+  equal("a resolved passage stays highlighted, faint", [await layer("roast-resolved"), await layer("roast-thread")], [["Paper lanterns glow"], []]);
+  equal("a resolved marked area stays outlined, faint", await js<string>(`document.querySelector('[data-region="${drawn!.id}"]')?.className.match(/roast-region[\\w-]*/)?.[0] ?? ""`), "roast-region-resolved");
+  const ink = await js<{ painted: number; maxAlpha: number }>(`(() => {
+    const c = document.querySelector('[data-page="2"] canvas:not([data-render])');
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let painted = 0, maxAlpha = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 0) { painted++; maxAlpha = Math.max(maxAlpha, d[i]); }
+    return { painted, maxAlpha };
+  })()`);
+  check("its marks are still drawn, at about a third of their strength", ink.painted > 50 && ink.maxAlpha <= 0.45 * 255, ink);
+  await shotHere("4b-pdf-resolved-marks");
+  const scrolled = await js<number>(`scrollY`);
+  const inArea = await js<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-region="${drawn!.id}"]').getBoundingClientRect(); return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 }; })()`);
+  await clickAt(inArea.x, inArea.y);
+  await waitFor("the resolved area focused", () => js<boolean>(`document.querySelector('[data-region="${drawn!.id}"]').classList.contains("roast-region-focus")`));
+  check("a click on it opens its thread in the sidebar", await js<boolean>(`!!document.querySelector("#thread-${drawn!.id} ul")`));
+  equal("and the page doesn't move", await js<number>(`scrollY`), scrolled);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+}
+
+/** The page's thread popover (narrow screens): its thread id and text, or null. */
+const popover = () =>
+  js<{ id: string; text: string; top: number; bottom: number } | null>(
+    `(() => { const p = document.querySelector("[data-thread-popover]"); if (!p) return null; const c = p.querySelector("article"); const r = p.getBoundingClientRect(); return { id: c?.dataset.thread ?? "", text: p.innerText, top: r.top, bottom: r.bottom }; })()`,
+  );
+
+async function setViewport(width: number, height: number): Promise<void> {
+  await cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+  await sleep(250);
+}
+
+/** Viewport point at the middle of the first character of `needle` in the doc, or null. */
+const docPoint = (needle: string) =>
+  js<{ x: number; y: number } | null>(
+    fn(
+      `(needle) => {
+        const root = document.querySelector("article.doc");
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        for (let n; (n = walker.nextNode()); ) {
+          const at = n.data.indexOf(needle);
+          if (at < 0) continue;
+          const r = document.createRange();
+          r.setStart(n, at);
+          r.setEnd(n, at + 1);
+          const b = r.getBoundingClientRect();
+          return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+        }
+        return null;
+      }`,
+      needle,
+    ),
+  );
+
+/** Viewport point inside the first line of the painted range (in highlight layer `name`) whose text includes `needle`. */
+const paintedPoint = (name: string, needle: string) =>
+  js<{ x: number; y: number } | null>(
+    fn(
+      `(name, needle) => {
+        const r = [...(CSS.highlights.get(name) ?? [])].find((x) => x.toString().replace(/\\s+/g, " ").includes(needle));
+        const b = r && [...r.getClientRects()].find((x) => x.width > 4);
+        return b ? { x: b.left + Math.min(b.width / 2, 20), y: b.top + b.height / 2 } : null;
+      }`,
+      name,
+      needle,
+    ),
+  );
+
+/** Scrolls (the test, not the tab) so a painted passage sits at `y` in the viewport, then returns a point on it. */
+async function bringTo(name: string, needle: string, y: number): Promise<{ x: number; y: number }> {
+  const at = await paintedPoint(name, needle);
+  if (!at) throw new Error(`not painted in ${name}: ${needle}`);
+  await js(`window.scrollBy(0, ${at.y - y})`);
+  await sleep(150);
+  return (await paintedPoint(name, needle))!;
+}
+
+/** A button by its text, inside `scope` (a selector), without scrolling anything. */
+const buttonIn = (scope: string, label: string) =>
+  js<{ x: number; y: number } | null>(
+    `(() => { const s = document.querySelector(${JSON.stringify(scope)}); const b = s && [...s.querySelectorAll("button")].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)})); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+  );
+
+async function pressKey(key: string, code = key): Promise<void> {
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key, code });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key, code });
+}
+
+/**
+ * The review on a phone-width screen, and the wide layout's highlight click.
+ * Nothing here scrolls the page but the test itself and a thread picked in
+ * the drawer.
+ */
+async function narrowScreen(): Promise<void> {
+  step("9b. Resolved passages stay faint and clickable; a phone-width screen: popovers and a drawer, the page never scrolls by itself");
+  const run = await startRoast();
+  await waitFor("the tab back online", async () => !(await bodyText()).includes("Agent is working"));
+  const resolvedQuotes = [Q.cost, Q.spacing, Q.rain, Q.volunteers].sort();
+  equal("every resolved passage stays painted, faint", await layer("roast-resolved"), resolvedQuotes);
+
+  // Wide: a click on a highlight shows its thread in the sidebar; the page stays put.
+  let at = await bringTo("roast-resolved", Q.spacing, 500);
+  await settle();
+  let y0 = await js<number>(`scrollY`);
+  await clickAt(at.x, at.y);
+  await waitFor("the focus highlight", async () => (await layer("roast-focus")).length === 1);
+  equal("wide: a click on a resolved passage focuses its thread", await layer("roast-focus"), [Q.spacing]);
+  check("its card opens in the sidebar", (await cardFor(Q.spacing))?.collapsed === false, await cardFor(Q.spacing));
+  await settle();
+  equal("wide: the page doesn't scroll", await js<number>(`scrollY`), y0);
+
+  await setViewport(390, 844);
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("aside") && !!document.querySelector("[data-threads-toggle]")`));
+  const bar = await js<{ toggle: number; submit: number; height: number; overflow: boolean; label: string }>(`(() => {
+    const top = (s) => document.querySelector(s).getBoundingClientRect().top;
+    return { toggle: top("[data-threads-toggle]"), submit: top("[data-submit]"), height: document.querySelector("header > div").getBoundingClientRect().height,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, label: document.querySelector("[data-threads-toggle]").textContent };
+  })()`);
+  check("the top bar is one line, nothing sticks out", Math.abs(bar.toggle - bar.submit) < 4 && bar.height < 60 && !bar.overflow, bar);
+  const openNow = stored().threads.filter((t) => t.state === "open").length;
+  equal("the Threads button counts the open threads", bar.label, `Threads (${openNow} open)`);
+  equal("no threads list under the doc", (await cards()).length, 0);
+  const tip = await hoverSubmit();
+  check("the Submit tooltip fits on a phone", tip.shown && tip.text.length > 0 && !(await js<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth`)), tip);
+
+  // A click on a highlight: the thread in a popover by the passage.
+  at = await bringTo("roast-resolved", Q.rain, 300);
+  y0 = await js<number>(`scrollY`);
+  await clickAt(at.x, at.y);
+  let pop = await waitFor("the popover", async () => {
+    const p = await popover();
+    return p?.text.includes("Add a covered fallback route.") && p;
+  });
+  equal("narrow: the click opens the thread in a popover", pop.id, stored().threads.find((t) => t.anchor?.quote === Q.rain)?.id);
+  // Under the passage, or over it when there's more room there.
+  check("by its passage", (pop.top > at.y && pop.top < at.y + 60) || (pop.bottom < at.y && pop.bottom > at.y - 60), { pop, at });
+  check("the full thread: messages, reply box, reopen", ["Add a covered fallback route.", "Added the map link.", "Reply…", "Reopen"].every((s) => pop.text.includes(s)), pop.text);
+  equal("narrow: the page doesn't scroll", await js<number>(`scrollY`), y0);
+  await shotHere("narrow-1-popover");
+
+  // Another highlight swaps it; Escape closes it.
+  at = (await paintedPoint("roast-resolved", Q.volunteers))!;
+  check("the next passage is on screen", at.y > 60 && at.y < 800, at);
+  await clickAt(at.x, at.y);
+  pop = await waitFor("the other thread's popover", async () => {
+    const p = await popover();
+    return p?.text.includes("Who meets them") && p;
+  });
+  equal("another highlight swaps the popover", (await js<number>(`document.querySelectorAll("[data-thread-popover]").length`)), 1);
+  equal("still no scroll", await js<number>(`scrollY`), y0);
+  await pressKey("Escape");
+  await waitFor("the popover closed", async () => (await popover()) === null);
+  await clickAt(at.x, at.y);
+  await waitFor("the popover again", async () => (await popover()) !== null);
+  const outside = (await centreOf("header span"))!; // "roast", in the top bar
+  await clickAt(outside.x, outside.y);
+  await waitFor("a click outside closes it", async () => (await popover()) === null);
+
+  // A new comment: the box over the selection, then the thread stays by the passage.
+  const wind = (await docPoint("Wind above forty"))!;
+  await js(`window.scrollBy(0, ${wind.y - 400})`);
+  await selectPassage("Wind above forty kilometres");
+  y0 = await js<number>(`scrollY`);
+  const comment = await waitFor("the Comment button", () => buttonIn("body", "Comment"));
+  await clickAt(comment.x, comment.y);
+  await type("Is forty the council's limit?");
+  await pressEnter();
+  pop = await waitFor("the new thread's popover", async () => {
+    const p = await popover();
+    return p?.text.includes("Is forty the council's limit?") && p;
+  });
+  equal("creating a comment doesn't scroll", await js<number>(`scrollY`), y0);
+  const made = await waitFor("the comment stored", () => stored().threads.find((t) => t.anchor?.quote === "Wind above forty kilometres"));
+  await waitFor("the popover follows it to the server's id", async () => (await popover())?.id === made.id, 5000).catch(() => null);
+  equal("the popover stays with the new thread", (await popover())?.id, made.id);
+  equal("still no scroll", await js<number>(`scrollY`), y0);
+  await pressKey("Escape");
+
+  // The drawer: every thread; picking one goes to its passage and opens its popover.
+  await js(`window.scrollTo(0, 0)`);
+  const toggle = (await centreOf("[data-threads-toggle]"))!;
+  await clickAt(toggle.x, toggle.y);
+  await waitFor("the drawer", () => js<boolean>(`!!document.querySelector("[data-drawer]")`));
+  equal("the drawer lists every thread", await js<number>(`document.querySelectorAll('[data-drawer] article[id^="thread-"]').length`), stored().threads.length);
+  await themedShots("narrow-2-drawer");
+  const volunteersId = stored().threads.find((t) => t.anchor?.quote === Q.volunteers)!.id;
+  const pick = await js<{ x: number; y: number }>(`(() => { const q = document.querySelector('[data-drawer] #thread-${volunteersId} blockquote'); q.scrollIntoView({ block: "center" }); const r = q.getBoundingClientRect(); return { x: r.left + 20, y: r.top + r.height / 2 }; })()`);
+  await clickAt(pick.x, pick.y);
+  await waitFor("the drawer closed", () => js<boolean>(`!document.querySelector("[data-drawer]")`));
+  pop = await waitFor("its popover", async () => {
+    const p = await popover();
+    return p?.id === volunteersId && p;
+  });
+  const passage = (await paintedPoint("roast-focus", Q.volunteers))!;
+  check("picking a thread goes to its passage", (await js<number>(`scrollY`)) > 0 && passage.y > 60 && passage.y < 844, passage);
+  await shotHere("narrow-3-picked");
+  await pressKey("Escape");
+
+  // Not narrow, not wide: the doc is centred.
+  await setViewport(768, 1000);
+  const doc = await js<{ left: number; right: number }>(`(() => { const r = document.querySelector("article.doc").getBoundingClientRect(); return { left: r.left, right: document.documentElement.clientWidth - r.right }; })()`);
+  check("without the sidebar the doc is centred", Math.abs(doc.left - doc.right) <= 2, doc);
+  await js(`window.scrollTo(0, 0)`);
+  await themedShots("narrow-4-centred");
+
+  await setViewport(1400, 1000);
+  await waitFor("the wide layout", () => js<boolean>(`!!document.querySelector("aside")`));
   await stop(run.child);
   await ended(run, "SIGTERM");
 }

@@ -119,8 +119,11 @@ const supportsHighlights = () => typeof CSS !== "undefined" && "highlights" in C
 /** Paint named highlights. Names not passed are cleared. */
 export function paintHighlights(layers: Record<string, Range[]>): void {
   if (!supportsHighlights()) return;
-  for (const [name, ranges] of Object.entries(layers)) {
-    if (ranges.length === 0) CSS.highlights.delete(name);
-    else CSS.highlights.set(name, new Highlight(...ranges));
-  }
+  // Later layers draw over earlier ones where they overlap.
+  Object.entries(layers).forEach(([name, ranges], i) => {
+    if (ranges.length === 0) return CSS.highlights.delete(name);
+    const h = new Highlight(...ranges);
+    h.priority = i;
+    CSS.highlights.set(name, h);
+  });
 }

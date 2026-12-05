@@ -70,6 +70,12 @@ body {
 ::highlight(roast-pending) {
   background-color: rgb(59 130 246 / 0.22);
 }
+/* Resolved threads: faint and grey, still there to click and reopen. */
+::highlight(roast-resolved) {
+  background-color: rgb(120 113 104 / 0.12);
+  text-decoration: underline dotted rgb(120 113 104 / 0.55);
+  text-underline-offset: 3px;
+}
 @media (prefers-color-scheme: dark) {
   ::highlight(roast-thread) {
     background-color: rgb(245 158 11 / 0.18);
@@ -79,6 +85,10 @@ body {
   }
   ::highlight(roast-pending) {
     background-color: rgb(96 165 250 / 0.28);
+  }
+  ::highlight(roast-resolved) {
+    background-color: rgb(200 190 178 / 0.1);
+    text-decoration: underline dotted rgb(200 190 178 / 0.45);
   }
 }
 
@@ -461,9 +471,19 @@ body {
   touch-action: pinch-zoom;
 }
 
-/* Marked areas: open ones outlined, the focused one ringed. */
+/* Over a mark you can drag. */
+.roast-grab,
+.roast-grab * {
+  cursor: move !important;
+}
+
+/* Marked areas: open ones outlined, resolved ones faint grey, the focused one ringed. */
 .roast-region {
   outline: 1.5px dashed rgb(217 119 6 / 0.75);
+  outline-offset: 1px;
+}
+.roast-region-resolved {
+  outline: 1.5px dashed rgb(143 135 125 / 0.5);
   outline-offset: 1px;
 }
 .roast-region-focus {

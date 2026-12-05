@@ -1,8 +1,9 @@
-// The threads sidebar. Written for roast; the indented replies follow
+// The threads sidebar, and the thread card it shares with the thread popover
+// (narrow screens). Written for roast; the indented replies follow
 // Plannotator's packages/ui/components/AnnotationPanel.tsx.
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Clock, FileText, Pencil, RotateCcw, Trash2, Unlink, MessageSquarePlus } from "lucide-react";
+import { Check, ChevronRight, Clock, FileText, Pencil, RotateCcw, Trash2, Unlink, MessageSquarePlus, X } from "lucide-react";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
 import { lineLabel, type Span } from "../lib/anchor.ts";
@@ -112,16 +113,23 @@ function MessageRow({ m, first, pending, actions, offline }: { m: Message; first
   );
 }
 
-function ThreadCard({
-  kind,
-  t,
-  span,
-  pending,
-  focused,
-  onFocus,
-  actions,
-  offline,
-}: {
+/**
+ * Scrolls `el` into view inside the box that scrolls it (the sidebar, the
+ * drawer), never the page: the page moves only when you move it.
+ */
+function revealInPanel(el: HTMLElement): void {
+  for (let up = el.parentElement; up && up !== document.body && up !== document.documentElement; up = up.parentElement) {
+    const oy = getComputedStyle(up).overflowY;
+    if ((oy !== "auto" && oy !== "scroll") || up.scrollHeight <= up.clientHeight) continue;
+    const box = up.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < box.top) up.scrollBy({ top: r.top - box.top - 8, behavior: "smooth" });
+    else if (r.bottom > box.bottom) up.scrollBy({ top: Math.min(r.bottom - box.bottom + 8, r.top - box.top - 8), behavior: "smooth" });
+    return;
+  }
+}
+
+export interface ThreadCardProps {
   kind: FileKind | undefined;
   t: Thread;
   span: Span | null | undefined;
@@ -130,17 +138,23 @@ function ThreadCard({
   onFocus: (id: string | null) => void;
   actions: ThreadActions;
   offline: boolean;
-}) {
+  /** "popover": the card over its passage (narrow screens). Always open, no id, a close button. */
+  variant?: "panel" | "popover";
+  onClose?: () => void;
+}
+
+export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose }: ThreadCardProps) {
   const [open, setOpen] = useState(false);
   const [replying, setReplying] = useState(false);
   const ref = useRef<HTMLElement>(null);
+  const inPopover = variant === "popover";
   const resolved = t.state === "resolved";
   const lost = t.anchor !== null && span === null;
-  const expanded = !resolved || open || focused;
+  const expanded = inPopover || !resolved || open || focused;
 
   useEffect(() => {
-    if (focused) ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [focused]);
+    if (focused && !inPopover && ref.current) revealInPanel(ref.current);
+  }, [focused, inPopover]);
 
   const header = t.anchor ? (
     <div className="min-w-0 flex-1">
@@ -158,14 +172,19 @@ function ThreadCard({
   return (
     <article
       ref={ref}
-      id={`thread-${t.id}`}
-      onClick={() => onFocus(t.id)}
+      id={inPopover ? undefined : `thread-${t.id}`}
+      data-thread={t.id}
+      onClick={(e) => {
+        // Buttons and boxes in the card do their own thing (in the drawer, picking the card closes it).
+        if ((e.target as Element).closest("button, textarea")) return;
+        onFocus(t.id);
+      }}
       className={`rounded-lg border bg-[var(--surface)] p-3 transition-shadow ${
-        focused ? "border-[var(--hl-strong)] shadow-[0_0_0_3px_var(--ring)]" : "border-[var(--line)]"
+        inPopover ? "border-[var(--line)]" : focused ? "border-[var(--hl-strong)] shadow-[0_0_0_3px_var(--ring)]" : "border-[var(--line)]"
       } ${resolved && !expanded ? "opacity-70" : ""}`}
     >
       <div className="flex items-start gap-2">
-        {resolved && (
+        {resolved && !inPopover && (
           <button
             type="button"
             aria-label={expanded ? "Collapse" : "Expand"}
@@ -184,6 +203,11 @@ function ThreadCard({
           <span className="flex shrink-0 items-center gap-1 rounded-full bg-[var(--ok-bg)] px-2 py-0.5 text-[0.68rem] font-medium text-[var(--ok-ink)]">
             <Check size={11} /> {resolvedLabel(t)}
           </span>
+        )}
+        {onClose && (
+          <button type="button" aria-label="Close thread" onClick={onClose} className="-mr-1 -mt-1 shrink-0 rounded p-1 text-[var(--muted)] hover:bg-[var(--hover)] hover:text-[var(--ink)]">
+            <X size={14} />
+          </button>
         )}
       </div>
 

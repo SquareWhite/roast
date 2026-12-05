@@ -110,6 +110,12 @@ export interface UpdateThreadRequest {
   state?: "open" | "resolved";
   anchor?: Anchor;
   lost?: boolean;
+  /**
+   * A new picture of a marked area whose marks you moved, with the new
+   * `anchor` (its `rect`): a PNG data URL, same rules as on create. Only for a
+   * region thread that's still all drafts; otherwise 409.
+   */
+  picture?: string;
 }
 // -> ThreadResponse
 

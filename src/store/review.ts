@@ -185,6 +185,21 @@ export function updateThread(state: ReviewState, threadId: string, patch: unknow
   return thread;
 }
 
+/**
+ * A moved mark brings a new picture (PATCH /api/threads/:id with `picture`).
+ * Only on a region thread that's still all your drafts: what the agent has
+ * seen stays put.
+ */
+export function checkPictureMove(state: ReviewState, threadId: string, anchor: unknown): void {
+  const thread = findThread(state, threadId);
+  if (!thread.anchor?.rect || thread.messages.some((m) => m.status !== "draft")) {
+    throw new ReviewError(409, "only a draft region comment's marks can move");
+  }
+  if (typeof anchor !== "object" || anchor === null || (anchor as Record<string, unknown>).rect === undefined) {
+    throw new ReviewError(400, "a picture goes with a region comment (anchor.rect)");
+  }
+}
+
 function draftOrRefuse(state: ReviewState, messageId: string): { thread: Thread; message: Message } {
   const found = findMessage(state, messageId);
   if (found.message.status !== "draft") throw new ReviewError(409, "only drafts can be changed");
