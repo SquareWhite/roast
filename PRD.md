@@ -89,6 +89,8 @@ Review of spec.md: round 2 submitted, 2 open threads
 Next: reply to each thread with `roast reply <id> "..."`, add `--resolve` when you did what it asked, edit the file, then run `roast spec.md` again.
 ```
 
+A cut (you selected a passage and clicked Cut: remove exactly this) says so in its header, `[c_2e4f] lines 12-14, cut: "…"`, and prints your note only when you wrote one.
+
 The Submit output also lists @agent threads with activity since the last Submit, marked as already answered, so the agent can turn what came out of them into edits without answering them again.
 
 **After an @agent comment:**

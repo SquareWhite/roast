@@ -5,7 +5,8 @@
 //                                       folder: screenshots are never committed)
 //   CHROME_PATH=<binary> npm run e2e    use another Chrome/Chromium binary
 //   ROAST_E2E_ONLY=rendering,figures npm run e2e  only these markdown steps (images,
-//                                       raw HTML and mermaid; figure marking)
+//                                       raw HTML and mermaid; figure marking), or
+//                                       `cuts` (Cut in markdown, code, a diff, a PDF)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -14,7 +15,8 @@
 // file's review on the same port, a second tab on the same review, a code file
 // (selection and gutter comments, re-attach after an edit), PDF and image
 // reviews, a `roast diff` review in a temp git repo (comments on old and new
-// lines, a file, "Code changed" after the agent's edit), and a hidden tab in a
+// lines, a file, "Code changed" after the agent's edit), cuts (struck-through
+// passages the agent removes), and a hidden tab in a
 // Chrome that throttles its timers.
 //
 // It follows CLAUDE.md's rules: Chrome runs headless (`--headless=new`) with a
@@ -648,6 +650,7 @@ async function main(): Promise<void> {
   if (only) {
     if (only.includes("rendering")) await markdownRendering();
     if (only.includes("figures")) await markdownFigures();
+    if (only.includes("cuts")) await cuts();
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -1014,6 +1017,7 @@ ${NEXT_ROUND}`,
   await pdfReview();
   await imageReview();
   await diffReview();
+  await cuts();
   await markdownLinks();
   await markdownTables();
   await markdownRendering();
@@ -1459,6 +1463,237 @@ async function diffReview(): Promise<void> {
     out.stdout,
   );
   workDir = fileDir;
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- cuts
+
+const CUT_DOC = `# Lantern Walk Notes
+
+Meet at the tram stop at half past six.
+
+An old paragraph about wax candles that nobody needs any more.
+
+Bring a warm coat and a torch.
+
+The route list repeats the map and can go.
+`;
+const CUT_CODE = `export function total(costs: number[]): number {
+  // debug: console.log(costs);
+  console.log(costs.length);
+  return costs.reduce((a, b) => a + b, 0);
+}
+`;
+const CUT_MAIN = `export function greet(name: string): string {
+  return "Hello, " + name;
+}
+`;
+const CUT_BRANCH = `export function greet(name: string): string {
+  console.log("greeting", name);
+  return "Hello, " + name;
+}
+`;
+
+/** True when the card's quoted passage is drawn struck through, with a Cut badge. */
+const cutCard = (quote: string) =>
+  js<{ badge: boolean; struck: boolean; bubbles: number } | null>(
+    fn(
+      `(quote) => {
+        const c = [...document.querySelectorAll('article[id^="thread-"]')].find((x) => x.querySelector("blockquote")?.textContent.includes(quote));
+        if (!c) return null;
+        const q = c.querySelector("blockquote");
+        return { badge: !!c.querySelector("[data-cut-badge]"), struck: getComputedStyle(q).textDecorationLine.includes("line-through"), bubbles: c.querySelectorAll("ul > li p").length };
+      }`,
+      quote,
+    ),
+  );
+
+/**
+ * Cuts: Cut cuts at once (struck through, a draft), then offers an optional
+ * note: on a selection (markdown: Esc keeps it with no note, a note with
+ * Enter, Undo drops one, a double-click cuts once), in the code gutter's box
+ * with a note, on a new diff line, and on PDF text. Faint once resolved; the
+ * output says `, cut:` and prints a note only when there is one.
+ */
+async function cuts(): Promise<void> {
+  step("16. Cuts: Cut cuts at once, the note is optional after (Esc, Enter, Undo); markdown, code gutter, a diff line and PDF text; faint once resolved; the output says cut");
+  const fileDir = workDir;
+
+  // Markdown: select, Cut. The cut is made at once (struck through, a draft
+  // with no note); its note box opens focused, and Esc keeps the cut as is.
+  reviewFile = "cuts.md";
+  fs.writeFileSync(path.join(workDir, "cuts.md"), CUT_DOC);
+  let run = await startRoast([], "cuts.md");
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the cuts doc", "An old paragraph about wax candles");
+  const para = "An old paragraph about wax candles that nobody needs any more.";
+  await selectPassage(para);
+  await waitFor("the selection offers Comment and Cut", () => js<boolean>(`(() => { const b = [...document.querySelectorAll("[data-comment-popover] button")].map((x) => x.textContent.trim()); return b.includes("Comment") && b.includes("Cut"); })()`));
+  await clickButton("Cut");
+  equal("struck through at once", await layer("roast-cut-focus"), [para]);
+  await waitFor("the cut's note box, focused", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]") && document.activeElement.tagName === "TEXTAREA"`));
+  equal("the note is optional", await js<string>(`document.activeElement.placeholder`), "Add a note (optional)");
+  await waitFor("the cut stored before any note", async () => stored().threads.length === 1 && (await queuedCount()) === 0);
+  const mdCut = stored().threads[0]! as StoredThread & { kind?: string };
+  equal("a draft cut with no note", [mdCut.kind, mdCut.anchor?.quote, mdCut.messages.map((m) => [m.text, m.status])], ["cut", para, [["", "draft"]]]);
+  await pressKey("Escape");
+  await waitFor("Esc closes the note box", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await sleep(300);
+  equal("Esc keeps the cut, with no note", stored().threads.map((t) => t.messages.map((m) => m.text)), [[""]]);
+  equal("still struck through", await layer("roast-cut-focus"), [para]);
+  const mdCard = await cutCard("An old paragraph");
+  check("its card: a Cut badge, the passage struck, no empty bubble", !!mdCard && mdCard.badge && mdCard.struck && mdCard.bubbles === 0, mdCard);
+  check("its card offers Add note", await js<boolean>(`(${FIND_BUTTON})(${CARD("An old paragraph")}, "Add note") !== null`));
+
+  // Cut, a note, Enter: the note goes on the cut.
+  const other = "The route list repeats the map and can go.";
+  await selectPassage(other);
+  await clickButton("Cut");
+  await waitFor("the note box", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]")`));
+  await type("Repeats the map.");
+  await pressEnter();
+  await waitFor("the note box closed", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await waitFor("the note stored", async () => stored().threads.length === 2 && (await queuedCount()) === 0 && stored().threads[1]!.messages[0]!.text === "Repeats the map.");
+  const notedCut = stored().threads[1]! as StoredThread & { kind?: string };
+  equal("a cut with a note", [notedCut.kind, notedCut.anchor?.quote, notedCut.messages.map((m) => [m.text, m.status])], ["cut", other, [["Repeats the map.", "draft"]]]);
+
+  // A fast double-click cuts once; Undo drops the cut and its strike.
+  const coat = "Bring a warm coat and a torch.";
+  await selectPassage(coat);
+  await doubleClickButton("Cut");
+  await waitFor("the note box after a double-click", () => js<boolean>(`!!document.querySelector("[data-cut-popover] textarea")`));
+  await waitFor("the note box, still focused", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]")`));
+  await waitFor("the third cut stored", async () => stored().threads.length === 3 && (await queuedCount()) === 0);
+  await sleep(300);
+  equal("a double-click cuts once", stored().threads.filter((t) => t.anchor?.quote === coat).length, 1);
+  check("struck through", (await layer("roast-cut-focus")).includes(coat));
+  await clickButton("Undo");
+  await waitFor("Undo closes the note box", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await waitFor("Undo deletes the cut", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  check("and its strike", ![...(await layer("roast-cut")), ...(await layer("roast-cut-focus"))].includes(coat));
+  // Undo right on the heels of Cut, while the cut may still be on its way.
+  await selectPassage(coat);
+  await clickButton("Cut");
+  await waitFor("Undo, straight away", () =>
+    js<boolean>(`(() => { const b = [...document.querySelectorAll("[data-cut-popover] button")].find((x) => x.textContent.trim() === "Undo"); b?.click(); return !!b; })()`),
+  );
+  await sleep(500);
+  await waitFor("a quick Undo leaves no cut", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  // A phone-width screen: the note box sits on the page by the passage, and nothing scrolls.
+  await setViewport(390, 844);
+  await selectPassage(coat);
+  const cutAt = await waitFor("the Cut button", () =>
+    js<{ x: number; y: number } | null>(`(() => { const b = [...document.querySelectorAll("[data-comment-popover] button")].find((x) => x.textContent.trim() === "Cut"); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`),
+  );
+  const scrollBefore = await js<string>(`[scrollX, scrollY].join()`);
+  await clickAt(cutAt.x, cutAt.y);
+  await waitFor("the note box, focused (narrow)", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]")`));
+  await sleep(300);
+  const narrowBox = await js<{ left: number; right: number; width: number; wide: boolean }>(
+    `(() => { const r = document.querySelector("[data-cut-popover]").getBoundingClientRect(); return { left: r.left, right: r.right, width: document.documentElement.clientWidth, wide: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })()`,
+  );
+  check("narrow: the note box fits the screen", narrowBox.left >= 0 && narrowBox.right <= narrowBox.width && !narrowBox.wide, narrowBox);
+  equal("narrow: Cut doesn't scroll the page", await js<string>(`[scrollX, scrollY].join()`), scrollBefore);
+  await clickButton("Undo");
+  await waitFor("narrow Undo deletes the cut", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  await setViewport(1400, 1000);
+  await themedShots("cut-1-markdown");
+
+  await clickButton("Submit");
+  let out = await ended(run, "Submit of the markdown cuts");
+  const mdOut = out.stdout.split("\n");
+  equal("markdown cuts output: the header says cut", mdOut[0], "Review of cuts.md: round 1 submitted, 2 open threads");
+  const at = mdOut.indexOf(`[${mdCut.id}] line 5, cut: "${para}"`);
+  check("the cut without a note: no you: line", at !== -1 && !mdOut[at + 1]?.startsWith("  you:"), out.stdout);
+  const notedAt = mdOut.indexOf(`[${notedCut.id}] line 9, cut: "${other}"`);
+  equal("the cut with a note: its line", notedAt === -1 ? null : mdOut[notedAt + 1], "  you: Repeats the map.");
+  roastReply(mdCut.id, "Removed the paragraph.", true);
+  roastReply(notedCut.id, "Removed the route list.", true);
+  run = await startRoast([], "cuts.md");
+  await cdp.send("Page.reload"); // a fresh look: nothing focused
+  await waitFor("the resolved cut, faint", async () => (await layer("roast-cut-resolved")).includes(para));
+  equal("a resolved cut leaves the open layer", await layer("roast-cut"), []);
+  check("its card says resolved", ((await cardFor("An old paragraph"))?.badge ?? "") === "Resolved by agent");
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // Code: a gutter pick, Cut in its box (cuts at once), a note.
+  reviewFile = "costs.ts";
+  fs.writeFileSync(path.join(workDir, "costs.ts"), CUT_CODE);
+  run = await startRoast([], "costs.ts");
+  await waitFor("the code view", () => js<boolean>(`document.querySelectorAll(".code-view .code-row").length === 5`));
+  await gutterPick(2, 3);
+  await waitFor("the gutter box", () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA"`));
+  await clickButton("Cut");
+  await waitFor("the cut's note box", () => js<boolean>(`document.activeElement?.placeholder === "Add a note (optional)"`));
+  await type("Debug noise.");
+  await pressEnter();
+  await waitFor("the code cut stored", async () => stored().threads.length === 1 && (await queuedCount()) === 0 && stored().threads[0]!.messages[0]!.text !== "");
+  const codeCut = stored().threads[0]! as StoredThread & { kind?: string };
+  const codeLines = "// debug: console.log(costs); console.log(costs.length);";
+  equal("a code cut with a note", [codeCut.kind, codeCut.anchor?.startLine, codeCut.anchor?.endLine, codeCut.messages[0]!.text], ["cut", 2, 3, "Debug noise."]);
+  equal("its lines struck through", await layer("roast-cut-focus"), [codeLines]);
+  await themedShots("cut-2-code");
+  await clickButton("Submit");
+  out = await ended(run, "Submit of the code cut");
+  const codeOut = out.stdout.split("\n");
+  equal("code cut output: header and note", codeOut.slice(2, 4), [`[${codeCut.id}] lines 2-3, cut: "${codeLines}"`, "  you: Debug noise."]);
+
+  // Diff: Cut on a new line from a text selection.
+  const repo = tempDir("roast-e2e-cut-repo-");
+  fs.writeFileSync(path.join(repo, "greet.ts"), CUT_MAIN);
+  gitIn(repo, "init", "-q", "-b", "main");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "initial");
+  gitIn(repo, "switch", "-q", "-c", "feature/greet");
+  fs.writeFileSync(path.join(repo, "greet.ts"), CUT_BRANCH);
+  gitIn(repo, "commit", "-q", "-am", "log");
+  workDir = repo;
+  reviewFile = "diff/feature~greet@main";
+  run = await startRoast([], "diff");
+  await waitFor("the diff drawn", () => js<boolean>(`!!document.querySelector('[data-diff-path="greet.ts"] .diff-row.diff-add')`));
+  await selectPassage(`console.log("greeting", name);`, '[data-diff-path="greet.ts"] .diff-body');
+  await clickButton("Cut");
+  check("the row struck through at once", await js<boolean>(`!!document.querySelector('[data-diff-path="greet.ts"] .diff-row.is-cut[data-new="2"]')`));
+  await waitFor("the note box", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]")`));
+  await pressEnter();
+  await waitFor("Enter with no note closes the box", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await waitFor("the diff cut stored", async () => stored().threads.length === 1 && (await queuedCount()) === 0);
+  const diffCut = stored().threads[0]! as StoredThread & { kind?: string; anchor: { side?: string } };
+  equal("a diff cut on the new side", [diffCut.kind, diffCut.anchor.side, diffCut.anchor.startLine], ["cut", "new", 2]);
+  check("its row struck through", await js<boolean>(`(() => { const r = document.querySelector('[data-diff-path="greet.ts"] .diff-row.is-cut[data-new="2"] .code-text'); return !!r && getComputedStyle(r).textDecorationLine.includes("line-through"); })()`));
+  await diffGutter("greet.ts", "new", 1, 1);
+  await waitFor("the gutter box", () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA"`));
+  check("an unchanged line can be cut", await js<boolean>(`!![...document.querySelectorAll("[data-comment-popover] [role=group] button")].find((b) => b.textContent.trim() === "Cut")`));
+  await pressKey("Escape");
+  await themedShots("cut-3-diff");
+  await clickButton("Submit");
+  out = await ended(run, "Submit of the diff cut");
+  equal("diff cut output", out.stdout.split("\n")[2], `[${diffCut.id}] greet.ts:2 (new), cut: "console.log("greeting", name);"`);
+  workDir = fileDir;
+
+  // PDF text, in text mode (V).
+  reviewFile = "cuts.pdf";
+  fs.writeFileSync(path.join(workDir, "cuts.pdf"), makePdf(REPORT_V1));
+  run = await startRoast([], "cuts.pdf");
+  await waitFor("the PDF's text layer", () => js<boolean>(`[...document.querySelectorAll('.roast-page .textLayer[data-ready]')].some((l) => l.textContent.includes("Paper lanterns"))`), 20000);
+  await pressKey("b", "KeyB");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await pressKey("v", "KeyV");
+  await waitFor("text mode again", async () => (await pressedTool()) === "Select text");
+  await selectPassage("Paper lanterns glow", '.roast-page[data-page="1"] .textLayer');
+  await clickButton("Cut");
+  await waitFor("the note box", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]")`));
+  equal("struck through at once", await layer("roast-cut-focus"), ["Paper lanterns glow"]);
+  await type("Too flowery.");
+  await pressEnter();
+  await waitFor("the PDF cut stored", async () => storedOf("cuts.pdf").threads.length === 1 && (await queuedCount()) === 0 && storedOf("cuts.pdf").threads[0]!.messages[0]!.text !== "");
+  const pdfCut = storedOf("cuts.pdf").threads[0]! as PagedThread & { kind?: string };
+  equal("a PDF text cut", [pdfCut.kind, pdfCut.anchor?.page, pdfCut.anchor?.quote], ["cut", 1, "Paper lanterns glow"]);
+  equal("struck through on the page", await layer("roast-cut-focus"), ["Paper lanterns glow"]);
+  await clickButton("Submit");
+  out = await ended(run, "Submit of the PDF cut");
+  equal("PDF cut output", out.stdout.split("\n").slice(2, 4), [`[${pdfCut.id}] page 1, cut: "Paper lanterns glow"`, "  you: Too flowery."]);
   reviewFile = "doc.md";
 }
 

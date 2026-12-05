@@ -13,9 +13,10 @@
 // markdown review (FigureLightbox.tsx) is an image page too, handed in ready.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ImageOff, MessageSquare } from "lucide-react";
+import { ImageOff } from "lucide-react";
 import type { StateResponse } from "../../../src/shared/api.ts";
 import type { Anchor, Rect, Thread } from "../../../src/shared/types.ts";
+import { buildLayers, canCut, emptyLayers } from "../lib/cut.ts";
 import { paintHighlights } from "../lib/dom.ts";
 import { spanOnPage, type PageHint } from "../lib/pages.ts";
 import type { LoadedPdf } from "../lib/pdf.ts";
@@ -23,7 +24,7 @@ import { boundsToRect, containsPoint, fitScale, padRect, rectToPixels } from "..
 import { layerText, offsetOf, rangeFor, textInRect } from "../lib/textLayer.ts";
 import { useLinger } from "../lib/linger.ts";
 import { CommentBox } from "./CommentBox.tsx";
-import { Button } from "./ui/button.tsx";
+import { NewThreadForm, SelectionButtons } from "./NewThread.tsx";
 import { AnchoredPopover } from "./ui/popover.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "./marks/history.ts";
@@ -50,6 +51,8 @@ export interface PagedViewProps {
   locate?: MutableRefObject<Locate | null>;
   /** Starts a thread; `picture` for a marked area. */
   onCreate: (anchor: Anchor, text: string, picture?: string) => void;
+  /** PDF text: cut the passage now; `at` (page pixels) is where its note box goes. Unset: no Cut button. */
+  onCut?: (anchor: Anchor, at: { top: number; left: number }) => void;
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
@@ -153,7 +156,7 @@ interface TextDraft {
   y: number;
 }
 
-export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate, onMoveMarks, offline, figure, fitHeight, onBusy }: PagedViewProps) {
+export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate, onCut, onMoveMarks, offline, figure, fitHeight, onBusy }: PagedViewProps) {
   const isPdf = !figure && loaded.kind === "pdf";
   const rootRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -280,19 +283,11 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
   // has no text: the doc's highlights under it stay.
   useLayoutEffect(() => {
     if (isFigure) return;
-    const resolved: Range[] = [];
-    const open: Range[] = [];
-    const focus: Range[] = [];
-    for (const t of placed) {
-      if (t.anchor!.rect) continue;
-      const r = textRange(t.anchor!);
-      if (r) (t.id === focusId ? focus : t.state === "open" ? open : resolved).push(r);
-    }
-    const pending = textDraft?.writing ? [textRange(textDraft.anchor)].filter((x): x is Range => x !== null) : [];
-    paintHighlights({ "roast-resolved": resolved, "roast-thread": open, "roast-focus": focus, "roast-pending": pending });
+    const pending = textDraft?.writing ? textRange(textDraft.anchor) : null;
+    paintHighlights(buildLayers(placed, (t) => (t.anchor!.rect ? null : textRange(t.anchor!)), focusId, pending));
   });
   useEffect(() => () => {
-    if (!isFigure) paintHighlights({ "roast-resolved": [], "roast-thread": [], "roast-focus": [], "roast-pending": [] });
+    if (!isFigure) paintHighlights(emptyLayers());
   }, [isFigure]);
 
   const busy = marks !== null || textDraft?.writing === true;
@@ -591,6 +586,23 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     return () => document.removeEventListener("pointerup", up);
   }, []);
 
+  /** The selection's Comment button: the box for the comment. */
+  const writeText = () => {
+    if (!textDraft) return;
+    setTextDraft({ ...textDraft, writing: true });
+    window.getSelection()?.removeAllRanges();
+  };
+
+  /** Cut: the tab cuts the passage now and puts its note box where this popover was. */
+  const cutText = () => {
+    const page = textDraft ? pageEl(textDraft.page) : null;
+    if (!textDraft || !page || !onCut) return;
+    const box = page.getBoundingClientRect();
+    onCut(textDraft.anchor, { top: box.top + window.scrollY + textDraft.y, left: box.left + window.scrollX + textDraft.x });
+    setTextDraft(null);
+    window.getSelection()?.removeAllRanges();
+  };
+
   /** Sends the marked area: its box, the text inside it, and a picture with the marks. */
   const sendMarks = (text: string) => {
     if (!marks) return;
@@ -682,34 +694,19 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
                 {...keep}
               >
                 {textPop.value.writing ? (
-                  <>
-                    <blockquote className="mb-2.5 line-clamp-2 border-l-2 border-highlight pl-2 text-[12.5px] leading-snug text-soft-foreground italic">{textPop.value.anchor.quote}</blockquote>
-                    <CommentBox
-                      mode="comment"
-                      autoFocus
-                      offline={offline}
-                      onSend={(text) => {
-                        if (!textDraft) return;
-                        onCreate(textDraft.anchor, text);
-                        setTextDraft(null);
-                      }}
-                      onCancel={() => setTextDraft(null)}
-                    />
-                  </>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
+                  <NewThreadForm
+                    quote={textPop.value.anchor.quote}
+                    offline={offline}
+                    onCut={onCut && canCut(textPop.value.anchor) ? cutText : undefined}
+                    onSend={(text) => {
                       if (!textDraft) return;
-                      setTextDraft({ ...textDraft, writing: true });
-                      window.getSelection()?.removeAllRanges();
+                      onCreate(textDraft.anchor, text);
+                      setTextDraft(null);
                     }}
-                    className="text-foreground"
-                  >
-                    <MessageSquare className="size-3.5" /> Comment
-                  </Button>
+                    onCancel={() => setTextDraft(null)}
+                  />
+                ) : (
+                  <SelectionButtons onComment={writeText} onCut={onCut && canCut(textPop.value.anchor) ? cutText : undefined} />
                 )}
               </AnchoredPopover>
             )}

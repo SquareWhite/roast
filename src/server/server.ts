@@ -289,7 +289,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       }
       const { thread, question } = mutate(() => {
         const check = diff ? (a: unknown) => validateDiffAnchor(a, diff.files) : undefined;
-        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check);
+        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check, field(body, "cut") ?? false);
         if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
         return made;
       });

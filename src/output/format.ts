@@ -42,10 +42,13 @@ export function whereFor(displayPath: string): Where {
 
 const TEXT_WHERE: Where = { kind: "markdown", dir: "" };
 
-/** `page 3: "quote"`, `page 3, marked area (picture: …)`; images: `marked area (picture: …)`. */
-function pageLabel(anchor: Anchor, where: Where): string {
+/** Before a quote: `: ` for a comment, `, cut: ` for a cut (remove the passage). */
+const quoteSep = (cut: boolean) => (cut ? ", cut: " : ": ");
+
+/** `page 3: "quote"`, `page 3, cut: "quote"`, `page 3, marked area (picture: …)`; images: `marked area (picture: …)`. */
+function pageLabel(anchor: Anchor, where: Where, cut = false): string {
   const page = where.kind === "image" ? null : `page ${anchor.page}`;
-  if (!anchor.rect) return `${page ?? `page ${anchor.page}`}: "${flatQuote(anchor.quote)}"`;
+  if (!anchor.rect) return `${page ?? `page ${anchor.page}`}${quoteSep(cut)}"${flatQuote(anchor.quote)}"`;
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${page ? `${page}, ` : ""}marked area${picture}`;
 }
@@ -61,12 +64,12 @@ function figureLabel(anchor: Anchor, where: Where): string {
   return `${lineLabel(anchor)}, ${what}, marked area${picture}`;
 }
 
-/** Diffs: `src/app.ts:12-14 (new): "quote"`, `src/db.ts (whole file)`. */
-function diffPlace(anchor: Anchor): string {
+/** Diffs: `src/app.ts:12-14 (new): "quote"`, `src/app.ts:12-14 (new), cut: "quote"`, `src/db.ts (whole file)`. */
+function diffPlace(anchor: Anchor, cut = false): string {
   const file = anchor.path ?? "";
   if (anchor.startLine === 0 || !anchor.side) return `${file} (whole file)`;
   const lines = anchor.startLine === anchor.endLine ? `${anchor.startLine}` : `${anchor.startLine}-${anchor.endLine}`;
-  return `${file}:${lines} (${anchor.side}): "${flatQuote(anchor.quote)}"`;
+  return `${file}:${lines} (${anchor.side})${quoteSep(cut)}"${flatQuote(anchor.quote)}"`;
 }
 
 /**
@@ -76,20 +79,23 @@ function diffPlace(anchor: Anchor): string {
  * Markdown figures: `[c_7f3a] line 42, image a.png, marked area (picture: …)` and `[c_7f3a] lost, was …`.
  * Diffs: `[c_7f3a] whole review`, `[c_7f3a] src/app.ts:12-14 (new): "quote"`,
  * `[c_7f3a] src/db.ts (whole file)`, and `changed, was …` or `lost, was …` before the place.
+ * A cut (remove the passage) says so before its quote: `[c_7f3a] lines 12-14, cut: "quote"`,
+ * `[c_7f3a] page 3, cut: "quote"`, `[c_7f3a] src/app.ts:12-14 (new), cut: "quote"`.
  */
 export function threadHeader(thread: Thread, notes: string[] = [], where: Where = TEXT_WHERE): string {
+  const cut = thread.kind === "cut";
   let head: string;
   if (where.kind === "diff") {
     const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
-    head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor)}`;
+    head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor, cut)}`;
   } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
   else if (thread.anchor.figure) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${figureLabel(thread.anchor, where)}`;
   } else if (thread.anchor.page !== undefined) {
-    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
+    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where, cut)}`;
   } else {
     const where = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
-    head = `[${thread.id}] ${where}: "${flatQuote(thread.anchor.quote)}"`;
+    head = `[${thread.id}] ${where}${quoteSep(cut)}"${flatQuote(thread.anchor.quote)}"`;
   }
   return notes.length ? `${head} (${notes.join(", ")})` : head;
 }
@@ -102,9 +108,9 @@ function messageLines(message: Message): string {
   return lines.map((line, i) => (i === 0 ? prefix + line : line === "" ? "" : pad + line)).join("\n");
 }
 
-/** A thread's header and every message the agent has been given. Drafts stay out. */
+/** A thread's header and every message the agent has been given. Drafts stay out, and so does a cut's empty note. */
 export function threadBlock(thread: Thread, notes: string[] = [], where: Where = TEXT_WHERE): string {
-  const sent = thread.messages.filter((m) => m.status === "sent");
+  const sent = thread.messages.filter((m) => m.status === "sent" && m.text.trim() !== "");
   return [threadHeader(thread, notes, where), ...sent.map(messageLines)].join("\n");
 }
 

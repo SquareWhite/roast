@@ -635,9 +635,10 @@ function whereFor(displayPath) {
   return { kind, dir: slash === -1 ? "" : displayPath.slice(0, slash + 1) };
 }
 var TEXT_WHERE = { kind: "markdown", dir: "" };
-function pageLabel(anchor, where) {
+var quoteSep = (cut) => cut ? ", cut: " : ": ";
+function pageLabel(anchor, where, cut = false) {
   const page = where.kind === "image" ? null : `page ${anchor.page}`;
-  if (!anchor.rect) return `${page ?? `page ${anchor.page}`}: "${flatQuote(anchor.quote)}"`;
+  if (!anchor.rect) return `${page ?? `page ${anchor.page}`}${quoteSep(cut)}"${flatQuote(anchor.quote)}"`;
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${page ? `${page}, ` : ""}marked area${picture}`;
 }
@@ -647,25 +648,26 @@ function figureLabel(anchor, where) {
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${lineLabel(anchor)}, ${what}, marked area${picture}`;
 }
-function diffPlace(anchor) {
+function diffPlace(anchor, cut = false) {
   const file = anchor.path ?? "";
   if (anchor.startLine === 0 || !anchor.side) return `${file} (whole file)`;
   const lines = anchor.startLine === anchor.endLine ? `${anchor.startLine}` : `${anchor.startLine}-${anchor.endLine}`;
-  return `${file}:${lines} (${anchor.side}): "${flatQuote(anchor.quote)}"`;
+  return `${file}:${lines} (${anchor.side})${quoteSep(cut)}"${flatQuote(anchor.quote)}"`;
 }
 function threadHeader(thread, notes = [], where = TEXT_WHERE) {
+  const cut = thread.kind === "cut";
   let head;
   if (where.kind === "diff") {
     const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
-    head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor)}`;
+    head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor, cut)}`;
   } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
   else if (thread.anchor.figure) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${figureLabel(thread.anchor, where)}`;
   } else if (thread.anchor.page !== void 0) {
-    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
+    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where, cut)}`;
   } else {
     const where2 = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
-    head = `[${thread.id}] ${where2}: "${flatQuote(thread.anchor.quote)}"`;
+    head = `[${thread.id}] ${where2}${quoteSep(cut)}"${flatQuote(thread.anchor.quote)}"`;
   }
   return notes.length ? `${head} (${notes.join(", ")})` : head;
 }
@@ -676,7 +678,7 @@ function messageLines(message) {
   return lines.map((line, i) => i === 0 ? prefix + line : line === "" ? "" : pad + line).join("\n");
 }
 function threadBlock(thread, notes = [], where = TEXT_WHERE) {
-  const sent = thread.messages.filter((m) => m.status === "sent");
+  const sent = thread.messages.filter((m) => m.status === "sent" && m.text.trim() !== "");
   return [threadHeader(thread, notes, where), ...sent.map(messageLines)].join("\n");
 }
 function inDiffOrder(threads) {
@@ -1298,11 +1300,26 @@ function yourMessage(state, text) {
   if (tagged) message.round = state.round;
   return message;
 }
-function createThread(state, anchor, text, check = validateAnchor) {
-  const body = cleanText(text);
+function checkCutAnchor(anchor) {
+  if (anchor === null) throw new ReviewError(400, "a cut needs a passage: it can't take the whole file");
+  if (anchor.rect !== void 0 || anchor.figure !== void 0) throw new ReviewError(400, "a cut takes text, not a marked area or a figure");
+  if (anchor.quote.trim() === "") throw new ReviewError(400, "a cut needs the passage to remove (a non-empty quote)");
+  if (anchor.path !== void 0 && anchor.side !== "new") throw new ReviewError(400, "a cut on a diff takes new-side lines");
+}
+function cutNote(text) {
+  if (typeof text !== "string") throw new ReviewError(400, "text must be a string");
+  return text.trim() === "" ? "" : text;
+}
+var isCutNote = (thread, message) => thread.kind === "cut" && thread.messages[0] === message;
+function createThread(state, anchor, text, check = validateAnchor, cut = false) {
+  if (typeof cut !== "boolean") throw new ReviewError(400, "cut must be a boolean");
+  const body = cut ? cutNote(text) : cleanText(text);
+  const checked = anchor === null ? null : check(anchor);
+  if (cut) checkCutAnchor(checked);
   const thread = {
     id: newThreadId(state),
-    anchor: anchor === null ? null : check(anchor),
+    ...cut ? { kind: "cut" } : {},
+    anchor: checked,
     state: "open",
     lost: false,
     messages: []
@@ -1358,8 +1375,8 @@ function draftOrRefuse(state, messageId) {
   return found;
 }
 function editDraft(state, messageId, text) {
-  const body = cleanText(text);
   const { thread, message } = draftOrRefuse(state, messageId);
+  const body = isCutNote(thread, message) ? cutNote(text) : cleanText(text);
   message.text = body;
   if (mentionsAgent(body)) {
     message.mentionsAgent = true;
@@ -1821,7 +1838,7 @@ function createRoastServer(opts) {
       }
       const { thread, question } = mutate(() => {
         const check = diff ? (a) => validateDiffAnchor(a, diff.files) : void 0;
-        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check);
+        const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check, field(body, "cut") ?? false);
         if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
         return made;
       });

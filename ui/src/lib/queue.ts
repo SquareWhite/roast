@@ -10,7 +10,7 @@ import { linesOf, locate, type Hint } from "./anchor.ts";
 import type { DocModel } from "./docModel.ts";
 
 export type Op =
-  | { kind: "create"; opId: string; threadId: string; messageId: string; anchor: Anchor | null; text: string; at: string; picture?: string }
+  | { kind: "create"; opId: string; threadId: string; messageId: string; anchor: Anchor | null; text: string; at: string; picture?: string; cut?: true }
   | { kind: "reply"; opId: string; threadId: string; messageId: string; text: string; at: string }
   | { kind: "update"; opId: string; threadId: string; body: UpdateThreadRequest }
   | { kind: "edit"; opId: string; messageId: string; text: string }
@@ -113,7 +113,7 @@ export function applyOps(base: ReviewState, ops: readonly Op[]): QueuedView {
   for (const op of ops) {
     switch (op.kind) {
       case "create":
-        threads.push({ id: op.threadId, anchor: op.anchor, state: "open", lost: false, messages: [message(op.messageId, op.text, op.at)] });
+        threads.push({ id: op.threadId, ...(op.cut ? { kind: "cut" as const } : {}), anchor: op.anchor, state: "open", lost: false, messages: [message(op.messageId, op.text, op.at)] });
         pending.add(op.threadId).add(op.messageId);
         break;
       case "reply": {
@@ -172,7 +172,8 @@ export function describeOp(op: Op): string {
   const clip = (s: string) => (s.length > 48 ? s.slice(0, 47) + "…" : s);
   switch (op.kind) {
     case "create":
-      return mentionsAgent(op.text) ? `Ask the agent: “${clip(op.text)}”` : `New comment: “${clip(op.text)}”`;
+      if (mentionsAgent(op.text)) return `Ask the agent: “${clip(op.text)}”`;
+      return op.cut ? `Cut: “${clip(op.anchor?.quote.replace(/\s+/g, " ").trim() ?? "")}”` : `New comment: “${clip(op.text)}”`;
     case "reply":
       return mentionsAgent(op.text) ? `Ask the agent: “${clip(op.text)}”` : `Reply: “${clip(op.text)}”`;
     case "update":
@@ -220,6 +221,21 @@ export function endsWait(op: Op): boolean {
 }
 
 /**
+ * A create or reply changed in the queue while it was on its way (enqueue
+ * folds an edit into it, or drops it for a delete): what went out is stale,
+ * so the change follows it under the server's message id. A cut undone or
+ * noted the moment it's made needs this.
+ */
+function lateChanges(sent: Op, now: Op | undefined, ids: ReadonlyMap<string, string>): Op[] {
+  if (sent.kind !== "create" && sent.kind !== "reply") return [];
+  const messageId = ids.get(sent.messageId);
+  if (!messageId) return [];
+  if (!now) return [{ kind: "delete", opId: tempId("o"), messageId }];
+  if ((now.kind === "create" || now.kind === "reply") && now.text !== sent.text) return [{ kind: "edit", opId: tempId("o"), messageId, text: now.text }];
+  return [];
+}
+
+/**
  * Send queued ops in order, oldest first. A network failure or a 5xx stops the
  * run and keeps the rest (a server whose wait has ended answers changes with
  * 503: the agent is working); a 4xx drops that op. A run also stops right
@@ -262,7 +278,8 @@ export async function flushQueue(
     }
     if ("outcome" in res) result.submitOutcome = res.outcome;
     if (ids.size > 0) onIds?.(ids);
-    write(ids.size > 0 ? remapIds(without(op), ids) : without(op));
+    const rest = ids.size > 0 ? remapIds(without(op), ids) : without(op);
+    write([...lateChanges(op, read().find((o) => o.opId === op.opId), ids), ...rest]);
     if (endsWait(op)) {
       result.waitEnded = true;
       break;

@@ -16,6 +16,7 @@ const badgeVariants = cva(
         draft: "bg-draft text-draft-foreground",
         ok: "rounded-full bg-ok px-2 text-ok-foreground",
         agent: "bg-agent/12 text-agent",
+        cut: "bg-destructive/10 text-destructive",
       },
     },
     defaultVariants: { variant: "default" },

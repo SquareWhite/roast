@@ -153,17 +153,46 @@ export interface YourMessageResult {
   question: boolean;
 }
 
-/** `check` validates a non-null anchor: `validateAnchor` for files; the server passes `validateDiffAnchor` for diffs. */
+/**
+ * A cut needs text to strike: an anchor on lines or PDF text with a non-empty
+ * quote. Not the whole file, not a marked area or a figure, and on a diff only
+ * new-side lines (the file as it is now: an old-side line is already gone).
+ */
+function checkCutAnchor(anchor: Anchor | null): void {
+  if (anchor === null) throw new ReviewError(400, "a cut needs a passage: it can't take the whole file");
+  if (anchor.rect !== undefined || anchor.figure !== undefined) throw new ReviewError(400, "a cut takes text, not a marked area or a figure");
+  if (anchor.quote.trim() === "") throw new ReviewError(400, "a cut needs the passage to remove (a non-empty quote)");
+  if (anchor.path !== undefined && anchor.side !== "new") throw new ReviewError(400, "a cut on a diff takes new-side lines");
+}
+
+/** A cut's note: optional, so "" is fine (whitespace only counts as ""). */
+function cutNote(text: unknown): string {
+  if (typeof text !== "string") throw new ReviewError(400, "text must be a string");
+  return text.trim() === "" ? "" : text;
+}
+
+/** The note a cut opens with: its first message. It may be empty. */
+const isCutNote = (thread: Thread, message: Message): boolean => thread.kind === "cut" && thread.messages[0] === message;
+
+/**
+ * `check` validates a non-null anchor: `validateAnchor` for files; the server passes `validateDiffAnchor` for diffs.
+ * `cut`: start a cut (remove the passage) instead of a comment; its note (`text`) may be "".
+ */
 export function createThread(
   state: ReviewState,
   anchor: unknown,
   text: unknown,
   check: (anchor: unknown) => Anchor = validateAnchor,
+  cut: unknown = false,
 ): YourMessageResult {
-  const body = cleanText(text);
+  if (typeof cut !== "boolean") throw new ReviewError(400, "cut must be a boolean");
+  const body = cut ? cutNote(text) : cleanText(text);
+  const checked = anchor === null ? null : check(anchor);
+  if (cut) checkCutAnchor(checked);
   const thread: Thread = {
     id: newThreadId(state),
-    anchor: anchor === null ? null : check(anchor),
+    ...(cut ? { kind: "cut" as const } : {}),
+    anchor: checked,
     state: "open",
     lost: false,
     messages: [],
@@ -237,8 +266,8 @@ function draftOrRefuse(state: ReviewState, messageId: string): { thread: Thread;
  * new @agent message would (`question: true`).
  */
 export function editDraft(state: ReviewState, messageId: string, text: unknown): YourMessageResult {
-  const body = cleanText(text);
   const { thread, message } = draftOrRefuse(state, messageId);
+  const body = isCutNote(thread, message) ? cutNote(text) : cleanText(text);
   message.text = body;
   if (mentionsAgent(body)) {
     message.mentionsAgent = true;

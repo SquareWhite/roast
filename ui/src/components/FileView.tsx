@@ -99,6 +99,8 @@ export interface PagedFileViewProps {
   /** Filled with the view's thread locator (where a thread sits on screen). */
   locate?: MutableRefObject<Locate | null>;
   onCreate: (anchor: Anchor, text: string, picture?: string) => void;
+  /** PDF text: cut the passage now; `at` (page pixels) is where its note box goes. */
+  onCut?: (anchor: Anchor, at: { top: number; left: number }) => void;
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;

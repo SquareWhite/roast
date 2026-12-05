@@ -193,6 +193,30 @@ test("ops queued while a request is in flight are kept and remapped", async () =
   assert.deepEqual(queue, []);
 });
 
+test("a note or an undo while a cut's create is in flight follows it under the server's id", async () => {
+  const reply: OpResult = {
+    rev: 1,
+    thread: { id: "c_0001", kind: "cut", anchor: null, state: "open", lost: false, messages: [{ id: "m_00000001", author: "you", text: "", createdAt: AT, status: "draft", mentionsAgent: false }] },
+  };
+  const run = async (change: Op) => {
+    let queue: Op[] = [{ kind: "create", opId: "o1", threadId: "tmp_c1", messageId: "tmp_m1", anchor: null, text: "", at: AT, cut: true }];
+    const seen: Op[] = [];
+    const send = async (op: Op): Promise<OpResult> => {
+      seen.push(op);
+      if (op.kind === "create") {
+        queue = enqueue(queue, change); // folded into the queued create, which is already on the wire
+        return reply;
+      }
+      return { rev: 2, thread: null };
+    };
+    await flushQueue(() => queue, (rest) => (queue = rest), send);
+    assert.deepEqual(queue, []);
+    return seen.slice(1).map((o) => ({ ...o, opId: "x" }));
+  };
+  assert.deepEqual(await run({ kind: "edit", opId: "o2", messageId: "tmp_m1", text: "Too long." }), [{ kind: "edit", opId: "x", messageId: "m_00000001", text: "Too long." }]);
+  assert.deepEqual(await run({ kind: "delete", opId: "o2", messageId: "tmp_m1" }), [{ kind: "delete", opId: "x", messageId: "m_00000001" }]);
+});
+
 test("the queue survives a reload, and a broken store doesn't throw", () => {
   const data = new Map<string, string>();
   const store: KeyValueStore = {

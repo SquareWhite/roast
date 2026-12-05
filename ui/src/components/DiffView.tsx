@@ -36,6 +36,7 @@ import {
   type DiffRow,
   type LineRow,
 } from "../lib/diffModel.ts";
+import { isCut } from "../lib/cut.ts";
 import { rowOf, useGutterDrag } from "../lib/gutterDrag.ts";
 import { canHighlight, type Piece } from "../lib/highlight.ts";
 import { BinaryNotice, ChangeLetter, Counts, FilePath } from "./DiffBits.tsx";
@@ -314,9 +315,11 @@ function DiffFileCard({ index, file, rows, session, threads, open, focusId, onFo
           {rows.map((row, i) => {
             if (row.kind === "hunk") return <HunkRow key={i} index={i} label={row.label} />;
             const here = onRow.get(i);
-            // Open threads amber, resolved ones faint (as on a file's page), the focused one strong.
+            // Open threads amber, resolved ones faint (as on a file's page), the focused one strong; cuts struck through.
             const open = here?.some((t) => t.state === "open");
-            const cls = [marked.has(i) ? "is-marked" : "", open ? "is-thread" : here ? "is-resolved" : "", here?.some((t) => t.id === focusId) ? "is-focus" : ""].join(" ");
+            const cut = here?.some((t) => isCut(t) && t.state === "open") ? "is-cut" : here?.some(isCut) ? "is-cut-resolved" : "";
+            const mark = marked.has(i) ? "is-marked" : "";
+            const cls = [mark, open ? "is-thread" : here ? "is-resolved" : "", cut, here?.some((t) => t.id === focusId) ? "is-focus" : ""].join(" ");
             return <LineRowView key={i} index={i} row={row} pieces={rowPieces(row, sides)} cls={cls} />;
           })}
         </div>

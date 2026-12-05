@@ -319,6 +319,41 @@
   text-decoration: underline dotted rgb(120 113 104 / 0.55);
   text-underline-offset: 3px;
 }
+/* Cuts (lib/cut.ts): struck through in red, as Plannotator draws a deletion
+   (packages/ui/theme.css `.annotation-highlight.deletion`, MIT OR Apache-2.0).
+   Resolved ones keep a faint strike. */
+::highlight(roast-cut) {
+  background-color: rgb(220 38 38 / 0.1);
+  text-decoration-line: line-through;
+  text-decoration-color: rgb(185 28 28 / 0.85);
+  text-decoration-thickness: 2px;
+}
+::highlight(roast-cut-focus) {
+  background-color: rgb(220 38 38 / 0.24);
+  text-decoration-line: line-through;
+  text-decoration-color: rgb(185 28 28 / 0.95);
+  text-decoration-thickness: 2px;
+}
+::highlight(roast-cut-resolved) {
+  background-color: rgb(120 113 104 / 0.08);
+  text-decoration-line: line-through;
+  text-decoration-color: rgb(185 28 28 / 0.3);
+  text-decoration-thickness: 1.5px;
+}
+@media (prefers-color-scheme: dark) {
+  ::highlight(roast-cut) {
+    background-color: rgb(248 113 113 / 0.12);
+    text-decoration-color: rgb(248 113 113 / 0.9);
+  }
+  ::highlight(roast-cut-focus) {
+    background-color: rgb(248 113 113 / 0.26);
+    text-decoration-color: rgb(248 113 113 / 0.95);
+  }
+  ::highlight(roast-cut-resolved) {
+    background-color: rgb(200 190 178 / 0.08);
+    text-decoration-color: rgb(248 113 113 / 0.35);
+  }
+}
 @media (prefers-color-scheme: dark) {
   ::highlight(roast-thread) {
     background-color: rgb(245 158 11 / 0.18);

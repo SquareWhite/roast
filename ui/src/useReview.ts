@@ -78,6 +78,8 @@ export interface Review {
   dismissNotice: (i: number) => void;
   /** `picture`: PDF and images, a region comment's PNG data URL. */
   createThread: (anchor: Anchor | null, text: string, picture?: string) => string;
+  /** A cut, made at once with no note: the passage goes. Returns its temporary thread and message ids (the note edits that message). */
+  createCut: (anchor: Anchor) => { threadId: string; messageId: string };
   reply: (threadId: string, text: string) => void;
   setThreadState: (threadId: string, state: "open" | "resolved") => void;
   /** Your draft region comment's marks moved: its new anchor and picture. */
@@ -313,6 +315,12 @@ export function useReview(): Review {
       const threadId = tempId("c");
       push({ kind: "create", opId: tempId("o"), threadId, messageId: tempId("m"), anchor, text, at: now(), ...(picture ? { picture } : {}) });
       return threadId;
+    },
+    createCut: (anchor) => {
+      const threadId = tempId("c");
+      const messageId = tempId("m");
+      push({ kind: "create", opId: tempId("o"), threadId, messageId, anchor, text: "", at: now(), cut: true });
+      return { threadId, messageId };
     },
     reply: (threadId, text) => push({ kind: "reply", opId: tempId("o"), threadId, messageId: tempId("m"), text, at: now() }),
     setThreadState: (threadId, state) => push({ kind: "update", opId: tempId("o"), threadId, body: { state } }),

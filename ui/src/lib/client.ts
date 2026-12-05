@@ -45,6 +45,7 @@ export function sendOp(op: Op): Promise<OpResult> {
       return call("POST", "/api/threads", {
         anchor: op.anchor,
         text: op.text,
+        ...(op.cut ? { cut: true } : {}),
         ...(op.picture ? { picture: op.picture } : {}),
       } satisfies CreateThreadRequest);
     case "reply":

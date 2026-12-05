@@ -1,7 +1,9 @@
 // The one comment box: new comments, replies and draft edits. Written for roast.
 // Without @agent the text becomes (or stays) a draft; with @agent it goes to
 // the agent at once, and the send button says so before you press it.
-// Enter sends, Shift+Enter is a new line (lib/submitKey.ts).
+// Enter sends, Shift+Enter is a new line (lib/submitKey.ts). A cut's note
+// ("cut" mode, or an edit of one with `optional`) may be empty. In "cut" mode
+// the cut is already made: the box only adds its note, Esc skips it.
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AtSign, Send } from "lucide-react";
@@ -13,8 +15,10 @@ import { Kbd } from "./ui/kbd.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 
 interface Props {
-  /** Any mode can ask the agent: an edit that adds @agent sends the draft. */
-  mode: "comment" | "reply" | "edit";
+  /** Any mode can ask the agent: an edit that adds @agent sends the draft. "cut": the note of a cut just made, optional. */
+  mode: "comment" | "reply" | "edit" | "cut";
+  /** The text may be empty (a cut's note). On in "cut" mode. */
+  optional?: boolean;
   initial?: string;
   placeholder?: string;
   autoFocus?: boolean;
@@ -31,7 +35,7 @@ function mentionAt(text: string, caret: number): number | null {
   return caret - m[2]!.length - 1;
 }
 
-export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend, onCancel, offline }: Props) {
+export function CommentBox({ mode, optional = mode === "cut", initial = "", placeholder, autoFocus, onSend, onCancel, offline }: Props) {
   const [text, setText] = useState(initial);
   const [caret, setCaret] = useState(initial.length);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -56,7 +60,7 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
 
   const send = () => {
     const t = text.trim();
-    if (!t) return;
+    if (!t && !optional) return;
     onSend(t);
     setText("");
   };
@@ -85,7 +89,7 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
   };
 
   const label =
-    asks ? (offline ? "Ask agent when back" : "Ask agent now") : mode === "edit" ? "Save draft" : mode === "reply" ? "Add reply draft" : "Add draft";
+    asks ? (offline ? "Ask agent when back" : "Ask agent now") : mode === "edit" ? "Save draft" : mode === "reply" ? "Add reply draft" : mode === "cut" ? "Save note" : "Add draft";
 
   return (
     <div className="relative" data-comment-box>
@@ -93,8 +97,8 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
         ref={ref}
         value={text}
         rows={2}
-        aria-label={mode === "reply" ? "Reply" : mode === "edit" ? "Edit draft" : "Comment"}
-        placeholder={placeholder ?? (mode === "reply" ? "Reply… (@agent to ask now)" : "Comment… (@agent to ask now)")}
+        aria-label={mode === "reply" ? "Reply" : mode === "edit" ? "Edit draft" : mode === "cut" ? "Note on the cut" : "Comment"}
+        placeholder={placeholder ?? (mode === "reply" ? "Reply… (@agent to ask now)" : mode === "cut" ? "Add a note (optional)" : "Comment… (@agent to ask now)")}
         onChange={(e) => {
           setText(e.target.value);
           setCaret(e.target.selectionStart);
@@ -120,22 +124,30 @@ export function CommentBox({ mode, initial = "", placeholder, autoFocus, onSend,
       )}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className={cn("min-w-0 text-[11.5px] leading-snug text-muted-foreground transition-colors duration-150", asks && "text-agent")}>
-          {asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : "Waits as a draft until Submit"}
+          {asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : mode === "cut" ? "The cut waits as a draft until Submit" : "Waits as a draft until Submit"}
         </span>
         <div className="flex shrink-0 items-center gap-1">
-          {onCancel && (
+          {onCancel && mode !== "cut" && (
             <Button variant="ghost" size="xs" onClick={onCancel}>
               Cancel
             </Button>
           )}
-          <Button variant={asks ? "agent" : "default"} size="xs" onClick={send} disabled={!text.trim()} className="px-2.5">
+          <Button variant={asks ? "agent" : "default"} size="xs" onClick={send} disabled={!text.trim() && !optional} className="px-2.5">
             {asks ? <AtSign className="size-3" /> : <Send className="size-3" />}
             {label}
           </Button>
         </div>
       </div>
       <p data-keys-hint className="mt-1.5 text-[11px] leading-snug text-muted-foreground/90">
-        <Kbd>Enter</Kbd> to send · <Kbd>Shift+Enter</Kbd> for a new line
+        {mode === "cut" ? (
+          <>
+            <Kbd>Enter</Kbd> to save · <Kbd>Esc</Kbd> to skip the note
+          </>
+        ) : (
+          <>
+            <Kbd>Enter</Kbd> to send · <Kbd>Shift+Enter</Kbd> for a new line
+          </>
+        )}
       </p>
     </div>
   );

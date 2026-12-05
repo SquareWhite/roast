@@ -17,7 +17,7 @@ import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type Po
 import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, ownsSpans, viewClass } from "./components/FileView.tsx";
 import type { Locate, Located } from "./components/PagedView.tsx";
 import { locateInDiff } from "./components/DiffView.tsx";
-import { CommentBox } from "./components/CommentBox.tsx";
+import { CutNote, NewThreadForm, SelectionButtons } from "./components/NewThread.tsx";
 import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
 import { ThreadCard, ThreadsPanel, threadCounts, Working, type ThreadActions } from "./components/ThreadsPanel.tsx";
@@ -31,6 +31,7 @@ import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
 import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
 import { isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { buildLayers, canCut } from "./lib/cut.ts";
 import { useLinger } from "./lib/linger.ts";
 import { pulseRects } from "./lib/pulse.ts";
 import { useReview } from "./useReview.ts";
@@ -44,6 +45,14 @@ interface PendingSelection {
   top: number;
   left: number;
   writing: boolean;
+}
+
+/** The note box of a cut just made: its thread and first message (temporary ids at first), and where it goes. */
+interface CutPop {
+  threadId: string;
+  messageId: string;
+  top: number;
+  left: number;
 }
 
 /** The thread popover (narrow screens): which thread, and which of its line boxes it sits by. */
@@ -72,6 +81,9 @@ export function App() {
   const wide = useMedia(WIDE_QUERY);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [sel, setSel] = useState<PendingSelection | null>(null);
+  const [cutPop, setCutPop] = useState<CutPop | null>(null);
+  /** The passage last cut: a second click on Cut (a fast double-click) doesn't cut it again. */
+  const lastCut = useRef<Anchor | null>(null);
   const [pop, setPop] = useState<Pop | null>(null);
   const [place, setPlace] = useState<PopoverPlace | null>(null);
   const [drawer, setDrawer] = useState(false);
@@ -95,21 +107,19 @@ export function App() {
     return m;
   }, [r.loaded, r.model, threads]);
 
-  // Paint: open threads, resolved ones (faint), the focused one, and the selection being commented on.
+  // Paint: open threads, resolved ones (faint), the focused one, and the selection being commented on. Cuts strike through from the moment you cut.
   useLayoutEffect(() => {
     const root = docRef.current;
     const model = r.model;
     if (!root || !model) return;
     const range = (s: Span) => spanToRange(model, root, s.start, s.end);
-    const layers: Record<"roast-resolved" | "roast-thread" | "roast-focus", Range[]> = { "roast-resolved": [], "roast-thread": [], "roast-focus": [] };
-    for (const t of threads) {
-      if (isFigureAnchor(t.anchor)) continue; // drawn on its figure (decorateFigures)
+    const rangeOf = (t: Thread) => {
+      if (isFigureAnchor(t.anchor)) return null; // drawn on its figure (decorateFigures)
       const s = spans.get(t.id);
-      const rg = s ? range(s) : null;
-      if (rg) layers[t.id === focusId ? "roast-focus" : t.state === "open" ? "roast-thread" : "roast-resolved"].push(rg);
-    }
-    const pending = sel?.writing ? [range(sel.span)].filter((x): x is Range => x !== null) : [];
-    paintHighlights({ ...layers, "roast-pending": pending });
+      return s ? range(s) : null;
+    };
+    const pending = sel?.writing ? range(sel.span) : null;
+    paintHighlights(buildLayers(threads, rangeOf, focusId, pending));
   }, [r.model, threads, spans, focusId, sel]);
 
   // A selection in the doc offers a Comment button.
@@ -361,7 +371,9 @@ export function App() {
       if (p === null) setPop(null);
       else if (p !== pop.id) setPop({ ...pop, id: p });
     }
-  }, [r.view, focusId, pop]);
+    // A cut that's gone (undone here or in another tab) takes its note box with it.
+    if (cutPop && follow(cutPop.threadId) === null) setCutPop(null);
+  }, [r.view, focusId, pop, cutPop]);
 
   // The popover's thread; while a new one swaps ids, the last copy shown.
   const lastPopThread = useRef<Thread | null>(null);
@@ -376,6 +388,35 @@ export function App() {
     edit: r.editMessage,
     remove: r.deleteMessage,
   };
+
+  /** The selection's Comment button: the box for the comment. */
+  const write = () => {
+    if (!sel) return;
+    setSel({ ...sel, writing: true });
+    window.getSelection()?.removeAllRanges();
+  };
+
+  /**
+   * Cut: the cut is made now (a draft, struck through at once), then a box
+   * by the passage offers its optional note. `at`: where that box goes, in
+   * page pixels.
+   */
+  const cutNow = (anchor: Anchor, at: { top: number; left: number }) => {
+    if (lastCut.current === anchor) return;
+    lastCut.current = anchor;
+    const ids = r.createCut(anchor);
+    setSel(null);
+    setPop(null);
+    window.getSelection()?.removeAllRanges();
+    setFocusId(ids.threadId);
+    // Kept on the page, as the comment box is (popoverAt): a narrow screen never scrolls sideways.
+    const left = Math.max(window.scrollX + 8, Math.min(at.left, window.scrollX + document.documentElement.clientWidth - 320 - 8));
+    setCutPop({ ...ids, top: at.top, left });
+  };
+  const closeCutPop = useCallback(() => setCutPop(null), []);
+  const cutSelection = () => sel && cutNow(sel.anchor, { top: sel.top, left: sel.left });
+  /** The note goes on the cut's first message, by the id it goes by now. */
+  const cutMessage = () => (cutPop ? r.currentId(cutPop.messageId) : null);
 
   /** A new passage or area comment: wide, the sidebar shows it; narrow, it stays in a popover by its passage. */
   const created = (id: string) => {
@@ -404,6 +445,7 @@ export function App() {
     );
   // The popovers keep their last content while they animate out.
   const comment = useLinger(sel);
+  const cutNote = useLinger(cutPop);
   const threadPop = useLinger(!wide && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
 
   // This tab's Submit finished the review: a moment's confirmation, then the
@@ -450,6 +492,7 @@ export function App() {
               onFocus={openThread}
               locate={locateRef}
               onCreate={(a, text, picture) => created(r.createThread(a, text, picture))}
+              onCut={cutNow}
               onMoveMarks={r.moveMarks}
               offline={offline}
             />
@@ -556,37 +599,48 @@ export function App() {
           onMouseUp={(e) => e.stopPropagation()}
         >
           {comment.value.writing ? (
-            <>
-              <blockquote className="mb-2.5 line-clamp-2 border-l-2 border-highlight pl-2 text-[12.5px] leading-snug text-soft-foreground italic">
-                {comment.value.anchor.quote || (comment.value.anchor.path && `${comment.value.anchor.path} (whole file)`)}
-              </blockquote>
-              <CommentBox
-                mode="comment"
-                autoFocus
-                offline={offline}
-                onSend={(text) => {
-                  if (!sel) return;
-                  created(r.createThread(sel.anchor, text));
-                  setSel(null);
-                }}
-                onCancel={() => setSel(null)}
-              />
-            </>
-          ) : (
-            <Button
-              variant="ghost"
-              size="sm"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
+            <NewThreadForm
+              quote={comment.value.anchor.quote || (comment.value.anchor.path ? `${comment.value.anchor.path} (whole file)` : "")}
+              offline={offline}
+              onCut={canCut(comment.value.anchor) ? cutSelection : undefined}
+              onSend={(text) => {
                 if (!sel) return;
-                setSel({ ...sel, writing: true });
-                window.getSelection()?.removeAllRanges();
+                created(r.createThread(sel.anchor, text));
+                setSel(null);
               }}
-              className="text-foreground"
-            >
-              <MessageSquare className="size-3.5" /> Comment
-            </Button>
+              onCancel={() => setSel(null)}
+            />
+          ) : (
+            <SelectionButtons onComment={write} onCut={canCut(comment.value.anchor) ? cutSelection : undefined} />
           )}
+        </AnchoredPopover>
+      )}
+
+      {cutNote.value && (
+        <AnchoredPopover
+          data-cut-popover
+          open={cutNote.open}
+          dismissible
+          onClose={closeCutPop}
+          at={cutNote.value}
+          className="w-80 max-w-[calc(100vw-16px)] p-3"
+          onMouseUp={(e) => e.stopPropagation()}
+        >
+          <CutNote
+            key={cutNote.value.messageId}
+            offline={offline}
+            onSave={(note) => {
+              const id = cutMessage();
+              if (id) r.editMessage(id, note);
+            }}
+            onUndo={() => {
+              const id = cutMessage();
+              if (id) r.deleteMessage(id);
+              setFocusId(null);
+              setCutPop(null);
+            }}
+            onClose={closeCutPop}
+          />
         </AnchoredPopover>
       )}
     </div>

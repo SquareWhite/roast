@@ -4,12 +4,13 @@
 // shadcn/ui pieces in ./ui (Badge, Button, Collapsible, Tooltip, Alert Dialog).
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Clock, FileDiff, FileText, Maximize2, MessageSquarePlus, MessagesSquare, Pencil, RotateCcw, Trash2, Unlink, X } from "lucide-react";
+import { Check, ChevronRight, Clock, FileDiff, FileText, Maximize2, MessageSquarePlus, MessagesSquare, Pencil, RotateCcw, Scissors, Trash2, Unlink, X } from "lucide-react";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
 import { lineLabel, type Span } from "../lib/anchor.ts";
 import { isArrival } from "../lib/arrivals.ts";
+import { isCut } from "../lib/cut.ts";
 import { useLinger } from "../lib/linger.ts";
 import { diffWhere, groupByFile } from "../lib/diffModel.ts";
 import { figureWhere, isFigureAnchor } from "../lib/figures.ts";
@@ -98,15 +99,15 @@ function time(iso: string): string {
 }
 
 /** Deleting a draft asks first: it's gone for good (and its thread with it, when it's the thread's only message). */
-function DeleteDraft({ onDelete, last }: { onDelete: () => void; last: boolean }) {
+function DeleteDraft({ onDelete, last, cut }: { onDelete: () => void; last: boolean; cut: boolean }) {
   const [open, setOpen] = useState(false);
   // Mounted while open and while it fades out: gone on time, whatever else animates.
   const mounted = useLinger(open ? true : null, 150);
   return (
     <AlertDialog open={open} onOpenChange={setOpen}>
-      <Tip label="Delete draft">
+      <Tip label={cut && last ? "Drop the cut" : "Delete draft"}>
         <AlertDialogTrigger asChild>
-          <Button variant="ghost" size="icon-xs" aria-label="Delete draft" className="text-muted-foreground hover:text-destructive">
+          <Button variant="ghost" size="icon-xs" aria-label={cut && last ? "Drop the cut" : "Delete draft"} className="text-muted-foreground hover:text-destructive">
             <Trash2 className="size-3" />
           </Button>
         </AlertDialogTrigger>
@@ -114,8 +115,10 @@ function DeleteDraft({ onDelete, last }: { onDelete: () => void; last: boolean }
       {mounted.value && (
       <AlertDialogContent forceMount onCloseAutoFocus={(e) => e.preventDefault()}>
         <AlertDialogHeader>
-          <AlertDialogTitle>Delete this draft?</AlertDialogTitle>
-          <AlertDialogDescription>{last ? "It hasn't gone to the agent yet. Its thread goes with it." : "It hasn't gone to the agent yet."}</AlertDialogDescription>
+          <AlertDialogTitle>{cut && last ? "Drop this cut?" : "Delete this draft?"}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {cut && last ? "It hasn't gone to the agent yet. The passage stays." : last ? "It hasn't gone to the agent yet. Its thread goes with it." : "It hasn't gone to the agent yet."}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Keep it</AlertDialogCancel>
@@ -127,7 +130,11 @@ function DeleteDraft({ onDelete, last }: { onDelete: () => void; last: boolean }
   );
 }
 
-function MessageRow({ m, first, only, pending, actions, offline }: { m: Message; first: boolean; only: boolean; pending: boolean; actions: ThreadActions; offline: boolean }) {
+/**
+ * One message. A cut's note (`cutNote`) may be empty: then a draft shows only
+ * its line (Add note, Drop the cut), and a sent one shows nothing.
+ */
+function MessageRow({ m, first, only, pending, actions, offline, cutNote = false }: { m: Message; first: boolean; only: boolean; pending: boolean; actions: ThreadActions; offline: boolean; cutNote?: boolean }) {
   const [editing, setEditing] = useState(false);
   const draft = m.status === "draft";
   // New since the page loaded: fades in. A draft that just went out: a wash of the agent's colour.
@@ -143,6 +150,9 @@ function MessageRow({ m, first, only, pending, actions, offline }: { m: Message;
     }
     wasDraft.current = draft;
   }, [draft]);
+
+  const empty = cutNote && m.text.trim() === "";
+  if (empty && !draft && !editing) return null;
 
   return (
     <li className={cn("-mx-1.5 rounded-md px-1.5", !first && "ml-1.5 border-l-2 border-border pl-3", arrive && "roast-arrive", justSent && "roast-sent")}>
@@ -161,18 +171,26 @@ function MessageRow({ m, first, only, pending, actions, offline }: { m: Message;
         )}
         {draft && !editing && (
           <span className="ml-auto flex gap-0.5">
-            <Tip label="Edit draft">
-              <Button variant="ghost" size="icon-xs" aria-label="Edit draft" onClick={() => setEditing(true)} className="text-muted-foreground">
-                <Pencil className="size-3" />
+            {empty ? (
+              <Button variant="ghost" size="xs" onClick={() => setEditing(true)} className="text-muted-foreground">
+                <Pencil className="size-3" /> Add note
               </Button>
-            </Tip>
-            <DeleteDraft last={only} onDelete={() => actions.remove(m.id)} />
+            ) : (
+              <Tip label="Edit draft">
+                <Button variant="ghost" size="icon-xs" aria-label="Edit draft" onClick={() => setEditing(true)} className="text-muted-foreground">
+                  <Pencil className="size-3" />
+                </Button>
+              </Tip>
+            )}
+            <DeleteDraft last={only} cut={cutNote} onDelete={() => actions.remove(m.id)} />
           </span>
         )}
       </div>
       {editing ? (
         <CommentBox
           mode="edit"
+          optional={cutNote}
+          placeholder={cutNote ? "Add a note (optional)" : undefined}
           initial={m.text}
           autoFocus
           offline={offline}
@@ -183,7 +201,7 @@ function MessageRow({ m, first, only, pending, actions, offline }: { m: Message;
           onCancel={() => setEditing(false)}
         />
       ) : (
-        <MessageText text={m.text} />
+        !empty && <MessageText text={m.text} />
       )}
     </li>
   );
@@ -244,14 +262,29 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
   const lost = t.anchor !== null && span === null;
   const expanded = inPopover || !resolved || open || focused;
   const [arrive] = useState(() => !inPopover && isArrival(`thread\0${t.anchor?.quote ?? ""}\0${t.messages[0]?.text ?? ""}`));
+  // A cut's empty note isn't a message you'd count.
+  const shownCount = t.messages.filter((m, k) => !(k === 0 && isCut(t) && m.text.trim() === "")).length;
 
   useEffect(() => {
     if (focused && !inPopover && ref.current) revealInPanel(ref.current);
   }, [focused, inPopover]);
 
+  const cut = isCut(t);
   const header = t.anchor ? (
     <div className="min-w-0 flex-1">
-      <blockquote className={cn("line-clamp-2 border-l-2 pl-2 text-[12.5px] leading-snug italic", lost ? "border-muted-foreground/50 text-muted-foreground" : "border-highlight text-soft-foreground")}>
+      {cut && (
+        <Badge variant="cut" data-cut-badge className="mb-1 ml-2.5">
+          <Scissors /> Cut
+        </Badge>
+      )}
+      <blockquote
+        data-cut-quote={cut ? "" : undefined}
+        className={cn(
+          "line-clamp-2 border-l-2 pl-2 text-[12.5px] leading-snug italic",
+          lost ? "border-muted-foreground/50 text-muted-foreground" : cut ? "border-destructive/60 text-soft-foreground" : "border-highlight text-soft-foreground",
+          cut && "line-through decoration-destructive/60",
+        )}
+      >
         {t.anchor.quote || (t.anchor.rect ? <span className="not-italic">Marked area</span> : kind === "diff" ? <span className="not-italic">Whole file</span> : "")}
       </blockquote>
       <div className="mt-1 pl-2.5 text-[11px] text-muted-foreground tabular-nums">{lost ? `was ${whereLabel(t.anchor, kind, true)}` : whereLabel(t.anchor, kind)}</div>
@@ -320,7 +353,7 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
 
         {!expanded && (
           <div className="roast-arrive mt-1.5 flex items-center pl-6 text-xs text-muted-foreground">
-            {t.messages.length} message{t.messages.length === 1 ? "" : "s"}
+            {shownCount} message{shownCount === 1 ? "" : "s"}
             <Button
               variant="ghost"
               size="xs"
@@ -339,7 +372,7 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
         <CollapsibleContent open={expanded}>
           <ul className="mt-2.5 space-y-2.5">
             {t.messages.map((m, k) => (
-              <MessageRow key={m.id} m={m} first={k === 0} only={t.messages.length === 1} pending={pending.has(m.id)} actions={actions} offline={offline} />
+              <MessageRow key={m.id} m={m} first={k === 0} only={t.messages.length === 1} pending={pending.has(m.id)} actions={actions} offline={offline} cutNote={cut && k === 0} />
             ))}
           </ul>
           {waitingForAgent(t) && <Working className="roast-arrive mt-2.5 text-xs">waiting for the agent…</Working>}

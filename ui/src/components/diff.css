@@ -14,6 +14,9 @@
   --diff-pending: rgb(59 130 246 / 0.2);
   --diff-resolved: rgb(120 113 104 / 0.12);
   --diff-resolved-line: rgb(120 113 104 / 0.55);
+  --diff-cut: rgb(220 38 38 / 0.1);
+  --diff-cut-line: rgb(185 28 28 / 0.85);
+  --diff-cut-resolved-line: rgb(185 28 28 / 0.3);
 }
 @media (prefers-color-scheme: dark) {
   .diff-review {
@@ -29,6 +32,9 @@
     --diff-pending: rgb(96 165 250 / 0.26);
     --diff-resolved: rgb(200 190 178 / 0.1);
     --diff-resolved-line: rgb(200 190 178 / 0.45);
+    --diff-cut: rgb(248 113 113 / 0.12);
+    --diff-cut-line: rgb(248 113 113 / 0.9);
+    --diff-cut-resolved-line: rgb(248 113 113 / 0.35);
   }
 }
 
@@ -124,6 +130,17 @@
 }
 .diff-row.is-marked .code-text {
   background: var(--diff-pending);
+}
+/* Cuts: the line text struck through in red (faint once resolved). After the
+   rules above so the strike wins over a resolved thread's dotted underline. */
+.diff-row.is-cut .code-text {
+  text-decoration: line-through 2px var(--diff-cut-line);
+}
+.diff-row.is-cut-resolved .code-text {
+  text-decoration: line-through 1.5px var(--diff-cut-resolved-line);
+}
+.diff-row.is-thread.is-cut:not(.is-focus) .code-text {
+  background: var(--diff-cut);
 }
 .diff-row.is-marked .diff-ln,
 .diff-row.is-focus .diff-ln {
