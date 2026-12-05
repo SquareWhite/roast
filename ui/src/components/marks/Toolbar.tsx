@@ -1,17 +1,23 @@
 // Adapted from Plannotator: packages/ui/components/ImageAnnotator/Toolbar.tsx
 // (tool buttons, colour swatches, undo, their icons), cut down: no stroke
 // size, redo, clear or save. roast adds the box tool and, for PDFs, a text
-// tool that leaves the page to plain text selection.
+// tool that leaves the page to plain text selection. The bar is the mode
+// switch: the pressed tool stays until you pick another, by click or by its
+// key (keys.ts), and each tooltip shows that key.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 // Built from shadcn/ui pieces: the tools and the colours are toggle groups
 // (one pressed, arrow keys move), each with a tooltip.
 
 import type { FC } from "react";
 import { Button } from "../ui/button.tsx";
+import { Kbd } from "../ui/kbd.tsx";
 import { Separator } from "../ui/separator.tsx";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group.tsx";
 import { Tip } from "../ui/tooltip.tsx";
-import { COLORS, COLOR_NAMES, type Tool } from "./types.ts";
+import { TOOL_KEYS } from "./keys.ts";
+import { COLORS, COLOR_NAMES, type PageTool } from "./types.ts";
+
+export type { PageTool };
 
 const icon = "size-4";
 
@@ -56,9 +62,6 @@ const UndoIcon = () => (
   </svg>
 );
 
-/** "text": select text on a PDF page. The others draw a mark. */
-export type PageTool = "text" | Tool;
-
 const TOOLS: { id: PageTool; icon: FC; label: string }[] = [
   { id: "text", icon: TextIcon, label: "Select text" },
   { id: "box", icon: BoxIcon, label: "Box" },
@@ -85,8 +88,17 @@ export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorC
     <div className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur" role="toolbar" aria-label="Marking tools">
       <ToggleGroup type="single" value={tool} onValueChange={(v) => v && onToolChange(v as PageTool)} aria-label="Tool">
         {TOOLS.filter((t) => withText || t.id !== "text").map(({ id, icon: Icon, label }) => (
-          <Tip key={id} label={label} side="bottom">
-            <ToggleGroupItem value={id} aria-label={label}>
+          <Tip
+            key={id}
+            label={
+              <span className="inline-flex items-center gap-1.5">
+                {label}
+                <Kbd className="border-background/25 bg-background/15 text-background">{TOOL_KEYS[id]}</Kbd>
+              </span>
+            }
+            side="bottom"
+          >
+            <ToggleGroupItem value={id} aria-label={label} aria-keyshortcuts={TOOL_KEYS[id]}>
               <Icon />
             </ToggleGroupItem>
           </Tip>

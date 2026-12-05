@@ -16,6 +16,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/lib/submitKey.ts` | `packages/ui/utils/commentSubmitKey.ts` (which key sends, IME composition), cut down: Enter always sends |
 | `ui/src/components/ThreadsDrawer.tsx` | `packages/ui/components/AnnotationPanel.tsx` (the mobile panel: backdrop, panel fixed to the right edge, close button), cut down |
 | `ui/src/components/marks/Toolbar.tsx` | `packages/ui/components/ImageAnnotator/Toolbar.tsx` (tool buttons, swatches, undo, icons), cut down; adds box and text tools |
+| `ui/src/components/marks/keys.ts` | `packages/ui/shortcuts/core.ts` (modifier rule, a letter on its physical key) and `packages/ui/components/ImageAnnotator/index.tsx` (keys kept out of inputs), cut down; letter keys and Escape back to text |
 | `ui/src/components/PagedView.tsx` (stroke input, picture compositing) | `packages/ui/components/ImageAnnotator/Canvas.tsx` and `index.tsx`, adapted onto PDF pages and images |
 | `ui/src/components/FigureLightbox.tsx` | `packages/ui/components/ImageAnnotator/index.tsx` (annotate a picture in a full-screen layer: tools above it, a hint under it, Escape to leave), on shadcn/ui's Dialog (Radix); the drawing is PagedView's |
 | `ui/src/components/DiffBits.tsx` | `packages/ui/utils/fileStatusLetter.ts` and `ChangeTypeLetter`/`DiffCounts` in `packages/ui/components/DiffFileTree.tsx` (status letters, +/− counts), `TruncatedPath` in `packages/review-editor/components/FileRowBits.tsx`, `HeaderTotals.tsx` and `BinaryFileNotice.tsx`, cut down and restyled |

@@ -1955,7 +1955,7 @@ const storedOf = (file: string): Stored & { threads: (StoredThread & { anchor: S
 type PagedThread = ReturnType<typeof storedOf>["threads"][number];
 const pagedThreads = (file: string): PagedThread[] => storedOf(file).threads;
 
-/** Drags across a page from one point to another, given as fractions of the page. `modifiers`: 1 holds Alt. */
+/** Drags across a page from one point to another, given as fractions of the page. */
 async function dragOnPage(n: number, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
   await js(`document.querySelector('[data-page="${n}"]').scrollIntoView({ block: "center" })`);
   await settle();
@@ -1968,6 +1968,17 @@ async function dragOnPage(n: number, from: [number, number], to: [number, number
   await mouse("mousePressed", x1, y1, { clickCount: 1, buttons: 1, modifiers });
   for (let i = 1; i <= 6; i++) await mouse("mouseMoved", x1 + ((x2 - x1) * i) / 6, y1 + ((y2 - y1) * i) / 6, { buttons: 1, modifiers });
   await mouse("mouseReleased", x2, y2, { clickCount: 1, buttons: 0, modifiers });
+}
+
+/** The marks tool that's pressed, by its label, in `scope`. */
+const pressedTool = (scope = "") =>
+  js<string | null>(`document.querySelector('${scope} [role="toolbar"][aria-label="Marking tools"] [aria-checked="true"][aria-keyshortcuts]')?.getAttribute("aria-label") ?? null`);
+
+/** Types one character as a real key press (keydown, then the text), into whatever has focus. */
+async function typeKey(ch: string): Promise<void> {
+  const key = { key: ch, code: `Key${ch.toUpperCase()}`, windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) };
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", text: ch, unmodifiedText: ch, ...key });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
 }
 
 /** Clicks the element with this aria-label (or matching `selector`) with the mouse. */
@@ -2026,13 +2037,29 @@ async function pdfReview(): Promise<void> {
     await js<boolean>(`performance.getEntriesByType("resource").every((e) => new URL(e.name).host === location.host)`),
   );
 
+  // Modes: a PDF opens on text selection, with a text cursor and the keys in the hint.
+  equal("a PDF starts in text mode", await pressedTool(), "Select text");
+  equal("with a text cursor", await js<string>(`getComputedStyle(document.querySelector('[data-page="1"]')).cursor`), "text");
+  check("the hint names the keys, not Alt", await js<boolean>(`(() => { const t = document.querySelector('[aria-label="Marking tools"]').textContent; return t.includes("pick a tool (B, A, C, P)") && !/Alt|⌥/.test(t); })()`));
   await selectPassage("Paper lanterns glow", '.roast-page[data-page="1"] .textLayer');
   await clickButton("Comment");
+  // A tool's key typed in a comment box is just a letter.
+  await waitFor("a focused text box", () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA"`));
+  await typeKey("b");
+  equal("typing b in a comment box types it", await js<string>(`document.activeElement.value`), "b");
+  equal("…and keeps the mode", await pressedTool(), "Select text");
+  for (const type of ["keyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
+  equal("…and Backspace takes it out", await js<string>(`document.activeElement.value`), "");
   await type("Make this warmer.");
   await clickButton("Add draft");
-  await dragOnPage(3, [0.16, 0.38], [0.44, 0.52], 1); // Alt held: a box while the text tool is on
+  // B picks the box: a mark, no modifier held.
+  await pressKey("b", "KeyB");
+  await waitFor("the box tool by its key", async () => (await pressedTool()) === "Box");
+  equal("a drawing mode has a crosshair", await js<string>(`getComputedStyle(document.querySelector('[data-page="3"]')).cursor`), "crosshair");
+  await dragOnPage(3, [0.16, 0.38], [0.44, 0.52]);
   await type("Is this bar to scale?");
   await clickButton("Add draft");
+  equal("the mode stays after a comment", await pressedTool(), "Box");
   // Two marks on one comment: a pen stroke, then an arrow.
   await clickLabelled("Pen");
   await dragOnPage(2, [0.15, 0.3], [0.5, 0.36]);
@@ -2041,7 +2068,9 @@ async function pdfReview(): Promise<void> {
   await clickLabelled("Comment…", "[data-popover] textarea");
   await type("Mark the tram stop on the map.");
   await clickButton("Add draft");
-  await clickLabelled("Select text");
+  equal("the arrow tool stays on", await pressedTool(), "Arrow");
+  await pressKey("Escape");
+  await waitFor("Escape goes back to text", async () => (await pressedTool()) === "Select text");
   await waitFor("three threads stored", async () => storedOf(file).threads.length === 3 && (await queuedCount()) === 0);
   const [text, region, drawn] = storedOf(file).threads;
   const hintTools = ((drawn!.anchor as { hint?: { marks?: { tool: string }[] } }).hint?.marks ?? []).map((m) => m.tool);
@@ -2109,7 +2138,15 @@ async function pdfReview(): Promise<void> {
     await clickButton("Delete"); // the confirm dialog
     await waitFor("the draft deleted", () => !storedOf(file).threads.some((x) => x.id === t.id));
   }
-  await clickLabelled("Select text");
+  // Escape drops a mark under way first, and only then goes back to text.
+  equal("still in box mode", await pressedTool(), "Box");
+  await dragOnPage(3, [0.6, 0.86], [0.7, 0.92]);
+  await waitFor("a comment box", () => js<boolean>(`!!document.querySelector("[data-popover] textarea")`));
+  await pressKey("Escape");
+  await waitFor("the mark dropped", () => js<boolean>(`!document.querySelector("[data-popover] textarea")`));
+  equal("the first Escape keeps the tool", await pressedTool(), "Box");
+  await pressKey("Escape");
+  await waitFor("the second Escape: text mode", async () => (await pressedTool()) === "Select text");
 
   await clickButton("Submit");
   const out = await ended(run, "Submit of the PDF review");
@@ -2373,6 +2410,16 @@ async function imageReview(): Promise<void> {
   const run = await startRoast([], file);
   await waitFor("the image", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete`));
   check("no text tool on an image", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Box"][aria-checked="true"]')`));
+  check("the image's hint", await js<boolean>(`document.querySelector('[aria-label="Marking tools"]').textContent.includes("Pick a tool (B, A, C, P) and draw on the image")`));
+  // Keys on an image: P picks the pen, V (text) does nothing, Escape keeps the tool; then the box by click.
+  await pressKey("p", "KeyP");
+  await waitFor("the pen by its key", async () => (await pressedTool()) === "Pen");
+  await pressKey("v", "KeyV");
+  await pressKey("Escape");
+  await sleep(100);
+  equal("no text mode on an image", await pressedTool(), "Pen");
+  await clickLabelled("Box");
+  await waitFor("the box by click", async () => (await pressedTool()) === "Box");
   await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
   await type("Soften this red.");
   await clickButton("Add draft");
@@ -2583,6 +2630,12 @@ async function markdownFigures(): Promise<void> {
     `(() => { const r = document.querySelector('[data-figure-lightbox] [data-page="1"]').getBoundingClientRect(); return { w: r.width, h: r.height, vw: innerWidth, vh: innerHeight }; })()`,
   );
   check("the image is enlarged, and fits the screen", fits.w > 240 && fits.h <= fits.vh, fits);
+  // The lightbox's tools by key and by click; its hint names the keys.
+  check("the lightbox's hint", await js<boolean>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"]').textContent.includes("Pick a tool (B, A, C, P) and draw on the image")`));
+  await pressKey("a", "KeyA");
+  await waitFor("the arrow by its key, in the lightbox", async () => (await pressedTool("[data-figure-lightbox]")) === "Arrow");
+  await clickLabelled("Box", '[data-figure-lightbox] [aria-label="Box"]');
+  await waitFor("the box by click, in the lightbox", async () => (await pressedTool("[data-figure-lightbox]")) === "Box");
   await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
   await type("Label the shelves.");
   await clickButton("Add draft");

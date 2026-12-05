@@ -8,6 +8,9 @@
 
 export type Tool = "box" | "arrow" | "circle" | "pen";
 
+/** "text": select text on a PDF page. The others draw a mark. */
+export type PageTool = "text" | Tool;
+
 export interface Point {
   x: number;
   y: number;

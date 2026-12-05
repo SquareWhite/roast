@@ -29,8 +29,9 @@ import { Skeleton } from "./ui/skeleton.tsx";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "./marks/history.ts";
 import { strokeAt } from "./marks/hit.ts";
 import { marksBounds, renderStroke } from "./marks/render.ts";
-import { Toolbar, type PageTool } from "./marks/Toolbar.tsx";
-import { COLORS, STROKE_PX, type Point, type Stroke, type Tool } from "./marks/types.ts";
+import { toolForKey } from "./marks/keys.ts";
+import { Toolbar } from "./marks/Toolbar.tsx";
+import { COLORS, STROKE_PX, type PageTool, type Point, type Stroke } from "./marks/types.ts";
 
 /** Where a thread sits on screen: its boxes in viewport pixels; `exact` false when it's only its page (text not laid out yet). */
 export interface Located {
@@ -164,8 +165,9 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
   const source = figureSource ?? fileSource;
   const isFigure = !!figure;
   const [error, setError] = useState<string | null>(null);
+  // The mode: a PDF starts on text selection, an image or a figure on the box.
+  // It stays until you pick another tool (a click or its key), comment after comment.
   const [tool, setTool] = useState<PageTool>(isPdf ? "text" : "box");
-  const [markTool, setMarkTool] = useState<Tool>("box");
   const [color, setColor] = useState<string>(COLORS[0]);
   const [marks, setMarks] = useState<{ page: number; state: MarksState } | null>(null);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
@@ -295,6 +297,9 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
 
   const busy = marks !== null || textDraft?.writing === true;
   useEffect(() => onBusy?.(busy), [busy, onBusy]);
+  /** Whether something was under way before this key: read before the key's own handlers drop it. */
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
 
   // Where a thread sits on screen, for the tab: it scrolls to a thread picked
   // in the list and puts the popover by it. This view never scrolls the page.
@@ -327,6 +332,25 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [marks, textDraft?.writing]);
+
+  // A tool's key picks it: V text (PDFs), B box, A arrow, C circle, P pen; Escape
+  // with nothing under way goes back to text. Read on the way down (capture), so
+  // the Escape that drops a comment box doesn't also change the tool. Keys in a
+  // dialog this view isn't in (the threads drawer, a confirm) are left alone.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
+      const dialog = target instanceof Element ? target.closest('[role="dialog"],[role="alertdialog"]') : null;
+      if (dialog && rootRef.current && !dialog.contains(rootRef.current)) return;
+      const next = toolForKey({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target }, { withText: isPdf, busy: busyRef.current });
+      if (!next) return;
+      if (e.key !== "Escape") e.preventDefault();
+      setTool(next);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [isPdf]);
 
   // A collapsed selection drops the Comment button (not the box you're writing in).
   useEffect(() => {
@@ -466,14 +490,14 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
       grab.current = { page: page.n, w: page.w, threadId: hit.threadId, strokeId: hit.stroke.id, base: hit.strokes, from: at, clientX: e.clientX, clientY: e.clientY, moved: false };
       return;
     }
-    const asMark = tool !== "text" || e.altKey;
-    if (tool === "text") rootRef.current?.querySelectorAll(".textLayer").forEach((l) => l.classList.toggle("selecting", !asMark));
-    if (!asMark) return;
+    if (tool === "text") {
+      rootRef.current?.querySelectorAll(".textLayer").forEach((l) => l.classList.add("selecting"));
+      return;
+    }
     e.preventDefault();
     window.getSelection()?.removeAllRanges();
     setTextDraft(null);
     e.currentTarget.setPointerCapture(e.pointerId);
-    const use: Tool = tool === "text" ? markTool : tool;
     const p = pointOn(e, e.currentTarget, page.w);
     drawing.current = {
       page: page.n,
@@ -481,7 +505,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
       moved: false,
       clientX: e.clientX,
       clientY: e.clientY,
-      stroke: { id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, tool: use, points: [p], color, size: STROKE_PX / page.w },
+      stroke: { id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, tool, points: [p], color, size: STROKE_PX / page.w },
     };
     // Marks belong to one page: drawing on another starts over.
     setMarks((m) => (m && m.page === page.n ? { ...m, state: { ...m.state, currentStroke: drawing.current!.stroke } } : { page: page.n, state: { ...EMPTY_MARKS, currentStroke: drawing.current!.stroke } }));
@@ -576,11 +600,6 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     setMarks(null);
   };
 
-  const pickTool = (t: PageTool) => {
-    setTool(t);
-    if (t !== "text") setMarkTool(t);
-  };
-
   /** A page's marked-area threads, a draft's marks where you're dragging them. */
   const pageThreads = (page: PageBox): Thread[] =>
     placed
@@ -614,7 +633,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
           withText={isPdf}
           color={color}
           canUndo={(marks?.state.strokes.length ?? 0) > 0}
-          onToolChange={pickTool}
+          onToolChange={setTool}
           onColorChange={setColor}
           onUndo={() =>
             setMarks((m) => {
@@ -623,15 +642,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
               return state.strokes.length === 0 ? null : { ...m, state };
             })
           }
-          hint={
-            isPdf
-              ? tool === "text"
-                ? "Select text to comment on it. Hold Alt (⌥) and drag to mark an area."
-                : "Draw on a page to comment on that area."
-              : isFigure
-                ? "Draw on the figure to comment on that area."
-                : "Draw on the image to comment on that area."
-          }
+          hint={isPdf ? "Select text to comment, or pick a tool (B, A, C, P) to mark an area" : "Pick a tool (B, A, C, P) and draw on the image"}
         />
       </div>
       {!source || !layout ? (
@@ -859,7 +870,8 @@ const PageView = memo(function PageView({ page, scale, source, tool, threads, fo
     <div
       ref={wrapRef}
       data-page={page.n}
-      className={`roast-page relative shrink-0 bg-white shadow-[0_1px_3px_rgb(0_0_0/0.15),0_0_0_1px_rgb(0_0_0/0.06)] ${marking ? "cursor-crosshair" : ""}`}
+      data-tool={tool}
+      className={`roast-page relative shrink-0 bg-white shadow-[0_1px_3px_rgb(0_0_0/0.15),0_0_0_1px_rgb(0_0_0/0.06)] ${marking ? "cursor-crosshair" : "cursor-text"}`}
       style={{ width: page.w, height: page.h, ["--total-scale-factor" as string]: scale, ...(background ? { background } : {}) }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

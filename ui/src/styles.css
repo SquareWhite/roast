@@ -895,7 +895,6 @@
 .roast-region-focus {
   outline: 2.5px solid #d97706;
   outline-offset: 1px;
-  background: rgb(245 158 11 / 0.12);
   animation: roast-region-pulse 650ms ease-out;
 }
 /* A marked area just focused: a ring spreads out once. */
