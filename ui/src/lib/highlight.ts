@@ -1,6 +1,12 @@
-// Syntax highlighting for code files: highlight.js core with only the
-// languages fileKinds.ts names, split into one list of coloured pieces per
-// source line (CodeView.tsx draws one element per line).
+// Syntax highlighting for code files and markdown fences: highlight.js core
+// with only the languages fileKinds.ts names, split into one list of coloured
+// pieces per source line (CodeView.tsx draws one element per line, Doc.tsx
+// joins a fence's lines with newlines).
+//
+// Fence labels follow Plannotator: packages/ui/utils/codeHighlight.ts
+// (FENCE_LANGUAGE_ALIASES, fenceGrammar; a fence without a label, or with one
+// roast doesn't know, stays plain and is never auto-detected).
+// Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
@@ -29,6 +35,7 @@ import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
+import { CODE_DOCUMENT_HIGHLIGHT_LIMIT, type Block } from "./markdown.ts";
 
 const LANGUAGES = {
   bash, c, cpp, csharp, css, dart, elixir, go, ini, java, javascript, json, kotlin, lua,
@@ -84,4 +91,55 @@ export function highlightLines(lines: readonly string[], language: string): Piec
     if (out[i]!.map((p) => p.text).join("") !== lines[i]) return null;
   }
   return out.slice(0, lines.length);
+}
+
+/**
+ * Every fence label roast highlights, to the registered language it names:
+ * a few labels highlight.js doesn't know, then each language's own name and
+ * highlight.js aliases (ts, js, py, sh, yml, html, toml, …).
+ */
+const FENCE_ALIASES: Record<string, string> = {
+  shell: "bash",
+  console: "bash",
+  terminal: "bash",
+  postgres: "sql",
+  postgresql: "sql",
+  mysql: "sql",
+  sqlite: "sql",
+  env: "ini",
+  dotenv: "ini",
+};
+for (const name of Object.keys(LANGUAGES)) {
+  FENCE_ALIASES[name] = name;
+  for (const alias of hljs.getLanguage(name)?.aliases ?? []) FENCE_ALIASES[alias.toLowerCase()] ??= name;
+}
+
+/**
+ * The language a fence's info string names (```ts, ```{.python}), or null to
+ * draw it plain: no label, "text", or a language roast doesn't register.
+ */
+export function fenceLanguage(info: string | undefined): string | null {
+  const tag = (info ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/^\{?\.?/, "")
+    .replace(/\}$/, "")
+    .replace(/^language-/, "");
+  return Object.hasOwn(FENCE_ALIASES, tag) ? FENCE_ALIASES[tag]! : null;
+}
+
+/**
+ * Coloured lines for each fenced code block (null: plain, or not a fence).
+ * All fences share one budget, the code-file limit: past it the rest show
+ * plain, so a doc full of big dumps doesn't stall the page.
+ */
+export function highlightFences(blocks: readonly Block[], budget = CODE_DOCUMENT_HIGHLIGHT_LIMIT): (Piece[][] | null)[] {
+  let left = budget;
+  return blocks.map((block) => {
+    if (block.type !== "code") return null;
+    const language = fenceLanguage(block.language);
+    if (!language || block.content.length > left) return null;
+    left -= block.content.length;
+    return highlightLines(block.content.split("\n"), language);
+  });
 }

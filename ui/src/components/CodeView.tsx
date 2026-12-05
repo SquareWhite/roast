@@ -11,11 +11,12 @@
 //
 // Click or drag in the line-number gutter to comment on whole lines.
 
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import type { Anchor } from "../../../src/shared/types.ts";
 import type { DocModel } from "../lib/docModel.ts";
 import { anchorForLines, codeLines } from "../lib/codeModel.ts";
 import { highlightLines, type Piece } from "../lib/highlight.ts";
+import { Pieces } from "./Pieces.tsx";
 
 export interface LineRange {
   startLine: number;
@@ -26,7 +27,7 @@ const LineText = memo(function LineText({ text, pieces, newline }: { text: strin
   return (
     <>
       <span className="code-text">
-        {pieces ? pieces.map((p, k) => <span key={k}>{p.classes.reduceRight<ReactNode>((child, cls) => <span className={cls}>{child}</span>, p.text)}</span>) : text}
+        {pieces ? <Pieces pieces={pieces} /> : text}
       </span>
       {newline && <span className="code-nl">{"\n"}</span>}
     </>

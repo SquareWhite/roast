@@ -5,10 +5,22 @@
 // block (docModel.ts) and no other text. Markers, numbers and labels come from
 // CSS or sit outside the block element.
 
-import { memo, type ReactNode } from "react";
+import { Fragment, memo, useMemo, type ReactNode } from "react";
 import type { DocModel, Body } from "../lib/docModel.ts";
+import { highlightFences, type Piece } from "../lib/highlight.ts";
 import { safeHref, type Inline } from "../lib/inline.ts";
 import type { Block } from "../lib/markdown.ts";
+import { Pieces } from "./Pieces.tsx";
+
+/** A fence's lines, coloured, joined by plain newlines: the same text as the source. */
+function FenceLines({ lines }: { lines: Piece[][] }): ReactNode {
+  return lines.map((line, i) => (
+    <Fragment key={i}>
+      {i > 0 && "\n"}
+      <Pieces pieces={line} />
+    </Fragment>
+  ));
+}
 
 function InlineNodes({ nodes }: { nodes: Inline[] }): ReactNode {
   return nodes.map((n, k) => {
@@ -81,7 +93,7 @@ function TableBody({ body, index }: { body: Extract<Body, { kind: "table" }>; in
   );
 }
 
-function BlockView({ block, body, index, listIndex }: { block: Block; body: Body; index: number; listIndex: number | null }) {
+function BlockView({ block, body, index, listIndex, fence }: { block: Block; body: Body; index: number; listIndex: number | null; fence: Piece[][] | null }) {
   const lines = block.endLine > block.startLine ? `${block.startLine}–${block.endLine}` : `${block.startLine}`;
   const common = { "data-block": index, "data-lines": lines };
   switch (block.type) {
@@ -126,7 +138,7 @@ function BlockView({ block, body, index, listIndex }: { block: Block; body: Body
             <div className="doc-code-label" aria-hidden="true" data-label={block.type === "code" ? block.language : block.type === "html" ? "html" : "frontmatter"} />
           )}
           <pre {...common}>
-            <code>{body.kind === "pre" ? body.text : null}</code>
+            <code>{fence ? <FenceLines lines={fence} /> : body.kind === "pre" ? body.text : null}</code>
           </pre>
         </div>
       );
@@ -142,10 +154,18 @@ function BlockView({ block, body, index, listIndex }: { block: Block; body: Body
 }
 
 export const Doc = memo(function Doc({ model }: { model: DocModel }) {
+  const fences = useMemo(() => highlightFences(model.blocks), [model]);
   return (
     <>
       {model.blocks.map((block, i) => (
-        <BlockView key={`${block.id}:${block.startLine}`} block={block} body={model.bodies[i]!} index={i} listIndex={model.listIndex[i] ?? null} />
+        <BlockView
+          key={`${block.id}:${block.startLine}`}
+          block={block}
+          body={model.bodies[i]!}
+          index={i}
+          listIndex={model.listIndex[i] ?? null}
+          fence={fences[i] ?? null}
+        />
       ))}
     </>
   );

@@ -70,7 +70,15 @@ Rain could soak the paper shades
 before the walk begins.
 
 Volunteers may arrive late from the tram stop.
+
+## Lighting
+
+\`\`\`ts
+const lit = rows.filter((r) => r.lit);
+export const count = lit.length; // lit rows
+\`\`\`
 `;
+const TS_FENCE = "const lit = rows.filter((r) => r.lit);\nexport const count = lit.length; // lit rows"; // lines 35-36
 
 // The agent's edit in round 1: the "fifteen minutes" item goes (its thread is
 // lost), a paragraph above "Rain" pushes the passages below it down.
@@ -514,8 +522,9 @@ async function selectPassage(quote: string, rootSelector = "article.doc"): Promi
   );
   if (!at) throw new Error(`passage not in the doc: ${quote}`);
   if (at.y1 < 120 || at.y2 > 900) {
-    await js(`window.scrollBy(0, ${at.y1 - 500})`);
-    return selectPassage(quote, rootSelector);
+    // At the end of the page the scroll can't move it any further: select it where it is.
+    const moved = await js<number>(`(() => { const y = window.scrollY; window.scrollBy(0, ${at.y1 - 500}); return window.scrollY - y; })()`);
+    if (moved !== 0) return selectPassage(quote, rootSelector);
   }
   await mouse("mouseMoved", at.x1, at.y1, { button: "none" });
   await mouse("mousePressed", at.x1, at.y1, { clickCount: 1, buttons: 1 });
@@ -602,6 +611,9 @@ async function main(): Promise<void> {
   await waitText("the rendered doc", "Lantern Walk Plan");
   check("renders the table", await js<boolean>(`!!document.querySelector("article.doc table")`));
   check("renders the code block", await js<boolean>(`!!document.querySelector("article.doc pre")`));
+  const tsFence = `[...document.querySelectorAll("article.doc .doc-code")].find((d) => d.querySelector('[data-label="ts"]'))?.querySelector("pre")`;
+  check("colours the ts fence", await js<boolean>(`!!${tsFence}?.querySelector(".hljs-keyword") && !!${tsFence}?.querySelector(".hljs-comment")`));
+  equal("the ts fence draws exactly its source", await js<string>(`${tsFence}?.textContent`), TS_FENCE);
   check("renders the list", await js<boolean>(`document.querySelectorAll("article.doc .doc-li").length === 3`));
 
   await commentOn(Q.minutes, "Why fifteen? Most groups take twenty.");
@@ -627,9 +639,10 @@ async function main(): Promise<void> {
     ["240 Candles", [15, 16]],
     ["--spacing 2m lanterns light", [21, 22]],
     ["Setup lanterns hang", [18, 21]],
+    ["filter((r) => r.lit); export const count", [35, 36]], // inside the coloured ts fence
   ];
   for (const [quote] of across) await commentOn(quote, `Scratch note on ${quote}.`);
-  await waitFor("the scratch notes stored", async () => stored().threads.length === 8 && (await queuedCount()) === 0);
+  await waitFor("the scratch notes stored", async () => stored().threads.length === 4 + across.length &&(await queuedCount()) === 0);
   const scratch = stored().threads.slice(4).map((t) => [t.messages[0]!.text, t.anchor && [t.anchor.startLine, t.anchor.endLine]]);
   equal("cross-block selections store the lines they span", scratch, across.map(([q, l]) => [`Scratch note on ${q}.`, l]));
   for (const t of stored().threads.slice(4)) {

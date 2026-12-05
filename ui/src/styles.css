@@ -348,71 +348,71 @@ body {
   display: none;
 }
 
-/* Syntax colours (highlight.js classes). */
-.code-view .hljs-comment,
-.code-view .hljs-quote {
+/* Syntax colours (highlight.js classes): code files and markdown fences. */
+:is(.code-view, .doc-code pre) .hljs-comment,
+:is(.code-view, .doc-code pre) .hljs-quote {
   color: var(--muted);
   font-style: italic;
 }
-.code-view .hljs-keyword,
-.code-view .hljs-doctag,
-.code-view .hljs-template-tag,
-.code-view .hljs-selector-tag,
-.code-view .hljs-type {
+:is(.code-view, .doc-code pre) .hljs-keyword,
+:is(.code-view, .doc-code pre) .hljs-doctag,
+:is(.code-view, .doc-code pre) .hljs-template-tag,
+:is(.code-view, .doc-code pre) .hljs-selector-tag,
+:is(.code-view, .doc-code pre) .hljs-type {
   color: var(--tok-keyword);
 }
-.code-view .hljs-string,
-.code-view .hljs-regexp,
-.code-view .hljs-char,
-.code-view .hljs-meta .hljs-string {
+:is(.code-view, .doc-code pre) .hljs-string,
+:is(.code-view, .doc-code pre) .hljs-regexp,
+:is(.code-view, .doc-code pre) .hljs-char,
+:is(.code-view, .doc-code pre) .hljs-meta .hljs-string {
   color: var(--tok-string);
 }
-.code-view .hljs-number,
-.code-view .hljs-literal,
-.code-view .hljs-symbol,
-.code-view .hljs-variable.language_,
-.code-view .hljs-operator {
+:is(.code-view, .doc-code pre) .hljs-number,
+:is(.code-view, .doc-code pre) .hljs-literal,
+:is(.code-view, .doc-code pre) .hljs-symbol,
+:is(.code-view, .doc-code pre) .hljs-variable.language_,
+:is(.code-view, .doc-code pre) .hljs-operator {
   color: var(--tok-number);
 }
-.code-view .hljs-title,
-.code-view .hljs-section,
-.code-view .hljs-selector-id,
-.code-view .hljs-selector-class {
+:is(.code-view, .doc-code pre) .hljs-title,
+:is(.code-view, .doc-code pre) .hljs-section,
+:is(.code-view, .doc-code pre) .hljs-selector-id,
+:is(.code-view, .doc-code pre) .hljs-selector-class {
   color: var(--tok-title);
 }
-.code-view .hljs-built_in,
-.code-view .hljs-template-variable {
+:is(.code-view, .doc-code pre) .hljs-built_in,
+:is(.code-view, .doc-code pre) .hljs-template-variable {
   color: var(--tok-builtin);
 }
-.code-view .hljs-name,
-.code-view .hljs-bullet {
+:is(.code-view, .doc-code pre) .hljs-name,
+:is(.code-view, .doc-code pre) .hljs-bullet {
   color: var(--tok-tag);
 }
-.code-view .hljs-attr,
-.code-view .hljs-attribute,
-.code-view .hljs-property,
-.code-view .hljs-selector-attr,
-.code-view .hljs-selector-pseudo {
+:is(.code-view, .doc-code pre) .hljs-attr,
+:is(.code-view, .doc-code pre) .hljs-attribute,
+:is(.code-view, .doc-code pre) .hljs-property,
+:is(.code-view, .doc-code pre) .hljs-selector-attr,
+:is(.code-view, .doc-code pre) .hljs-selector-pseudo {
   color: var(--tok-attr);
 }
-.code-view .hljs-meta,
-.code-view .hljs-meta .hljs-keyword {
+:is(.code-view, .doc-code pre) .hljs-meta,
+:is(.code-view, .doc-code pre) .hljs-meta .hljs-keyword {
   color: var(--tok-meta);
 }
-.code-view .hljs-params {
+:is(.code-view, .doc-code pre) .hljs-params {
   color: inherit;
 }
-.code-view .hljs-section,
-.code-view .hljs-strong {
+:is(.code-view, .doc-code pre) .hljs-section,
+:is(.code-view, .doc-code pre) .hljs-strong {
   font-weight: 650;
 }
-.code-view .hljs-emphasis {
+:is(.code-view, .doc-code pre) .hljs-emphasis {
   font-style: italic;
 }
-.code-view .hljs-addition {
+:is(.code-view, .doc-code pre) .hljs-addition {
   color: var(--ok-ink);
 }
-.code-view .hljs-deletion {
+:is(.code-view, .doc-code pre) .hljs-deletion {
   color: var(--warn);
 }
 

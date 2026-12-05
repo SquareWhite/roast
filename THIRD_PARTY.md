@@ -7,6 +7,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/lib/markdown.ts` | `packages/ui/utils/parser.ts` (block parser, list numbering, `codeDocumentBlocks`: a code file as one code block), cut down |
 | `ui/src/lib/anchor.ts` | `packages/ui/hooks/useAnnotationHighlighter.ts` (quote search, nearest copy, restore report) and `packages/editor/restoredAnchors.ts`, reworked onto a plain-text model |
 | `ui/src/components/CodeView.tsx` | `packages/ui/components/CodeSnippetPreview.tsx` (row per line, unselectable number cell, marked rows), rewritten for highlight.js and gutter comments |
+| `ui/src/lib/highlight.ts` (fence labels) | `packages/ui/utils/codeHighlight.ts` (fence label aliases; unlabelled or unknown fences stay plain, no auto-detect), rewritten for highlight.js |
 | `ui/src/components/marks/types.ts` | `packages/ui/components/ImageAnnotator/types.ts` (tools, strokes, colours), cut down; adds the box tool |
 | `ui/src/components/marks/render.ts` | `packages/ui/components/ImageAnnotator/utils.ts` (pen through perfect-freehand, arrow, circle); adds the box and mark bounds |
 | `ui/src/components/marks/history.ts` | `packages/ui/components/ImageAnnotator/strokeHistory.ts` (record, undo), cut down |
@@ -20,12 +21,12 @@ The tab bundles these into `dist/ui/assets/` (and so `plugin/lib/ui/`). `ui/publ
 | Library | Licence | Used for |
 | --- | --- | --- |
 | [pdf.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist`), Copyright Mozilla Foundation | Apache-2.0 | Rendering PDF pages and their text layer, loaded only for PDF reviews. The text layer styles in `ui/src/styles.css` are adapted from its `web/pdf_viewer.css`. |
-| [highlight.js](https://github.com/highlightjs/highlight.js), Copyright (c) 2006 Ivan Sagalaev | BSD-3-Clause | Syntax highlighting in code files (licence text below) |
+| [highlight.js](https://github.com/highlightjs/highlight.js), Copyright (c) 2006 Ivan Sagalaev | BSD-3-Clause | Syntax highlighting in code files and markdown fences (licence text below) |
 | [perfect-freehand](https://github.com/steveruizok/perfect-freehand), Copyright (c) 2021 Stephen Ruiz Ltd | MIT | Pen marks on PDF pages and images |
 
 ## highlight.js
 
-The tab bundles [highlight.js](https://github.com/highlightjs/highlight.js) (core and the languages `ui/src/lib/highlight.ts` registers) for syntax highlighting in code files. Its licence:
+The tab bundles [highlight.js](https://github.com/highlightjs/highlight.js) (core and the languages `ui/src/lib/highlight.ts` registers) for syntax highlighting in code files and markdown fences. Its licence:
 
 ```text
 BSD 3-Clause License

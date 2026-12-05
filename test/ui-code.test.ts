@@ -4,8 +4,9 @@ import type { Anchor, Thread } from "../src/shared/types.ts";
 import { anchorFor, findQuote, reanchor } from "../ui/src/lib/anchor.ts";
 import { anchorForLines, buildCodeModel, codeLines } from "../ui/src/lib/codeModel.ts";
 import { buildFileModel } from "../ui/src/lib/fileModel.ts";
-import { highlightLines, splitHighlighted } from "../ui/src/lib/highlight.ts";
-import { CODE_DOCUMENT_HIGHLIGHT_LIMIT } from "../ui/src/lib/markdown.ts";
+import { buildDocModel } from "../ui/src/lib/docModel.ts";
+import { fenceLanguage, highlightFences, highlightLines, splitHighlighted } from "../ui/src/lib/highlight.ts";
+import { CODE_DOCUMENT_HIGHLIGHT_LIMIT, parseMarkdownToBlocks } from "../ui/src/lib/markdown.ts";
 
 const SRC = [
   "import { load } from './store';", // 1
@@ -163,4 +164,82 @@ test("plain text and big files aren't highlighted", () => {
   const big = "x = 1\n".repeat(CODE_DOCUMENT_HIGHLIGHT_LIMIT / 6 + 1);
   assert.equal(buildCodeModel(big, "python").blocks[0]!.language, undefined);
   assert.equal(buildCodeModel("x = 1\n", "python").blocks[0]!.language, "python");
+});
+
+test("a fence's info string picks a registered language; no label or an unknown one stays plain", () => {
+  const cases: [string | undefined, string | null][] = [
+    ["ts", "typescript"],
+    ["typescript", "typescript"],
+    ["TSX", "typescript"],
+    ["js", "javascript"],
+    ["py", "python"],
+    ["python", "python"],
+    ["sh", "bash"],
+    ["bash", "bash"],
+    ["shell", "bash"],
+    ["zsh", "bash"],
+    ["yml", "yaml"],
+    ["json", "json"],
+    ["html", "xml"],
+    ["toml", "ini"],
+    ["postgresql", "sql"],
+    ["{.python}", "python"],
+    ["language-rust", "rust"],
+    ["text", null],
+    ["", null],
+    [undefined, null],
+    ["mermaid", null],
+    ["cobol", null],
+    ["constructor", null],
+  ];
+  for (const [info, want] of cases) assert.equal(fenceLanguage(info), want, String(info));
+});
+
+const FENCED = [
+  "# Notes", // 1
+  "", // 2
+  "```ts", // 3
+  "/* Loads a <user> & more. */", // 4
+  "export const greet = (name: string) => `hi ${name}`;", // 5
+  "", // 6
+  'if (a < b && b > c) greet("x");', // 7
+  "```", // 8
+  "", // 9
+  "```", // 10
+  "const plain = 1;", // 11
+  "```", // 12
+  "", // 13
+  "```text", // 14
+  "const alsoPlain = 2;", // 15
+  "```", // 16
+].join("\n");
+
+test("a highlighted fence draws exactly its source text", () => {
+  const model = buildDocModel(FENCED);
+  const fences = highlightFences(model.blocks);
+  const i = model.blocks.findIndex((b) => b.language === "ts");
+  const lines = fences[i]!;
+  assert.ok(lines, "the ts fence is highlighted");
+  // What Doc.tsx draws inside the block: each line's pieces, lines joined by "\n".
+  const drawn = lines.map((l) => l.map((p) => p.text).join("")).join("\n");
+  assert.equal(drawn, model.blocks[i]!.content);
+  assert.equal(drawn, model.text.slice(model.starts[i], model.starts[i]! + model.lengths[i]!));
+  assert.ok(lines[1]!.some((p) => p.text === "export" && p.classes.includes("hljs-keyword")));
+  assert.ok(lines[0]!.every((p) => p.classes.includes("hljs-comment")));
+  // The unlabelled and ```text fences stay plain: no auto-detect.
+  assert.deepEqual(
+    model.blocks.map((b, k) => (b.type === "code" ? fences[k] !== null : null)),
+    [null, true, false, false],
+  );
+});
+
+test("fences share the code-file highlight budget", () => {
+  const big = "x = 1\n".repeat(10);
+  const blocks = parseMarkdownToBlocks(["```py", big, "```", "```py", big, "```", "```py", "y = 2", "```"].join("\n"));
+  assert.deepEqual(
+    highlightFences(blocks, big.length + 8).map((o) => o !== null),
+    [true, false, true],
+  );
+  const huge = "```py\n" + "x = 1\n".repeat(CODE_DOCUMENT_HIGHLIGHT_LIMIT / 6 + 1) + "```";
+  assert.equal(highlightFences(parseMarkdownToBlocks(huge))[0], null);
 });
