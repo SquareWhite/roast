@@ -9,7 +9,8 @@
 //
 // A PDF page stacks: the rendered canvas, pdf.js's text layer (selection),
 // the marks canvas (saved and pending marks), region outlines, and the
-// comment popover. Images are one page with no text layer.
+// comment popover. Images are one page with no text layer. A figure in a
+// markdown review (FigureLightbox.tsx) is an image page too, handed in ready.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ImageOff, MessageSquare } from "lucide-react";
@@ -51,6 +52,27 @@ export interface PagedViewProps {
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
+  /**
+   * A figure from a markdown review, drawn as one image page in place of the
+   * reviewed file. Its threads come in as page-1 region threads.
+   */
+  figure?: FigureImage;
+  /** The tallest a page may be (a figure fits the screen). */
+  fitHeight?: number;
+  /** Whether a mark or a comment is under way: Escape drops that first. */
+  onBusy?: (busy: boolean) => void;
+}
+
+/** A figure, loaded and ready to draw: its picture at `w` x `h` pixels. */
+export interface FigureImage {
+  /** Tells figures apart (a new one starts afresh). */
+  key: string;
+  url: string;
+  img: HTMLImageElement;
+  w: number;
+  h: number;
+  /** Behind the figure and its picture (a diagram's page colour). White when unset. */
+  background?: string;
 }
 
 /** How near a mark's line (CSS pixels) a press grabs it. */
@@ -91,8 +113,16 @@ interface PageBox {
   h: number;
 }
 
-/** A PNG data URL of the marked area with its marks, within 2 MB. */
-function makePicture(src: CanvasImageSource, srcW: number, srcH: number, rect: Rect, pageW: number, pageH: number, strokes: Stroke[]): string | undefined {
+/** A PNG data URL of the marked area with its marks, within 2 MB. Undefined when the browser won't draw one (a cross-origin image). */
+function makePicture(src: CanvasImageSource, srcW: number, srcH: number, rect: Rect, pageW: number, pageH: number, strokes: Stroke[], background = "#ffffff"): string | undefined {
+  try {
+    return drawPicture(src, srcW, srcH, rect, pageW, pageH, strokes, background);
+  } catch {
+    return undefined; // a tainted canvas
+  }
+}
+
+function drawPicture(src: CanvasImageSource, srcW: number, srcH: number, rect: Rect, pageW: number, pageH: number, strokes: Stroke[], background: string): string | undefined {
   const padded = padRect(rect, PICTURE_PAD_PX / pageW, PICTURE_PAD_PX / pageH);
   const { sx, sy, sw, sh } = rectToPixels(padded, srcW, srcH);
   for (let k = fitScale(sw, sh, PICTURE_MAX_SIDE); k > 0.02; k *= 0.7) {
@@ -101,7 +131,7 @@ function makePicture(src: CanvasImageSource, srcW: number, srcH: number, rect: R
     out.height = Math.max(1, Math.round(sh * k));
     const ctx = out.getContext("2d");
     if (!ctx) return undefined;
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = background;
     ctx.fillRect(0, 0, out.width, out.height);
     ctx.scale(out.width / sw, out.height / sh);
     ctx.drawImage(src, sx, sy, sw, sh, 0, 0, sw, sh);
@@ -122,11 +152,17 @@ interface TextDraft {
   y: number;
 }
 
-export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate, onMoveMarks, offline }: PagedViewProps) {
-  const isPdf = loaded.kind === "pdf";
+export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate, onMoveMarks, offline, figure, fitHeight, onBusy }: PagedViewProps) {
+  const isPdf = !figure && loaded.kind === "pdf";
   const rootRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const [source, setSource] = useState<Source | null>(null);
+  const [fileSource, setSource] = useState<Source | null>(null);
+  const figureSource = useMemo<Source | null>(
+    () => (figure ? { kind: "image", session: figure.key, url: figure.url, img: figure.img, sizes: [{ w: figure.w, h: figure.h }] } : null),
+    [figure],
+  );
+  const source = figureSource ?? fileSource;
+  const isFigure = !!figure;
   const [error, setError] = useState<string | null>(null);
   const [tool, setTool] = useState<PageTool>(isPdf ? "text" : "box");
   const [markTool, setMarkTool] = useState<Tool>("box");
@@ -162,6 +198,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
 
   // The file, again for every session: a new `roast` may bring a new version.
   useEffect(() => {
+    if (isFigure) return;
     let alive = true;
     setError(null);
     const session = loaded.session;
@@ -200,19 +237,21 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     return () => {
       alive = false;
     };
-  }, [loaded.kind, loaded.session]);
+  }, [loaded.kind, loaded.session, isFigure]);
 
   useEffect(() => () => {
-    if (source?.kind === "image") URL.revokeObjectURL(source.url);
-  }, [source]);
+    if (fileSource?.kind === "image") URL.revokeObjectURL(fileSource.url);
+  }, [fileSource]);
 
   const layout = useMemo(() => {
     if (!source || width <= 0) return null;
     const widest = Math.max(...source.sizes.map((s) => s.w));
-    const scale = Math.min(width / widest, 2);
+    const tallest = Math.max(...source.sizes.map((s) => s.h));
+    // A figure is enlarged to fit the screen (up to 3x its pixels); a file's pages fit the column.
+    const scale = Math.min(width / widest, fitHeight ? fitHeight / tallest : Infinity, isFigure ? 3 : 2);
     const pages: PageBox[] = source.sizes.map((s, i) => ({ n: i + 1, w: s.w * scale, h: s.h * scale }));
     return { scale, pages };
-  }, [source, width]);
+  }, [source, width, fitHeight, isFigure]);
 
   const pageEl = useCallback((n: number) => rootRef.current?.querySelector<HTMLElement>(`[data-page="${n}"]`) ?? null, []);
   const readyLayer = useCallback((n: number) => {
@@ -235,8 +274,10 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     [readyLayer],
   );
 
-  // Highlights for text threads and the passage being commented on.
+  // Highlights for text threads and the passage being commented on. A figure
+  // has no text: the doc's highlights under it stay.
   useLayoutEffect(() => {
+    if (isFigure) return;
     const resolved: Range[] = [];
     const open: Range[] = [];
     const focus: Range[] = [];
@@ -248,7 +289,12 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     const pending = textDraft?.writing ? [textRange(textDraft.anchor)].filter((x): x is Range => x !== null) : [];
     paintHighlights({ "roast-resolved": resolved, "roast-thread": open, "roast-focus": focus, "roast-pending": pending });
   });
-  useEffect(() => () => paintHighlights({ "roast-resolved": [], "roast-thread": [], "roast-focus": [], "roast-pending": [] }), []);
+  useEffect(() => () => {
+    if (!isFigure) paintHighlights({ "roast-resolved": [], "roast-thread": [], "roast-focus": [], "roast-pending": [] });
+  }, [isFigure]);
+
+  const busy = marks !== null || textDraft?.writing === true;
+  useEffect(() => onBusy?.(busy), [busy, onBusy]);
 
   // Where a thread sits on screen, for the tab: it scrolls to a thread picked
   // in the list and puts the popover by it. This view never scrolls the page.
@@ -398,7 +444,8 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     const layer = el.querySelector<HTMLElement>(".textLayer");
     const quote = layer ? textInRect(layer, rect) : "";
     let picture: string | undefined;
-    if (source.kind === "image") picture = makePicture(source.img, source.img.naturalWidth, source.img.naturalHeight, rect, page.w, page.h, strokes);
+    if (figure) picture = makePicture(figure.img, figure.w, figure.h, rect, page.w, page.h, strokes, figure.background);
+    else if (source.kind === "image") picture = makePicture(source.img, source.img.naturalWidth, source.img.naturalHeight, rect, page.w, page.h, strokes);
     else {
       const canvas = el.querySelector<HTMLCanvasElement>("canvas[data-render]");
       if (canvas && canvas.width > 0) picture = makePicture(canvas, canvas.width, canvas.height, rect, page.w, page.h, strokes);
@@ -561,7 +608,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
 
   return (
     <div ref={rootRef} className="min-w-0">
-      <div className="sticky top-[64px] z-20 mb-4">
+      <div className={isFigure ? "relative z-20 mb-3 flex justify-center" : "sticky top-[64px] z-20 mb-4"}>
         <Toolbar
           tool={tool}
           withText={isPdf}
@@ -581,7 +628,9 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
               ? tool === "text"
                 ? "Select text to comment on it. Hold Alt (⌥) and drag to mark an area."
                 : "Draw on a page to comment on that area."
-              : "Draw on the image to comment on that area."
+              : isFigure
+                ? "Draw on the figure to comment on that area."
+                : "Draw on the image to comment on that area."
           }
         />
       </div>
@@ -591,7 +640,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
           <Skeleton className="aspect-[612/792] w-full max-w-[640px] rounded-sm" />
         </div>
       ) : (
-      <div className="flex flex-col items-center gap-6 pb-8 lg:items-start">
+      <div className={isFigure ? "flex justify-center" : "flex flex-col items-center gap-6 pb-8 lg:items-start"}>
         {layout.pages.map((page) => (
           <PageView
             key={`${source.session}:${page.n}`}
@@ -602,6 +651,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
             threads={pageThreads(page)}
             focusId={focusId}
             pending={marks?.page === page.n ? marks.state : null}
+            background={figure?.background}
             onLayer={bumpLayers}
             onPointerDown={(e) => onPointerDown(e, page)}
             onPointerMove={(e) => onPointerMove(e, page)}
@@ -610,7 +660,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
             onClick={(e) => onPageClick(e, page)}
           >
             {marksPop.value?.page === page.n && (
-              <MarksPopover page={page} state={marksPop.value.state} open={marksPop.open} offline={offline} onSend={sendMarks} onCancel={() => setMarks(null)} keep={keep} />
+              <MarksPopover page={page} state={marksPop.value.state} open={marksPop.open} offline={offline} onSend={sendMarks} onCancel={() => setMarks(null)} keep={keep} flip={isFigure} />
             )}
             {textPop.value?.page === page.n && (
               <AnchoredPopover
@@ -663,13 +713,25 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
 
 type Keep = Record<"onPointerDown" | "onMouseUp" | "onClick", (e: { stopPropagation(): void }) => void>;
 
-function MarksPopover({ page, state, open, offline, onSend, onCancel, keep }: { page: PageBox; state: MarksState; open: boolean; offline: boolean; onSend: (text: string) => void; onCancel: () => void; keep: Keep }) {
+/** About how tall the comment box is, for `flip`. */
+const BOX_PX = 190;
+
+/** `flip`: a page that fills the screen (a figure) puts the box above marks low on it, or over the page when neither side has room. */
+function MarksPopover({ page, state, open, offline, onSend, onCancel, keep, flip = false }: { page: PageBox; state: MarksState; open: boolean; offline: boolean; onSend: (text: string) => void; onCancel: () => void; keep: Keep; flip?: boolean }) {
   const b = marksBounds(state.strokes);
   if (!b) return null;
   const x = Math.max(0, Math.min(b.x0 * page.w, page.w - 330));
-  const y = Math.min(b.y1 * page.w, page.h) + 10;
+  let y = Math.min(b.y1 * page.w, page.h) + 10;
+  let above = false;
+  if (flip && y + BOX_PX > page.h) {
+    const top = Math.max(0, b.y0 * page.w) - 10;
+    if (top >= BOX_PX) {
+      y = top;
+      above = true;
+    } else y = Math.max(0, page.h - BOX_PX);
+  }
   return (
-    <AnchoredPopover data-popover open={open} at={{ top: y, left: x }} className="w-80 max-w-[calc(100vw-16px)] p-3" {...keep}>
+    <AnchoredPopover data-popover open={open} at={{ top: y, left: x }} above={above} className="w-80 max-w-[calc(100vw-16px)] p-3" {...keep}>
       <div className="mb-2.5 border-l-2 border-highlight pl-2 text-[12.5px] leading-snug text-soft-foreground">Marked area — keep drawing to add marks</div>
       <CommentBox mode="comment" autoFocus offline={offline} onSend={onSend} onCancel={onCancel} />
     </AnchoredPopover>
@@ -685,6 +747,8 @@ interface PageViewProps {
   threads: Thread[];
   focusId: string | null;
   pending: MarksState | null;
+  /** The page's colour (a figure's); white when unset. */
+  background?: string;
   onLayer: () => void;
   onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
@@ -694,7 +758,7 @@ interface PageViewProps {
   children?: ReactNode;
 }
 
-const PageView = memo(function PageView({ page, scale, source, tool, threads, focusId, pending, onLayer, onPointerDown, onPointerMove, onPointerUp, onMouseUp, onClick, children }: PageViewProps) {
+const PageView = memo(function PageView({ page, scale, source, tool, threads, focusId, pending, background, onLayer, onPointerDown, onPointerMove, onPointerUp, onMouseUp, onClick, children }: PageViewProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
@@ -796,7 +860,7 @@ const PageView = memo(function PageView({ page, scale, source, tool, threads, fo
       ref={wrapRef}
       data-page={page.n}
       className={`roast-page relative shrink-0 bg-white shadow-[0_1px_3px_rgb(0_0_0/0.15),0_0_0_1px_rgb(0_0_0/0.06)] ${marking ? "cursor-crosshair" : ""}`}
-      style={{ width: page.w, height: page.h, ["--total-scale-factor" as string]: scale }}
+      style={{ width: page.w, height: page.h, ["--total-scale-factor" as string]: scale, ...(background ? { background } : {}) }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

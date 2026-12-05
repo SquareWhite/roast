@@ -29,6 +29,7 @@ import {
 } from "../store/review.ts";
 import { decodePicture, removePicture, savePicture } from "../store/picture.ts";
 import { saveState } from "../store/state.ts";
+import { ASSET_CSP, MAX_ASSET_BYTES, resolveAsset } from "./asset.ts";
 import { PROBE_HEADER } from "./port.ts";
 import { contentTypeFor, serveStatic } from "./static.ts";
 
@@ -247,15 +248,41 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       res.end(bytes);
       return;
     }
+    if (route("GET", "asset")) {
+      // Markdown reviews only: the images the doc shows. Anything else is 404.
+      const kind = (fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind;
+      const src = url.searchParams.get("src");
+      const asset = !diff && kind === "markdown" && src ? resolveAsset(opts.absPath, src) : null;
+      if (!asset) throw new HttpError(404, "no such image");
+      let bytes: Buffer;
+      try {
+        bytes = fs.readFileSync(asset.file);
+      } catch {
+        throw new HttpError(404, "no such image");
+      }
+      if (bytes.length > MAX_ASSET_BYTES) throw new HttpError(404, "no such image");
+      res.writeHead(200, {
+        "content-type": asset.contentType,
+        "content-length": bytes.length,
+        "cache-control": "no-cache",
+        "content-security-policy": ASSET_CSP,
+        "cross-origin-resource-policy": "same-origin",
+        "x-content-type-options": "nosniff",
+      });
+      res.end(bytes);
+      return;
+    }
     if (route("POST", "threads")) {
       const body = await readJson(req, MAX_THREAD_BODY);
       const rawPicture = field(body, "picture");
       let picture: Buffer | null = null;
+      const anchor = field(body, "anchor");
+      const kind = diff ? "diff" : (fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind;
+      if (field(anchor, "figure") !== undefined && kind !== "markdown") throw new HttpError(400, "figures are for markdown reviews");
       if (rawPicture !== undefined) {
-        const anchor = field(body, "anchor");
-        if (diff) throw new HttpError(400, "pictures are for PDF and image reviews");
-        if (isTextKind((fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind)) {
-          throw new HttpError(400, "pictures are for PDF and image reviews");
+        // Markdown: only a marked area on a figure comes with a picture.
+        if (kind === "diff" || (isTextKind(kind) && (kind !== "markdown" || field(anchor, "figure") === undefined))) {
+          throw new HttpError(400, "pictures are for PDF and image reviews, and figures in markdown");
         }
         if (field(anchor, "rect") === undefined) throw new HttpError(400, "a picture goes with a region comment (anchor.rect)");
         picture = decodePicture(rawPicture);

@@ -2,7 +2,7 @@
 // (parseMarkdownToBlocks / parseBlocks, computeListIndices, codeDocumentBlocks).
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 //
-// roast changes: no maths, directives, footnotes, alerts, diagrams or exports;
+// roast changes: no maths, directives, footnotes, alerts or exports;
 // every block carries its exact source span (`startLine`/`endLine`) and the
 // first source line of its `content` (`contentStartLine`), so an offset in
 // `content` maps to a source line by counting newlines before it.
@@ -37,8 +37,49 @@ export interface Block {
   contentStartLine: number;
 }
 
-const HTML_BLOCK_RE =
-  /^<\/?(address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|main|nav|ol|p|pre|section|summary|table|ul|!--)(\s|>|\/|$)/i;
+// Raw HTML blocks, after CommonMark §4.6 and Plannotator's
+// packages/core/markdown-structure.ts (`htmlBlockEndAt`), cut down.
+
+/** Type 1: runs to the line holding the close tag, blank lines included. */
+const RAW_TEXT_OPEN = /^<(script|style|pre|textarea)(?=[\s>]|$)/i;
+/** Type 6: these tags open a block that runs to the next blank line. */
+const BLOCK_TAG_OPEN =
+  /^<\/?(address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|picture|search|section|summary|table|tbody|td|template|tfoot|th|thead|title|tr|track|ul|video)(?=[\s>]|\/>|$)/i;
+/**
+ * Type 7: a line holding only one complete open or close tag (`<img …>`,
+ * `<span>`). Spelt as HTML spells it: `<Button>` is an MDX component, text.
+ */
+const LONE_TAG = /^<\/?([a-zA-Z][a-zA-Z0-9-]*)(?:\s+[a-zA-Z_:][\w.:-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*\/?>\s*$/;
+
+const isHtmlSpelling = (name: string) => name === name.toLowerCase() || name === name.toUpperCase();
+
+/** Index of the first line at or after `from` that matches `re`, or -1. */
+function lineMatching(lines: string[], from: number, re: RegExp): number {
+  for (let j = from; j < lines.length; j++) if (re.test(lines[j]!)) return j;
+  return -1;
+}
+
+/**
+ * The last line of the raw HTML block line `i` opens, or -1 when it opens
+ * none. `inParagraph`: a lone tag (type 7) can't interrupt a paragraph.
+ * A type 1 or comment opener that never closes runs only to the next blank
+ * line, so a stray `<style>` can't swallow the rest of the doc.
+ */
+export function htmlBlockEnd(lines: string[], i: number, inParagraph: boolean): number {
+  const trimmed = lines[i]!.trim();
+  if (!trimmed.startsWith("<")) return -1;
+  const raw = trimmed.match(RAW_TEXT_OPEN);
+  const closer = raw ? new RegExp(`</${raw[1]}\\s*>`, "i") : trimmed.startsWith("<!--") ? /-->/ : null;
+  const close = closer ? lineMatching(lines, i, closer) : -1;
+  if (close !== -1) return close;
+  const block = closer !== null || BLOCK_TAG_OPEN.test(trimmed);
+  const lone = !block && !inParagraph && LONE_TAG.exec(trimmed);
+  if (!block && !(lone && isHtmlSpelling(lone[1]!))) return -1;
+  // Type 6 and 7, and a type 1 or comment that never closes: to the next blank line.
+  let end = i;
+  while (end + 1 < lines.length && lines[end + 1]!.trim() !== "") end++;
+  return end;
+}
 
 /** A leading `---` … `---` pair: its inner lines and the index of the closing line. */
 function frontmatterEnd(lines: string[]): number {
@@ -215,11 +256,16 @@ export function parseMarkdownToBlocks(markdown: string): Block[] {
       continue;
     }
 
-    // Raw HTML blocks run to the next blank line. Shown as source, never as HTML.
-    if (HTML_BLOCK_RE.test(trimmed)) {
+    // List continuation: an indented line after a list item joins it (below).
+    const prev = blocks[blocks.length - 1];
+    const continuesItem =
+      buffer.length === 0 && prev?.type === "list-item" && (prevLineWasBlank ? /^\s{2,}/ : /^\s+/).test(line);
+
+    // Raw HTML blocks: rendered sanitised (Doc.tsx), atomic in the model (docModel.ts).
+    const htmlEnd = htmlBlockEnd(lines, i, buffer.length > 0 || continuesItem);
+    if (htmlEnd !== -1) {
       flush();
-      let end = i;
-      while (end + 1 < lines.length && lines[end + 1]!.trim() !== "") end++;
+      const end = htmlEnd;
       blocks.push({
         id: nextId(),
         type: "html",
@@ -240,14 +286,9 @@ export function parseMarkdownToBlocks(markdown: string): Block[] {
 
     // List continuation: an indented line after a list item joins it.
     // Tight (no blank line): joined with \n. Loose (after a blank line, 2+ spaces): \n\n.
-    const prev = blocks[blocks.length - 1];
-    if (
-      buffer.length === 0 &&
-      prev?.type === "list-item" &&
-      (prevLineWasBlank ? /^\s{2,}/ : /^\s+/).test(line)
-    ) {
-      prev.content += (prevLineWasBlank ? "\n\n" : "\n") + trimmed;
-      prev.endLine = lineNum;
+    if (continuesItem) {
+      prev!.content += (prevLineWasBlank ? "\n\n" : "\n") + trimmed;
+      prev!.endLine = lineNum;
       continue;
     }
 

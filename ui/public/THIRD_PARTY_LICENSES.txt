@@ -44,6 +44,27 @@ tw-animate-css, Copyright (c) 2025 Wombosvideo, MIT License
 https://github.com/Wombosvideo/tw-animate-css
 Bundled: its keyframes and utilities in assets/index-*.css.
 
+DOMPurify, Copyright Cure53 and other contributors, MPL-2.0 OR Apache License
+2.0 (used under Apache License 2.0; text: see the pdf.js licence below)
+https://github.com/cure53/DOMPurify
+Bundled: assets/index-*.js.
+
+Mermaid, Copyright (c) 2014 - 2022 Knut Sveidqvist, MIT License
+https://github.com/mermaid-js/mermaid
+Bundled: the diagram chunks in assets/ (mermaid.core-*.js and the chunks it
+loads), only fetched when a markdown doc has a mermaid diagram. With its
+dependencies: d3 (Copyright 2010-2026 Mike Bostock, ISC, text below),
+d3-sankey (Copyright 2015 Mike Bostock, BSD 3-Clause; the terms are those of
+the highlight.js licence below), dagre-d3-es, cytoscape (Copyright (c)
+2016-2026 The Cytoscape Consortium), cytoscape-cose-bilkent, cytoscape-fcose,
+khroma (Copyright (c) 2019-present Fabio Spampinato, Andrew Maney), katex
+(Copyright (c) 2013-2020 Khan Academy and other contributors), marked,
+roughjs, stylis, dayjs, es-toolkit, ts-dedent, @braintree/sanitize-url,
+@iconify/utils, @upsetjs/venn.js and @mermaid-js/parser (MIT, each under its
+own copyright), chevrotain (Apache License 2.0), and elkjs (Eclipse Public
+License 2.0, https://www.eclipse.org/legal/epl-2.0/; its source code is at
+https://github.com/kieler/elkjs).
+
 ================================================================
 perfect-freehand licence
 ================================================================
@@ -286,8 +307,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================
 MIT licence (shadcn/ui, Radix Primitives, Floating UI, react-remove-scroll
-and its helpers, aria-hidden, get-nonce, clsx, tailwind-merge, tw-animate-css;
-each under its own copyright line above)
+and its helpers, aria-hidden, get-nonce, clsx, tailwind-merge, tw-animate-css,
+Mermaid and its MIT dependencies; each under its own copyright line above)
 ================================================================
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -324,3 +345,21 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
 LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR
 OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
 PERFORMANCE OF THIS SOFTWARE.
+
+================================================================
+d3 licence (ISC)
+================================================================
+
+Copyright 2010-2026 Mike Bostock
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.

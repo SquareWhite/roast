@@ -1,4 +1,5 @@
 // Inline markdown, as a token tree whose text leaves keep their source offset.
+// Inline raw HTML: see inlineHtml.ts (adapted from Plannotator).
 //
 // The renderer draws exactly the leaves' text and nothing else, so the
 // rendered text of a block is the concatenation of its leaves and every
@@ -8,7 +9,24 @@ export type Inline =
   | { t: "text"; text: string; src: number }
   | { t: "code"; text: string; src: number }
   | { t: "strong" | "em" | "del"; children: Inline[] }
-  | { t: "link"; href: string; children: Inline[] };
+  | { t: "link"; href: string; children: Inline[] }
+  /** Raw inline HTML drawn as itself (`<kbd>`, `<sub>`, `<span>` …), sanitised: no attributes but `title`. */
+  | { t: "tag"; tag: InlineTag; title?: string; children: Inline[] }
+  | { t: "br" }
+  /**
+   * `![alt](src)` or an inline `<img>`: a figure that draws no text (see
+   * docModel.ts). `from`/`to`: its source offsets, for the figure's lines.
+   */
+  | { t: "image"; src: string; alt: string; title?: string; width?: string; height?: string; from: number; to: number };
+
+/** An image's `alt` as plain text: markdown markers and escapes dropped. */
+function plainAlt(label: string): string {
+  let out = "";
+  walkLeaves(parseInline(label), (text) => (out += text));
+  return out;
+}
+
+import { INLINE_TAGS, matchInlineHtml, type InlineTag } from "./inlineHtml.ts";
 
 const PUNCT = /[!-/:-@[-`{-~]/;
 
@@ -142,6 +160,16 @@ export function parseInline(s: string, base = 0): Inline[] {
     if (ch === "[" || (ch === "!" && s[i + 1] === "[")) {
       const at = ch === "!" ? i + 1 : i;
       const link = matchLink(s, at);
+      if (link && ch === "!") {
+        flushText(i);
+        const title = s.slice(link.labelEnd + 2, link.end - 1).trim().match(/\s+(?:"(.*)"|'(.*)')$/s);
+        const image: Inline = { t: "image", src: link.href, alt: plainAlt(s.slice(at + 1, link.labelEnd)), from: base + i, to: base + link.end };
+        if (title) image.title = title[1] ?? title[2];
+        out.push(image);
+        i = link.end;
+        textStart = i;
+        continue;
+      }
       if (link) {
         flushText(i);
         const label = s.slice(at + 1, link.labelEnd);
@@ -164,6 +192,36 @@ export function parseInline(s: string, base = 0): Inline[] {
         textStart = i;
         continue;
       }
+      const html = matchInlineHtml(s.slice(i));
+      if (html) {
+        flushText(i);
+        const inner = (a: number, b: number) => parseInline(s.slice(i + a, i + b), base + i + a);
+        switch (html.kind) {
+          case "void":
+            if (html.tag === "br") out.push({ t: "br" });
+            else if (html.attrs.src) {
+              const { src, alt = "", title, width, height } = html.attrs;
+              out.push({ t: "image", src, alt, title, width, height, from: base + i, to: base + i + html.length });
+            }
+            break;
+          case "element": {
+            const children = inner(html.innerStart, html.innerEnd);
+            if (html.tag === "a") {
+              if (html.attrs.href) out.push({ t: "link", href: html.attrs.href, children });
+              else out.push(...children);
+            } else if (INLINE_TAGS.has(html.tag)) out.push({ t: "tag", tag: html.tag, title: html.attrs.title, children });
+            break;
+          }
+          case "unwrap":
+            out.push(...inner(html.innerStart, html.innerEnd));
+            break;
+          case "drop":
+            break;
+        }
+        i += html.length;
+        textStart = i;
+        continue;
+      }
     }
 
     i++;
@@ -176,6 +234,14 @@ export function parseInline(s: string, base = 0): Inline[] {
 export function walkLeaves(nodes: Inline[], leaf: (text: string, src: number) => void): void {
   for (const n of nodes) {
     if (n.t === "text" || n.t === "code") leaf(n.text, n.src);
-    else walkLeaves(n.children, leaf);
+    else if ("children" in n) walkLeaves(n.children, leaf);
+  }
+}
+
+/** Calls `fn` for every image, in render order. */
+export function walkImages(nodes: Inline[], fn: (image: Extract<Inline, { t: "image" }>) => void): void {
+  for (const n of nodes) {
+    if (n.t === "image") fn(n);
+    else if ("children" in n) walkImages(n.children, fn);
   }
 }

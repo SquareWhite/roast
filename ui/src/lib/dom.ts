@@ -4,7 +4,8 @@
 //
 // Each block element has `data-block="<index>"` and holds exactly the block's
 // model text (see Doc.tsx), so a point's offset inside a block is the length of
-// the text before it.
+// the text before it. Except an atomic block (`data-atomic`, a raw HTML block):
+// a point inside it is the block's start or end, never in between.
 
 import { blockAt, type DocModel } from "./docModel.ts";
 
@@ -21,6 +22,7 @@ export function pointToOffset(model: DocModel, root: HTMLElement, node: Node, of
   const block = blockElOf(node, root);
   if (block) {
     const i = Number(block.dataset.block);
+    if (block.hasAttribute("data-atomic")) return (model.starts[i] ?? 0) + (side === "end" ? (model.lengths[i] ?? 0) : 0);
     const r = document.createRange();
     r.setStart(block, 0);
     r.setEnd(node, offset);
@@ -66,6 +68,7 @@ function offsetToPoint(model: DocModel, root: HTMLElement, offset: number, side:
   }
   const el = root.querySelector<HTMLElement>(`[data-block="${i}"]`);
   if (!el) return null;
+  if (el.hasAttribute("data-atomic")) return side === "start" ? { node: el, offset: 0 } : { node: el, offset: el.childNodes.length };
   let left = offset - model.starts[i]!;
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
   let last: Text | null = null;

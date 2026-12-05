@@ -75,6 +75,15 @@ export interface DiffSidesResponse {
 /** GET /api/file: the reviewed file's raw bytes, with its content type. For PDF and images. */
 
 /**
+ * GET /api/asset?src=<src>: an image a markdown doc refers to (`![](src)` or
+ * `<img src>`), resolved against the doc's folder. Only local image files
+ * (png, jpg, jpeg, gif, webp, svg) inside the doc's folder or its repository
+ * root, at most 20 MB; anything else is 404. SVG is served with a
+ * Content-Security-Policy that blocks scripts. Remote (http/https) images are
+ * never fetched by the server.
+ */
+
+/**
  * POST /api/threads: start a thread.
  * The first message is a draft, unless it tags @agent: then it's sent at once
  * and this `roast` process ends with the question output.
@@ -83,7 +92,7 @@ export interface CreateThreadRequest {
   anchor: Anchor | null;
   text: string;
   /**
-   * PDF and images, region comments only: a PNG of the marked area as a
+   * PDF and images, region comments, and markdown figure comments: a PNG of the marked area as a
    * `data:image/png;base64,…` URL. The server saves it under `.roast/` and
    * sets `anchor.picture`. At most 2 MB.
    */

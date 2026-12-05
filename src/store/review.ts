@@ -47,8 +47,29 @@ function validateRect(rect: unknown): Rect {
   return { x: r.x, y: r.y, w: r.w, h: r.h };
 }
 
+/** Longest image `src` a figure anchor takes. */
+const MAX_FIGURE_SRC = 2048;
+
+/** Markdown figures: an image names its `src` (as written in the doc); a diagram has none. */
+function validateFigure(figure: unknown): NonNullable<Anchor["figure"]> {
+  if (typeof figure !== "object" || figure === null) throw new ReviewError(400, "anchor.figure must be an object");
+  const f = figure as Record<string, unknown>;
+  if (f.kind === "image") {
+    if (typeof f.src !== "string" || f.src.trim() === "" || f.src.length > MAX_FIGURE_SRC || /[\0\r\n]/.test(f.src)) {
+      throw new ReviewError(400, "an image figure needs its src, as written in the doc, on one line");
+    }
+    return { kind: "image", src: f.src };
+  }
+  if (f.kind === "diagram") {
+    if (f.src !== undefined) throw new ReviewError(400, "a diagram figure has no src: its lines name it");
+    return { kind: "diagram" };
+  }
+  throw new ReviewError(400, 'anchor.figure.kind must be "image" or "diagram"');
+}
+
 /**
  * Checks an anchor from the tab. Text files: 1-based `startLine <= endLine`.
+ * Markdown figures: lines as for text, plus `figure` and the marked area's `rect`.
  * PDF and images: a 1-based `page`, lines 0, and for a region a `rect`.
  * `picture` is never taken from the tab: the server sets it.
  */
@@ -60,6 +81,7 @@ export function validateAnchor(anchor: unknown): Anchor {
   if (a.page !== undefined) {
     if (typeof a.page !== "number" || !Number.isInteger(a.page) || a.page < 1) throw new ReviewError(400, "anchor.page must be a 1-based page number");
     if (a.startLine !== 0 || a.endLine !== 0) throw new ReviewError(400, "a page anchor has startLine and endLine 0");
+    if (a.figure !== undefined) throw new ReviewError(400, "a page anchor has no figure");
     out = { quote: a.quote, startLine: 0, endLine: 0, page: a.page };
     if (a.rect !== undefined) out.rect = validateRect(a.rect);
   } else {
@@ -67,8 +89,12 @@ export function validateAnchor(anchor: unknown): Anchor {
     if (!isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
       throw new ReviewError(400, "anchor needs a quote and 1-based startLine <= endLine");
     }
-    if (a.rect !== undefined) throw new ReviewError(400, "anchor.rect needs a page");
     out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
+    if (a.figure !== undefined) {
+      out.figure = validateFigure(a.figure);
+      if (a.rect === undefined) throw new ReviewError(400, "a figure anchor marks an area: it needs anchor.rect");
+      out.rect = validateRect(a.rect);
+    } else if (a.rect !== undefined) throw new ReviewError(400, "anchor.rect needs a page or a figure");
   }
   if ("hint" in a) out.hint = a.hint;
   return out;

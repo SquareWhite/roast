@@ -53,7 +53,7 @@ export function enqueue(ops: readonly Op[], op: Op): Op[] {
 export function retargetQueued(model: DocModel, ops: readonly Op[]): Op[] {
   let changed = false;
   const next = ops.map((o) => {
-    if (o.kind !== "create" || !o.anchor) return o;
+    if (o.kind !== "create" || !o.anchor || o.anchor.figure) return o; // a figure's lines come from the figure
     const span = locate(model, o.anchor);
     if (!span) return o;
     const anchor: Anchor = { quote: o.anchor.quote, ...linesOf(model, span), hint: { v: 1, start: span.start, end: span.end } satisfies Hint };

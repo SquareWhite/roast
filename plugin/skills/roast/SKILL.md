@@ -34,9 +34,10 @@ Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7
 - `changed, was …`: you rewrote those lines since the comment. Check the new code against what the user asked, then reply.
 - `lost, was …`: the file left the diff. Reply to say why.
 
-## Pages and marked areas (PDFs and images)
+## Pages and marked areas (PDFs, images, figures in markdown)
 
 - A thread header like `page 3, marked area (picture: <path>)` means the user drew on the page. Open the picture with the Read tool before you reply: it shows the area and their marks.
+- In markdown, `line 42, image <src>, marked area (picture: <path>)` or `lines 50-61, diagram, marked area (picture: <path>)` is an area marked on that image or mermaid diagram: open the picture the same way, then fix the image's source or the diagram's code.
 - You usually can't edit a PDF or image in place. If you made it from a source (markdown, HTML, a chart script), edit the source and make the file again, then wait again. If you can't, reply with what you'd change.
 
 ## Rules

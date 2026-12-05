@@ -52,6 +52,14 @@ export interface Anchor {
   side?: DiffSide;
   /** Diffs, line comments: up to two lines before and after on the same side; null outside the hunk. */
   context?: { before: (string | null)[]; after: (string | null)[] };
+  /**
+   * Markdown only: the comment marks an area on a figure in the doc, opened
+   * enlarged in the tab. startLine/endLine are the figure's source lines;
+   * `rect` and `picture` work as for PDFs and images. An image's `src` is as
+   * written in the doc (relative to the doc's folder); a diagram is a mermaid
+   * code block, identified by its lines.
+   */
+  figure?: { kind: "image" | "diagram"; src?: string };
   /** Opaque data the tab uses to restore the exact highlight. The CLI and server never read it. */
   hint?: unknown;
 }

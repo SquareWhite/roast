@@ -2,8 +2,8 @@
 
 // src/cli/main.ts
 import { spawn } from "node:child_process";
-import fs8 from "node:fs";
-import path8 from "node:path";
+import fs9 from "node:fs";
+import path9 from "node:path";
 
 // src/diff/anchor.ts
 var ANCHOR_CONTEXT_LINES = 2;
@@ -63,8 +63,8 @@ function sameContext(a, b) {
   const eq = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
   return eq(a.before, b.before) && eq(a.after, b.after);
 }
-function findDiffFile(files, path9) {
-  return files.find((f) => f.path === path9) ?? files.find((f) => f.oldPath === path9);
+function findDiffFile(files, path10) {
+  return files.find((f) => f.path === path10) ?? files.find((f) => f.oldPath === path10);
 }
 function anchorStillMatches(anchor, file) {
   if (!anchor.side) return false;
@@ -544,8 +544,8 @@ var CODE = {
   csv: "text"
 };
 var IMAGE = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-function fileTypeFor(path9) {
-  const name = path9.split(/[\\/]/).pop() ?? "";
+function fileTypeFor(path10) {
+  const name = path10.split(/[\\/]/).pop() ?? "";
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
   if (ext === "md" || ext === "markdown") return { kind: "markdown" };
@@ -641,6 +641,12 @@ function pageLabel(anchor, where) {
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${page ? `${page}, ` : ""}marked area${picture}`;
 }
+function figureLabel(anchor, where) {
+  const figure = anchor.figure;
+  const what = figure.kind === "image" ? `image ${figure.src ?? ""}`.trimEnd() : "diagram";
+  const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
+  return `${lineLabel(anchor)}, ${what}, marked area${picture}`;
+}
 function diffPlace(anchor) {
   const file = anchor.path ?? "";
   if (anchor.startLine === 0 || !anchor.side) return `${file} (whole file)`;
@@ -653,7 +659,9 @@ function threadHeader(thread, notes = [], where = TEXT_WHERE) {
     const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
     head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor)}`;
   } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
-  else if (thread.anchor.page !== void 0) {
+  else if (thread.anchor.figure) {
+    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${figureLabel(thread.anchor, where)}`;
+  } else if (thread.anchor.page !== void 0) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
   } else {
     const where2 = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);
@@ -1040,7 +1048,7 @@ async function readSides(snapshot, file) {
 
 // src/server/client.ts
 import http from "node:http";
-function requestJson(port, method, path9, body, timeoutMs = 5e3) {
+function requestJson(port, method, path10, body, timeoutMs = 5e3) {
   return new Promise((resolve, reject) => {
     const payload = body === void 0 ? void 0 : JSON.stringify(body);
     const req = http.request(
@@ -1048,7 +1056,7 @@ function requestJson(port, method, path9, body, timeoutMs = 5e3) {
         host: "127.0.0.1",
         port,
         method,
-        path: path9,
+        path: path10,
         timeout: timeoutMs,
         headers: payload === void 0 ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
       },
@@ -1167,7 +1175,7 @@ async function listenForFile(server, absPath, envPort = process.env.ROAST_PORT) 
 
 // src/server/server.ts
 import { randomBytes as randomBytes2 } from "node:crypto";
-import fs5 from "node:fs";
+import fs6 from "node:fs";
 import http3 from "node:http";
 
 // src/shared/api.ts
@@ -1211,6 +1219,22 @@ function validateRect(rect) {
   }
   return { x: r.x, y: r.y, w: r.w, h: r.h };
 }
+var MAX_FIGURE_SRC = 2048;
+function validateFigure(figure) {
+  if (typeof figure !== "object" || figure === null) throw new ReviewError(400, "anchor.figure must be an object");
+  const f = figure;
+  if (f.kind === "image") {
+    if (typeof f.src !== "string" || f.src.trim() === "" || f.src.length > MAX_FIGURE_SRC || /[\0\r\n]/.test(f.src)) {
+      throw new ReviewError(400, "an image figure needs its src, as written in the doc, on one line");
+    }
+    return { kind: "image", src: f.src };
+  }
+  if (f.kind === "diagram") {
+    if (f.src !== void 0) throw new ReviewError(400, "a diagram figure has no src: its lines name it");
+    return { kind: "diagram" };
+  }
+  throw new ReviewError(400, 'anchor.figure.kind must be "image" or "diagram"');
+}
 function validateAnchor(anchor) {
   if (typeof anchor !== "object" || anchor === null) throw new ReviewError(400, "anchor must be an object");
   const a = anchor;
@@ -1219,6 +1243,7 @@ function validateAnchor(anchor) {
   if (a.page !== void 0) {
     if (typeof a.page !== "number" || !Number.isInteger(a.page) || a.page < 1) throw new ReviewError(400, "anchor.page must be a 1-based page number");
     if (a.startLine !== 0 || a.endLine !== 0) throw new ReviewError(400, "a page anchor has startLine and endLine 0");
+    if (a.figure !== void 0) throw new ReviewError(400, "a page anchor has no figure");
     out = { quote: a.quote, startLine: 0, endLine: 0, page: a.page };
     if (a.rect !== void 0) out.rect = validateRect(a.rect);
   } else {
@@ -1226,8 +1251,12 @@ function validateAnchor(anchor) {
     if (!isLine(a.startLine) || !isLine(a.endLine) || a.endLine < a.startLine) {
       throw new ReviewError(400, "anchor needs a quote and 1-based startLine <= endLine");
     }
-    if (a.rect !== void 0) throw new ReviewError(400, "anchor.rect needs a page");
     out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
+    if (a.figure !== void 0) {
+      out.figure = validateFigure(a.figure);
+      if (a.rect === void 0) throw new ReviewError(400, "a figure anchor marks an area: it needs anchor.rect");
+      out.rect = validateRect(a.rect);
+    } else if (a.rect !== void 0) throw new ReviewError(400, "anchor.rect needs a page or a figure");
   }
   if ("hint" in a) out.hint = a.hint;
   return out;
@@ -1443,9 +1472,76 @@ function removePicture(absFile, rel) {
   }
 }
 
-// src/server/static.ts
+// src/server/asset.ts
 import fs4 from "node:fs";
 import path5 from "node:path";
+var MAX_ASSET_BYTES = 20 * 1024 * 1024;
+var TYPES = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml"
+};
+var ASSET_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:";
+var inside = (dir, p) => p === dir || p.startsWith(dir.endsWith(path5.sep) ? dir : dir + path5.sep);
+function repoRootOf(dir) {
+  for (let d = dir; ; ) {
+    if (fs4.existsSync(path5.join(d, ".git"))) return d;
+    const up = path5.dirname(d);
+    if (up === d) return null;
+    d = up;
+  }
+}
+var realOrNull = (p) => {
+  try {
+    return fs4.realpathSync(p);
+  } catch {
+    return null;
+  }
+};
+function resolveAsset(docPath, src) {
+  const bare = src.trim().replace(/[?#].*$/s, "");
+  if (!bare || bare.includes("\0")) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(bare) && !/^[a-z]:[\\/]/i.test(bare)) return null;
+  if (bare.startsWith("//") || bare.startsWith("\\\\")) return null;
+  const docDir = realOrNull(path5.dirname(docPath));
+  if (!docDir) return null;
+  const roots = [docDir];
+  const repo = repoRootOf(docDir);
+  if (repo && repo !== docDir) roots.push(repo);
+  const candidates = [bare];
+  if (bare.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(bare);
+      if (decoded !== bare && !decoded.includes("\0")) candidates.push(decoded);
+    } catch {
+    }
+  }
+  for (const candidate of candidates) {
+    const resolved = path5.resolve(docDir, candidate);
+    const type = TYPES[path5.extname(resolved).toLowerCase()];
+    if (!type) continue;
+    const real = realOrNull(resolved);
+    if (!real) continue;
+    const realType = TYPES[path5.extname(real).toLowerCase()];
+    if (!realType || !roots.some((root) => inside(root, real))) continue;
+    let stat;
+    try {
+      stat = fs4.statSync(real);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size > MAX_ASSET_BYTES) continue;
+    return { file: real, contentType: realType, size: stat.size };
+  }
+  return null;
+}
+
+// src/server/static.ts
+import fs5 from "node:fs";
+import path6 from "node:path";
 import { fileURLToPath } from "node:url";
 var CONTENT_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1468,13 +1564,13 @@ var CONTENT_TYPES = {
   ".pdf": "application/pdf"
 };
 function contentTypeFor(file) {
-  return CONTENT_TYPES[path5.extname(file).toLowerCase()] ?? "application/octet-stream";
+  return CONTENT_TYPES[path6.extname(file).toLowerCase()] ?? "application/octet-stream";
 }
 function resolveUiDir(env = process.env, moduleUrl = import.meta.url) {
-  if (env.ROAST_UI_DIR) return path5.resolve(env.ROAST_UI_DIR);
-  const here = path5.dirname(fileURLToPath(moduleUrl));
-  for (const candidate of [path5.join(here, "ui"), path5.join(here, "..", "..", "dist", "ui")]) {
-    if (fs4.existsSync(path5.join(candidate, "index.html"))) return candidate;
+  if (env.ROAST_UI_DIR) return path6.resolve(env.ROAST_UI_DIR);
+  const here = path6.dirname(fileURLToPath(moduleUrl));
+  for (const candidate of [path6.join(here, "ui"), path6.join(here, "..", "..", "dist", "ui")]) {
+    if (fs5.existsSync(path6.join(candidate, "index.html"))) return candidate;
   }
   return null;
 }
@@ -1498,9 +1594,9 @@ function serveStatic(uiDir, pathname, req, res) {
     });
     res.end(head ? void 0 : body);
   };
-  const indexPath = uiDir ? path5.join(uiDir, "index.html") : null;
+  const indexPath = uiDir ? path6.join(uiDir, "index.html") : null;
   if (pathname === "/" || pathname === "/index.html") {
-    if (indexPath && fs4.existsSync(indexPath)) send(200, CONTENT_TYPES[".html"], fs4.readFileSync(indexPath));
+    if (indexPath && fs5.existsSync(indexPath)) send(200, CONTENT_TYPES[".html"], fs5.readFileSync(indexPath));
     else send(200, CONTENT_TYPES[".html"], PLACEHOLDER_HTML);
     return;
   }
@@ -1515,15 +1611,15 @@ function serveStatic(uiDir, pathname, req, res) {
     send(400, "text/plain; charset=utf-8", "bad path\n");
     return;
   }
-  const root = path5.resolve(uiDir);
-  const file = path5.resolve(root, "." + decoded);
-  if (decoded.includes("\0") || !file.startsWith(root + path5.sep)) {
+  const root = path6.resolve(uiDir);
+  const file = path6.resolve(root, "." + decoded);
+  if (decoded.includes("\0") || !file.startsWith(root + path6.sep)) {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
   }
   let stat;
   try {
-    stat = fs4.statSync(file);
+    stat = fs5.statSync(file);
   } catch {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
@@ -1532,7 +1628,7 @@ function serveStatic(uiDir, pathname, req, res) {
     send(404, "text/plain; charset=utf-8", "not found\n");
     return;
   }
-  send(200, contentTypeFor(file), fs4.readFileSync(file));
+  send(200, contentTypeFor(file), fs5.readFileSync(file));
 }
 
 // src/server/server.ts
@@ -1661,7 +1757,7 @@ function createRoastServer(opts) {
       let text = "";
       if (isTextKind(type.kind)) {
         try {
-          text = fs5.readFileSync(opts.absPath, "utf8");
+          text = fs6.readFileSync(opts.absPath, "utf8");
         } catch {
           throw new HttpError(500, "can't read the reviewed file");
         }
@@ -1673,7 +1769,7 @@ function createRoastServer(opts) {
       if (diff) throw new HttpError(404, "a diff review has no single file; see GET /api/state and /api/diff/sides");
       let bytes;
       try {
-        bytes = fs5.readFileSync(opts.absPath);
+        bytes = fs6.readFileSync(opts.absPath);
       } catch {
         throw new HttpError(500, "can't read the reviewed file");
       }
@@ -1686,15 +1782,39 @@ function createRoastServer(opts) {
       res.end(bytes);
       return;
     }
+    if (route("GET", "asset")) {
+      const kind = (fileTypeFor(opts.absPath) ?? { kind: "markdown" }).kind;
+      const src = url.searchParams.get("src");
+      const asset = !diff && kind === "markdown" && src ? resolveAsset(opts.absPath, src) : null;
+      if (!asset) throw new HttpError(404, "no such image");
+      let bytes;
+      try {
+        bytes = fs6.readFileSync(asset.file);
+      } catch {
+        throw new HttpError(404, "no such image");
+      }
+      if (bytes.length > MAX_ASSET_BYTES) throw new HttpError(404, "no such image");
+      res.writeHead(200, {
+        "content-type": asset.contentType,
+        "content-length": bytes.length,
+        "cache-control": "no-cache",
+        "content-security-policy": ASSET_CSP,
+        "cross-origin-resource-policy": "same-origin",
+        "x-content-type-options": "nosniff"
+      });
+      res.end(bytes);
+      return;
+    }
     if (route("POST", "threads")) {
       const body = await readJson(req, MAX_THREAD_BODY);
       const rawPicture = field(body, "picture");
       let picture = null;
+      const anchor = field(body, "anchor");
+      const kind = diff ? "diff" : (fileTypeFor(opts.absPath) ?? { kind: "markdown" }).kind;
+      if (field(anchor, "figure") !== void 0 && kind !== "markdown") throw new HttpError(400, "figures are for markdown reviews");
       if (rawPicture !== void 0) {
-        const anchor = field(body, "anchor");
-        if (diff) throw new HttpError(400, "pictures are for PDF and image reviews");
-        if (isTextKind((fileTypeFor(opts.absPath) ?? { kind: "markdown" }).kind)) {
-          throw new HttpError(400, "pictures are for PDF and image reviews");
+        if (kind === "diff" || isTextKind(kind) && (kind !== "markdown" || field(anchor, "figure") === void 0)) {
+          throw new HttpError(400, "pictures are for PDF and image reviews, and figures in markdown");
         }
         if (field(anchor, "rect") === void 0) throw new HttpError(400, "a picture goes with a region comment (anchor.rect)");
         picture = decodePicture(rawPicture);
@@ -1805,23 +1925,23 @@ function createRoastServer(opts) {
 
 // src/cli/azulejo.ts
 import { execFile as execFile3 } from "node:child_process";
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import os from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 var AZJ_TIMEOUT_MS = 5e3;
 function inAzulejo(env = process.env) {
   return env.ROAST_AZULEJO !== "0" && Boolean(env.AZULEJO_TILE_ID || env.HERDR_PANE_ID);
 }
 function bundleCandidates(env = process.env) {
   const override = env.ROAST_AZJ_CANDIDATES;
-  if (override !== void 0) return override.split(path6.delimiter).filter(Boolean);
-  const inApp = path6.join("Azulejo.app", "Contents", "MacOS", "azj");
-  return [path6.join("/Applications", inApp), path6.join(os.homedir(), "Applications", inApp)];
+  if (override !== void 0) return override.split(path7.delimiter).filter(Boolean);
+  const inApp = path7.join("Azulejo.app", "Contents", "MacOS", "azj");
+  return [path7.join("/Applications", inApp), path7.join(os.homedir(), "Applications", inApp)];
 }
 function isExecutableFile(file) {
   try {
-    if (!fs6.statSync(file).isFile()) return false;
-    fs6.accessSync(file, fs6.constants.X_OK);
+    if (!fs7.statSync(file).isFile()) return false;
+    fs7.accessSync(file, fs7.constants.X_OK);
     return true;
   } catch {
     return false;
@@ -1830,7 +1950,7 @@ function isExecutableFile(file) {
 function findAzj(env = process.env, bundles = bundleCandidates(env)) {
   const candidates = [];
   if (env.ROAST_AZJ) candidates.push(env.ROAST_AZJ);
-  for (const dir of (env.PATH ?? "").split(path6.delimiter)) if (dir) candidates.push(path6.join(dir, "azj"));
+  for (const dir of (env.PATH ?? "").split(path7.delimiter)) if (dir) candidates.push(path7.join(dir, "azj"));
   candidates.push(...bundles);
   return candidates.find(isExecutableFile) ?? null;
 }
@@ -1900,11 +2020,11 @@ async function closeTileIfReview(id, port) {
   if (await tileShowsReview(id, port)) await azj(["tile", "close", "--tile", id]);
 }
 function tileFileFor(statePath) {
-  return path6.join(path6.dirname(statePath), `.${path6.basename(statePath, ".json")}.azulejo.json`);
+  return path7.join(path7.dirname(statePath), `.${path7.basename(statePath, ".json")}.azulejo.json`);
 }
 function readTile(statePath) {
   try {
-    const data = JSON.parse(fs6.readFileSync(tileFileFor(statePath), "utf8"));
+    const data = JSON.parse(fs7.readFileSync(tileFileFor(statePath), "utf8"));
     return typeof data.tile === "string" && data.tile !== "" ? data.tile : null;
   } catch {
     return null;
@@ -1912,34 +2032,34 @@ function readTile(statePath) {
 }
 function writeTile(statePath, tile) {
   try {
-    fs6.mkdirSync(path6.dirname(statePath), { recursive: true });
-    fs6.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
+    fs7.mkdirSync(path7.dirname(statePath), { recursive: true });
+    fs7.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
   } catch {
   }
 }
 function forgetTile(statePath) {
   try {
-    fs6.rmSync(tileFileFor(statePath), { force: true });
+    fs7.rmSync(tileFileFor(statePath), { force: true });
   } catch {
   }
 }
 
 // src/store/find.ts
-import fs7 from "node:fs";
-import path7 from "node:path";
+import fs8 from "node:fs";
+import path8 from "node:path";
 var MAX_SEARCH_DEPTH = 6;
 function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
   const found = [];
   const walk = (dir, depth) => {
     let entries;
     try {
-      entries = fs7.readdirSync(dir, { withFileTypes: true });
+      entries = fs8.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const full = path7.join(dir, entry.name);
+      const full = path8.join(dir, entry.name);
       if (entry.name === STATE_DIR) {
         found.push(...stateFilesIn(full));
         continue;
@@ -1953,7 +2073,7 @@ function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
 }
 function stateFilesIn(dir) {
   try {
-    return fs7.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path7.join(dir, e.name));
+    return fs8.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path8.join(dir, e.name));
   } catch {
     return [];
   }
@@ -2021,9 +2141,9 @@ function parseArgs(argv, valueOptions, flagOptions = []) {
   return { positionals, options, flags };
 }
 function displayPathFor(arg, cwd = process.cwd()) {
-  if (!path8.isAbsolute(arg)) return arg;
-  const rel = path8.relative(cwd, arg);
-  return rel && !rel.startsWith("..") && !path8.isAbsolute(rel) ? rel : arg;
+  if (!path9.isAbsolute(arg)) return arg;
+  const rel = path9.relative(cwd, arg);
+  return rel && !rel.startsWith("..") && !path9.isAbsolute(rel) ? rel : arg;
 }
 function parseTimeout(value, source) {
   const n = Number(value);
@@ -2074,12 +2194,12 @@ async function review(argv) {
   const { positionals, options } = parseArgs(argv, ["timeout"]);
   if (positionals.length !== 1) throw new CliError(positionals.length ? "give one file to review" : USAGE.trimEnd());
   const arg = positionals[0];
-  const absPath = path8.resolve(arg);
+  const absPath = path9.resolve(arg);
   const displayPath = displayPathFor(arg);
   if (!fileTypeFor(absPath)) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, PDFs and images`);
   let stat;
   try {
-    stat = fs8.statSync(absPath);
+    stat = fs9.statSync(absPath);
   } catch {
     throw new CliError(`${displayPath} doesn't exist`);
   }
@@ -2094,7 +2214,7 @@ async function review(argv) {
     throw err;
   }
   state.finished = false;
-  state.file = path8.basename(absPath);
+  state.file = path9.basename(absPath);
   return waitForReview({ key: absPath, displayPath, statePath, state, subject: fileSubject(displayPath), timeoutMs });
 }
 function timeoutFrom(options) {
@@ -2135,10 +2255,10 @@ async function reviewDiff(argv) {
   }
 }
 function keepOutOfGit(dir) {
-  const file = path8.join(dir, ".gitignore");
-  if (fs8.existsSync(file)) return;
-  fs8.mkdirSync(dir, { recursive: true });
-  fs8.writeFileSync(file, "# roast diff review state: keep it out of git\n*\n", "utf8");
+  const file = path9.join(dir, ".gitignore");
+  if (fs9.existsSync(file)) return;
+  fs9.mkdirSync(dir, { recursive: true });
+  fs9.writeFileSync(file, "# roast diff review state: keep it out of git\n*\n", "utf8");
 }
 async function waitForReview(run) {
   const { key, displayPath, statePath, state, subject, timeoutMs } = run;
@@ -2233,7 +2353,7 @@ async function diffStateFiles(cwd) {
 async function findByThreadId(threadId, file) {
   let loaded;
   if (file !== void 0) {
-    const absPath = path8.resolve(file);
+    const absPath = path9.resolve(file);
     const statePath = statePathFor(absPath);
     let state;
     try {

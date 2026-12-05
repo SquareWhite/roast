@@ -50,6 +50,17 @@ function pageLabel(anchor: Anchor, where: Where): string {
   return `${page ? `${page}, ` : ""}marked area${picture}`;
 }
 
+/**
+ * Markdown figures: `line 42, image diagrams/arch.svg, marked area (picture: …)`,
+ * `lines 50-61, diagram, marked area (picture: …)`.
+ */
+function figureLabel(anchor: Anchor, where: Where): string {
+  const figure = anchor.figure!;
+  const what = figure.kind === "image" ? `image ${figure.src ?? ""}`.trimEnd() : "diagram";
+  const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
+  return `${lineLabel(anchor)}, ${what}, marked area${picture}`;
+}
+
 /** Diffs: `src/app.ts:12-14 (new): "quote"`, `src/db.ts (whole file)`. */
 function diffPlace(anchor: Anchor): string {
   const file = anchor.path ?? "";
@@ -62,6 +73,7 @@ function diffPlace(anchor: Anchor): string {
  * `[c_7f3a] lines 42-43: "quote"`, `[c_7f3a] whole file` or `[c_7f3a] lost, was line 17: "quote"`.
  * PDF and images: `[c_7f3a] page 3: "quote"`, `[c_7f3a] page 3, marked area (picture: …)`,
  * `[c_7f3a] marked area (picture: …)` (images) and `[c_7f3a] lost, was page 3: "quote"`.
+ * Markdown figures: `[c_7f3a] line 42, image a.png, marked area (picture: …)` and `[c_7f3a] lost, was …`.
  * Diffs: `[c_7f3a] whole review`, `[c_7f3a] src/app.ts:12-14 (new): "quote"`,
  * `[c_7f3a] src/db.ts (whole file)`, and `changed, was …` or `lost, was …` before the place.
  */
@@ -71,7 +83,9 @@ export function threadHeader(thread: Thread, notes: string[] = [], where: Where 
     const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
     head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor)}`;
   } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
-  else if (thread.anchor.page !== undefined) {
+  else if (thread.anchor.figure) {
+    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${figureLabel(thread.anchor, where)}`;
+  } else if (thread.anchor.page !== undefined) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where)}`;
   } else {
     const where = thread.lost ? `lost, was ${lineLabel(thread.anchor)}` : lineLabel(thread.anchor);

@@ -1,9 +1,10 @@
 // The roast tab: the file, and its threads. Wide screens show the threads in
 // a sidebar beside the file. Narrow ones show a thread in a popover by its
 // passage, and the whole list in a drawer from the top bar. The page never
-// scrolls by itself: only picking a thread in the list moves it.
+// scrolls by itself: only picking a thread in the list moves it. A figure in
+// a markdown doc opens enlarged (FigureLightbox) to mark an area on it.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, CircleAlert, Clock, MessageSquare, PlugZap, X } from "lucide-react";
 import type { Anchor, Thread } from "../../src/shared/types.ts";
 import { submitButton } from "./lib/submit.ts";
@@ -24,9 +25,14 @@ import { AnchoredPopover } from "./components/ui/popover.tsx";
 import { Separator } from "./components/ui/separator.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
+import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
+import { isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
 import { useLinger } from "./lib/linger.ts";
 import { pulseRects } from "./lib/pulse.ts";
 import { useReview } from "./useReview.ts";
+
+// Loaded on first use: most docs have no figure to open.
+const FigureLightbox = lazy(() => import("./components/FigureLightbox.tsx").then((m) => ({ default: m.FigureLightbox })));
 
 interface PendingSelection {
   anchor: Anchor;
@@ -70,7 +76,14 @@ export function App() {
     if (r.loaded && ownsSpans(r.loaded.kind)) return fileViewSpans(r.loaded.kind, threads, r.loaded.diff?.files);
     const m = new Map<string, Span | null>();
     if (!r.model) return m;
-    for (const t of threads) if (t.anchor) m.set(t.id, locate(r.model, t.anchor));
+    for (const t of threads) {
+      if (!t.anchor) continue;
+      if (isFigureAnchor(t.anchor)) {
+        // A figure thread sits on its figure, not on text: its span only orders the list.
+        const at = offsetAtLine(r.model.lines, t.anchor.startLine);
+        m.set(t.id, t.lost ? null : { start: at, end: at + 1 });
+      } else m.set(t.id, locate(r.model, t.anchor));
+    }
     return m;
   }, [r.loaded, r.model, threads]);
 
@@ -82,6 +95,7 @@ export function App() {
     const range = (s: Span) => spanToRange(model, root, s.start, s.end);
     const layers: Record<"roast-resolved" | "roast-thread" | "roast-focus", Range[]> = { "roast-resolved": [], "roast-thread": [], "roast-focus": [] };
     for (const t of threads) {
+      if (isFigureAnchor(t.anchor)) continue; // drawn on its figure (decorateFigures)
       const s = spans.get(t.id);
       const rg = s ? range(s) : null;
       if (rg) layers[t.id === focusId ? "roast-focus" : t.state === "open" ? "roast-thread" : "roast-resolved"].push(rg);
@@ -135,6 +149,13 @@ export function App() {
   const located = (id: string): Located | null => {
     if (paged) return locateRef.current?.(id) ?? null;
     if (r.loaded?.kind === "diff") return locateInDiff(threads.find((t) => t.id === id) ?? null);
+    const figureThread = threads.find((t) => t.id === id && isFigureAnchor(t.anchor));
+    if (figureThread) {
+      if (figureThread.lost) return null;
+      const figures = readFigures(docRef.current);
+      const f = figures[nearestFigure(figures, figureThread.anchor!)];
+      return f ? { rects: [f.el.getBoundingClientRect()], exact: true } : null;
+    }
     const root = docRef.current;
     const s = spans.get(id);
     if (!root || !r.model || !s) return null;
@@ -160,7 +181,7 @@ export function App() {
     let bestLen = Infinity;
     for (const t of threads) {
       const s = spans.get(t.id);
-      if (!s) continue;
+      if (!s || isFigureAnchor(t.anchor)) continue;
       if (at >= s.start && at < s.end && s.end - s.start < bestLen) {
         best = t.id;
         bestLen = s.end - s.start;
@@ -251,6 +272,60 @@ export function App() {
     // `located` reads the latest layout.
   }, [focusId]);
 
+  // ---- figures (markdown): a badge and an outline on those with threads; a click opens one enlarged ----
+
+  const [figure, setFigure] = useState<FigureEl | null>(null);
+  const shownFigure = useLinger(figure, 200);
+  const markdown = r.loaded?.kind === "markdown";
+
+  useLayoutEffect(() => {
+    const root = docRef.current;
+    if (!root || !markdown) return;
+    const paint = () => decorateFigures(root, threads, focusId);
+    paint();
+    // Figures can come later (a diagram renders on its own time) or be drawn anew.
+    let frame = 0;
+    const mo = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(paint);
+    });
+    mo.observe(root, { childList: true, subtree: true });
+    return () => {
+      mo.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [threads, focusId, markdown, r.model]);
+
+  const openFigure = (el: Element | null) => {
+    const f = el instanceof HTMLElement ? readFigure(el) : null;
+    if (!f) return false;
+    setSel(null);
+    setPop(null);
+    setDrawer(false);
+    setFigure(f);
+    return true;
+  };
+
+  /** A figure thread picked in the list: its figure opens, with the thread focused. */
+  const openFigureOf = (id: string) => {
+    const t = threads.find((x) => x.id === id);
+    if (!t || !isFigureAnchor(t.anchor)) return;
+    const figures = readFigures(docRef.current);
+    const f = figures[nearestFigure(figures, t.anchor)];
+    if (f && openFigure(f.el)) setFocusId(id);
+  };
+
+  /** The open figure's threads: those whose nearest figure it is. */
+  const figureThreads = useMemo(() => {
+    const open = shownFigure.value;
+    if (!open) return [];
+    const figures = readFigures(docRef.current);
+    const index = sameFigure(figures, open);
+    if (index < 0) return [];
+    const on = threadsOnFigures(figures, threads);
+    return threads.filter((t) => on.get(t.id) === index);
+  }, [shownFigure.value, threads]);
+
   // Wide again: the sidebar takes over from the popover and the drawer.
   useEffect(() => {
     if (!wide) return;
@@ -305,7 +380,20 @@ export function App() {
   const submit = submitButton({ state: state ?? null, queued: r.view?.submitQueued ?? false, finished, offline });
   const openCount = threads.filter((t) => t.state === "open").length;
   const panel = (onFocus: (id: string | null) => void, heading = true) =>
-    r.loaded && <ThreadsPanel kind={r.loaded.kind} threads={threads} spans={spans} pending={r.view?.pending ?? new Set()} focusId={focusId} onFocus={onFocus} actions={actions} offline={offline} heading={heading} />;
+    r.loaded && (
+      <ThreadsPanel
+        kind={r.loaded.kind}
+        threads={threads}
+        spans={spans}
+        pending={r.view?.pending ?? new Set()}
+        focusId={focusId}
+        onFocus={onFocus}
+        actions={actions}
+        offline={offline}
+        heading={heading}
+        onOpenFigure={markdown ? openFigureOf : undefined}
+      />
+    );
   // The popovers keep their last content while they animate out.
   const comment = useLinger(sel);
   const threadPop = useLinger(!wide && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
@@ -358,9 +446,16 @@ export function App() {
               className={`${viewClass(r.loaded.kind)} mx-auto w-full lg:mx-0`}
               onMouseUp={() => requestAnimationFrame(readSelection)}
               onKeyUp={(e) => e.shiftKey && readSelection()}
+              onKeyDown={(e) => {
+                // Enter (or Space) on a focused figure opens it.
+                if ((e.key !== "Enter" && e.key !== " ") || !markdown) return;
+                const target = e.target as Element;
+                if (target.matches(FIGURE_SELECTOR) && openFigure(target)) e.preventDefault();
+              }}
               onClick={(e) => {
                 const s = window.getSelection();
                 if (s && !s.isCollapsed) return;
+                if (markdown && !e.defaultPrevented && openFigure((e.target as Element).closest(FIGURE_SELECTOR))) return;
                 const id = threadAt(e.clientX, e.clientY);
                 if (id) openThread(id, { x: e.clientX, y: e.clientY });
               }}
@@ -384,6 +479,26 @@ export function App() {
           )}
           {wide && <aside className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1 pb-8 [scrollbar-width:thin]">{panel(pickFromList)}</aside>}
         </main>
+      )}
+
+      {shownFigure.value && r.loaded && (
+        <Suspense fallback={null}>
+          <FigureLightbox
+            figure={shownFigure.value}
+            open={shownFigure.open}
+            onClose={() => setFigure(null)}
+            loaded={r.loaded}
+            threads={figureThreads}
+            focusId={focusId}
+            onFocus={setFocusId}
+            pending={r.view?.pending ?? new Set()}
+            actions={actions}
+            offline={offline}
+            onCreate={(a, text, picture) => setFocusId(r.createThread(a, text, picture))}
+            onMoveMarks={r.moveMarks}
+            wide={wide}
+          />
+        </Suspense>
       )}
 
       {!wide && r.loaded && (

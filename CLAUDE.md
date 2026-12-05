@@ -32,7 +32,7 @@ What roast is and why: [PRD.md](PRD.md). The data model and the HTTP contract be
 ## Code copied from Plannotator
 
 - Look in Plannotator first. Before writing a feature, search Plannotator (github.com/backnotprop/plannotator) for code that already does it, and copy and cut it down. Write from scratch only what Plannotator doesn't have or can't be pulled out cleanly, and say which in your hand-back.
-- Copy only what roast needs, and cut it down: no diagrams, maths, code editors, diff viewers, AI SDKs, sharing, telemetry or other agents' code.
+- Copy only what roast needs, and cut it down: no maths, code editors, diff viewers, AI SDKs, sharing, telemetry or other agents' code. Mermaid diagrams are in (the user asked), loaded only when a doc has one.
 - Every copied or adapted file starts with a header naming its Plannotator source path and its licence (MIT OR Apache-2.0). Keep `THIRD_PARTY.md` up to date.
 - Add an npm dependency only when you can't do without it. Say why in your hand-back.
 

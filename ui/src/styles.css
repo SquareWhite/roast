@@ -433,9 +433,164 @@
 .doc-code-label::before {
   content: attr(data-label);
 }
-.doc-frontmatter pre,
-.doc-html pre {
+.doc-frontmatter pre {
   color: var(--soft-foreground);
+}
+
+/* Raw HTML blocks (sanitised: no author styles, classes or ids reach the page). */
+.doc-html {
+  margin: 0 0 1em;
+}
+.doc-html > :last-child {
+  margin-bottom: 0;
+}
+.doc-html ul,
+.doc-html ol {
+  margin: 0 0 1em;
+  padding-left: 1.5rem;
+}
+.doc-html ul {
+  list-style: disc;
+}
+.doc-html ol {
+  list-style: decimal;
+}
+.doc-html details {
+  margin: 0 0 1em;
+}
+.doc-html summary {
+  cursor: pointer;
+}
+.doc kbd {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.8em;
+  padding: 0.05em 0.4em;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  background: var(--card);
+}
+.doc mark {
+  background: var(--draft);
+  color: inherit;
+}
+/* A `<style>`, `<script>` … block: never applied, shown as a quiet chip so its lines can take a comment. */
+.doc-html-hidden {
+  margin: 0 0 1em;
+}
+.doc-html-chip {
+  display: inline-block;
+  font: 0.72rem/1.6 ui-sans-serif, system-ui, sans-serif;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  padding: 0 0.6em;
+}
+
+/* Figures: images and diagrams. They draw no text; labels come from attributes. */
+.doc-figure {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+  border-radius: 6px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.doc-figure:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.doc-figure img {
+  display: block;
+  max-width: 100%;
+}
+.doc-figure img[width] {
+  height: auto;
+}
+.doc-figure-placeholder {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35em 0.75em;
+  padding: 0.55em 0.8em;
+  border: 1px dashed var(--input);
+  border-radius: 8px;
+  background: var(--muted);
+  font: 0.8rem/1.4 ui-sans-serif, system-ui, sans-serif;
+  color: var(--muted-foreground);
+}
+.doc-figure-placeholder::before {
+  content: attr(data-alt);
+  color: var(--soft-foreground);
+}
+.doc-figure-note::before {
+  content: attr(data-note);
+}
+.doc-figure-load {
+  font: inherit;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--input);
+  border-radius: 6px;
+  padding: 0.15em 0.6em;
+  cursor: pointer;
+}
+.doc-figure-load:hover {
+  background: var(--accent);
+}
+.doc-figure-load::after {
+  content: attr(data-label);
+}
+
+/* A mermaid diagram, with its source one click away. */
+.doc-diagram {
+  position: relative;
+  margin: 0 0 1.1em;
+}
+.doc-figure-diagram {
+  display: block;
+  padding: 1em;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  text-align: center;
+  overflow-x: auto;
+}
+.doc-figure-diagram[data-loading] {
+  min-height: 6rem;
+}
+.doc-figure-diagram[data-loading]::before {
+  content: "Drawing diagram…";
+  font: 0.8rem ui-sans-serif, system-ui, sans-serif;
+  color: var(--muted-foreground);
+}
+.doc-figure-diagram svg {
+  max-width: 100%;
+  height: auto;
+}
+.doc-diagram-toggle {
+  position: absolute;
+  top: 0.45em;
+  right: 0.6em;
+  font: 0.7rem ui-sans-serif, system-ui, sans-serif;
+  color: var(--muted-foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.1em 0.55em;
+  cursor: pointer;
+}
+.doc-diagram-toggle:hover {
+  color: var(--foreground);
+}
+.doc-diagram .doc-code {
+  margin: 0.6em 0 0;
+}
+.doc-diagram-error {
+  font: 0.8rem/1.5 ui-sans-serif, system-ui, sans-serif;
+  color: var(--destructive);
+  margin: 0 0 0.4em;
 }
 
 /* A table wider than the doc column scrolls inside its wrapper, never the page. */
@@ -791,4 +946,54 @@
 }
 .roast-page [data-main-rotation="270"] {
   transform: rotate(270deg) translateX(-100%);
+}
+
+/* ---- Figures in markdown (lib/figureDom.ts, components/FigureLightbox.tsx) ---- */
+
+/* A figure opens enlarged on a click: a zoom cursor and a focus ring. */
+article.doc [data-figure-kind] {
+  position: relative;
+  cursor: zoom-in;
+  border-radius: 4px;
+  transition: outline-color 150ms ease-out, box-shadow 200ms ease-out;
+}
+article.doc [data-figure-kind]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 4px;
+}
+/* A figure with threads: outlined like a marked area, ringed when its thread is focused. */
+article.doc [data-figure-state="open"] {
+  outline: 1.5px dashed rgb(217 119 6 / 0.7);
+  outline-offset: 4px;
+}
+article.doc [data-figure-state="resolved"] {
+  outline: 1.5px dashed rgb(143 135 125 / 0.45);
+  outline-offset: 4px;
+}
+article.doc [data-figure-state="focus"] {
+  outline: 2.5px solid var(--highlight);
+  outline-offset: 4px;
+  box-shadow: 0 0 0 8px var(--highlight-glow);
+}
+/* The count badge in the figure's top-right corner. */
+article.doc [data-figure-threads]::after {
+  content: attr(data-figure-threads);
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--highlight);
+  color: #fff;
+  font: 600 11px/20px var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  pointer-events: none;
+}
+article.doc [data-figure-state="resolved"]::after {
+  background: var(--muted-foreground);
 }

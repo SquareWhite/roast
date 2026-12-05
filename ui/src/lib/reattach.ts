@@ -1,11 +1,12 @@
 // Re-attaching threads to the version of the file a new session serves, per
 // kind of file. Written for roast. Text kinds use their source model
-// (anchor.ts); PDFs their pages' text (pages.ts, pdf.js loaded on demand);
+// (anchor.ts), markdown figures their figure (figures.ts); PDFs their pages' text (pages.ts, pdf.js loaded on demand);
 // images have one page. Diffs: nothing here, `roast diff` does it.
 
 import type { StateResponse } from "../../../src/shared/api.ts";
 import { reanchor, type ThreadPatch } from "./anchor.ts";
 import type { DocModel } from "./docModel.ts";
+import { reanchorFigures } from "./figures.ts";
 import { reanchorPages } from "./pages.ts";
 
 export async function reattach(s: StateResponse, textModel: () => DocModel): Promise<ThreadPatch[]> {
@@ -20,5 +21,7 @@ export async function reattach(s: StateResponse, textModel: () => DocModel): Pro
       return []; // can't read the PDF: leave every thread where it was
     }
   }
-  return reanchor(textModel(), s.state.threads);
+  const patches = reanchor(textModel(), s.state.threads);
+  // Markdown: a thread on a figure goes to the same figure, wherever its lines went.
+  return s.kind === "markdown" ? [...patches, ...reanchorFigures(s.text, s.state.threads)] : patches;
 }

@@ -3,17 +3,27 @@
 //
 // Rule: inside a `[data-block]` element, draw exactly the model's text for that
 // block (docModel.ts) and no other text. Markers, numbers and labels come from
-// CSS or sit outside the block element.
+// CSS or sit outside the block element. Figures (Figure.tsx) draw no text. A raw
+// HTML block is `data-atomic` (see dom.ts): it draws its sanitised HTML.
 
-import { Fragment, memo, useMemo, type ReactNode } from "react";
-import type { DocModel, Body } from "../lib/docModel.ts";
+import { createContext, createElement, Fragment, memo, useContext, useMemo, type ReactNode } from "react";
+import { lineInBlock, type DocModel, type Body } from "../lib/docModel.ts";
 import { highlightFences, type Piece } from "../lib/highlight.ts";
-import { linkKind, walkLeaves, type Inline } from "../lib/inline.ts";
+import { walkLeaves, type Inline } from "../lib/inline.ts";
 import type { Block } from "../lib/markdown.ts";
-import { decodeFragment, headingIds, resolveFragment } from "../lib/slug.ts";
+import { headingIds } from "../lib/slug.ts";
 import { isLongCell, isShortCell, widthsKey } from "../lib/tableWidths.ts";
 import { useColumnResize } from "./columnResize.ts";
+import { ImageFigure, MermaidBlock } from "./Figure.tsx";
+import { htmlContent } from "./HtmlContent.tsx";
+import { Link } from "./Link.tsx";
 import { Pieces } from "./Pieces.tsx";
+
+/** The block being drawn: an inline image's offsets are in its content. */
+const BlockContext = createContext<Block | null>(null);
+
+/** Inline HTML tags drawn as another element. */
+const TAG_AS: Record<string, string> = { strike: "s", tt: "code", big: "span" };
 
 /** A fence's lines, coloured, joined by plain newlines: the same text as the source. */
 function FenceLines({ lines }: { lines: Piece[][] }): ReactNode {
@@ -56,100 +66,59 @@ function InlineNodes({ nodes }: { nodes: Inline[] }): ReactNode {
             <InlineNodes nodes={n.children} />
           </Link>
         );
+      case "tag":
+        return createElement(TAG_AS[n.tag] ?? n.tag, { key: k, title: n.title }, <InlineNodes nodes={n.children} />);
+      case "br":
+        return <br key={k} />;
+      case "image":
+        return <InlineImage key={k} image={n} />;
     }
   });
 }
 
-/** Where the last press on a link went down. */
-let pressedAt: { x: number; y: number } | null = null;
-const press = (e: MouseEvent) => {
-  pressedAt = { x: e.clientX, y: e.clientY };
-};
-
-/**
- * True when this click ends a drag rather than a click: text got selected, or
- * the pointer moved since the press (Chrome won't start a selection inside a
- * link, but the drag still ends in a click). The user meant to select, to
- * comment, not to follow.
- */
-function endsDrag(e: MouseEvent): boolean {
-  const s = window.getSelection();
-  if (s && !s.isCollapsed) return true;
-  const from = pressedAt;
-  pressedAt = null;
-  return !!from && Math.hypot(e.clientX - from.x, e.clientY - from.y) > 4;
+function InlineImage({ image }: { image: Extract<Inline, { t: "image" }> }) {
+  const block = useContext(BlockContext);
+  const startLine = block ? lineInBlock(block, image.from) : 0;
+  const endLine = block ? lineInBlock(block, image.to - 1) : 0;
+  return (
+    <ImageFigure
+      src={image.src}
+      alt={image.alt}
+      title={image.title}
+      width={image.width}
+      height={image.height}
+      startLine={startLine}
+      endLine={endLine}
+    />
+  );
 }
 
 /**
- * A link: only attributes and handlers around its text, never extra text.
- * In-page links scroll to their heading, web and mail links open a new tab,
- * links to other files show their target and stay put (roast serves one file).
- * Not draggable: a drag on a link's text is a selection, never a link drag.
+ * A raw HTML block: its sanitised HTML, atomic for selections. A block that
+ * draws nothing but a `<style>` (or script, link …) shows a muted chip, so its
+ * lines can still take a comment; one that is only comments draws nothing.
  */
-function Link({ href, children }: { href: string; children: ReactNode }) {
-  const link = linkKind(href);
-  switch (link.kind) {
-    case "anchor":
-      return (
-        <a
-          href={`#${link.fragment}`}
-          draggable={false}
-          onMouseDown={(e) => press(e.nativeEvent)}
-          onClick={(e) => {
-            const drag = endsDrag(e.nativeEvent);
-            if (!drag && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) return;
-            e.preventDefault();
-            if (!drag) goToHeading(link.fragment);
-          }}
-        >
-          {children}
-        </a>
-      );
-    case "external":
-      return (
-        <a
-          href={link.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          draggable={false}
-          onMouseDown={(e) => press(e.nativeEvent)}
-          onClick={(e) => endsDrag(e.nativeEvent) && e.preventDefault()}
-        >
-          {children}
-        </a>
-      );
-    case "file":
-      return <a title={link.href}>{children}</a>;
-    case "blocked":
-      return <a>{children}</a>;
+function HtmlBlockView({ block, body, common }: { block: Block; body: Extract<Body, { kind: "html" }>; common: Record<string, unknown> }) {
+  const nodes = useMemo(
+    () => (body.chip ? [] : htmlContent(block.content, body, (o) => lineInBlock(block, o), block.startLine, block.endLine)),
+    [block, body],
+  );
+  if (body.chip) {
+    return (
+      <div className="doc-html-hidden">
+        <span {...common} data-atomic="" className="doc-html-chip" title="Raw HTML roast doesn't apply">
+          {body.chip}
+        </span>
+      </div>
+    );
   }
-}
-
-/** The headings of the doc on screen, by id. */
-function headingsOnPage(): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>("[data-heading]")];
-}
-
-/**
- * Scrolls smoothly to the heading `fragment` names, clear of the sticky
- * header, and puts the fragment in the address bar without a navigation (no
- * reload, no hashchange, nothing re-renders). Unknown fragment: nothing.
- */
-function goToHeading(fragment: string): void {
-  const decoded = decodeFragment(fragment);
-  if (!decoded) return;
-  const headings = headingsOnPage();
-  const id = resolveFragment(decoded, headings.map((h) => h.id));
-  const target = id === null ? undefined : headings.find((h) => h.id === id);
-  if (!target) return;
-  const header = document.querySelector("header");
-  const covered = header && getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().height : 0;
-  const top = target.getBoundingClientRect().top + window.scrollY - covered - 12;
-  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  window.scrollTo({ top: Math.max(0, top), behavior: still ? "auto" : "smooth" });
-  const url = new URL(window.location.href);
-  url.hash = id!;
-  history.replaceState(history.state, "", url);
+  // Only comments, or nothing the sanitiser keeps: no gap in the doc.
+  if (nodes.length === 0) return <div {...common} data-atomic="" hidden />;
+  return (
+    <div {...common} data-atomic="" className="doc-html">
+      {nodes}
+    </div>
+  );
 }
 
 /** A cell's text, as drawn. */
@@ -229,7 +198,15 @@ interface BlockViewProps {
   tableKey: string | null;
 }
 
-function BlockView({ block, body, index, listIndex, fence, headingId, tableKey }: BlockViewProps) {
+function BlockView(props: BlockViewProps) {
+  return (
+    <BlockContext.Provider value={props.block}>
+      <BlockBody {...props} />
+    </BlockContext.Provider>
+  );
+}
+
+function BlockBody({ block, body, index, listIndex, fence, headingId, tableKey }: BlockViewProps) {
   const lines = block.endLine > block.startLine ? `${block.startLine}–${block.endLine}` : `${block.startLine}`;
   const common = { "data-block": index, "data-lines": lines };
   switch (block.type) {
@@ -269,19 +246,29 @@ function BlockView({ block, body, index, listIndex, fence, headingId, tableKey }
             ))}
         </blockquote>
       );
-    case "code":
     case "html":
-    case "frontmatter":
-      return (
+      return body.kind === "html" ? <HtmlBlockView block={block} body={body} common={common} /> : null;
+    case "code":
+    case "frontmatter": {
+      const code = (
         <div className={`doc-code doc-${block.type}`}>
           {(block.language || block.type !== "code") && (
-            <div className="doc-code-label" aria-hidden="true" data-label={block.type === "code" ? block.language : block.type === "html" ? "html" : "frontmatter"} />
+            <div className="doc-code-label" aria-hidden="true" data-label={block.type === "code" ? block.language : "frontmatter"} />
           )}
           <pre {...common}>
             <code>{fence ? <FenceLines lines={fence} /> : body.kind === "pre" ? body.text : null}</code>
           </pre>
         </div>
       );
+      if (block.type === "code" && block.language?.toLowerCase() === "mermaid") {
+        return (
+          <MermaidBlock source={block.content} startLine={block.startLine} endLine={block.endLine}>
+            {code}
+          </MermaidBlock>
+        );
+      }
+      return code;
+    }
     case "table":
       return body.kind === "table" ? (
         <div {...{ "data-lines": lines }}>

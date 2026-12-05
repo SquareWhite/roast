@@ -3,8 +3,16 @@
 // `text` is what the tab draws inside the `[data-block]` elements, block after
 // block, with nothing between them. Selections, highlights and re-anchoring all
 // work in offsets into `text`; `lines[k]` is the source line of `text[k]`.
+//
+// Two exceptions. Figures (images, diagrams) draw no text and add none.
+// A raw HTML block is atomic (`kind: "html"`): the tab draws it sanitised, so
+// its text here is an approximation (htmlBlock.ts), and the tab never maps a
+// point inside it to anything but the block's start or end (dom.ts). Its first
+// character sits on the block's first line and its last on the last line, so
+// any selection that touches it covers the block's lines.
 
 import { computeListIndices, parseMarkdownToBlocks, type Block } from "./markdown.ts";
+import { htmlBlockInfo, type HtmlBlockInfo } from "./htmlBlock.ts";
 import { parseInline, walkLeaves, type Inline } from "./inline.ts";
 
 export type Align = "left" | "center" | "right" | null;
@@ -13,6 +21,7 @@ export type Body =
   | { kind: "inline"; inlines: Inline[] }
   | { kind: "paras"; paras: Inline[][] }
   | { kind: "pre"; text: string }
+  | ({ kind: "html" } & HtmlBlockInfo)
   | { kind: "table"; head: Inline[][]; rows: Inline[][][]; align: Align[] }
   | { kind: "none" };
 
@@ -105,8 +114,9 @@ export function bodyFor(block: Block): Body {
       return quoteBody(block.content);
     case "table":
       return tableBody(block.content);
-    case "code":
     case "html":
+      return { kind: "html", ...htmlBlockInfo(block.content) };
+    case "code":
     case "frontmatter":
       return { kind: "pre", text: block.content };
     case "hr":
@@ -129,7 +139,8 @@ export function walkBody(body: Body, leaf: (text: string, src: number, startsPar
     case "paras":
       return body.paras.forEach(run);
     case "pre":
-      return leaf(body.text, 0, true);
+    case "html":
+      return body.text ? leaf(body.text, 0, true) : undefined;
     case "table":
       for (const cell of body.head) run(cell);
       for (const row of body.rows) for (const cell of row) run(cell);
@@ -161,11 +172,17 @@ export function buildDocModel(markdown: string, blocks: Block[] = parseMarkdownT
     starts.push(text.length);
     if (text.length > 0) breaks.add(text.length);
     let added = "";
-    walkBody(bodies[i]!, (piece, src, startsPart) => {
-      if (startsPart && added.length > 0) breaks.add(text.length + added.length);
-      for (let k = 0; k < piece.length; k++) lines.push(lineAt[Math.min(src + k, lineAt.length - 1)]!);
-      added += piece;
-    });
+    const body = bodies[i]!;
+    if (body.kind === "html") {
+      added = body.text;
+      for (let k = 0; k < added.length; k++) lines.push(k === added.length - 1 && k > 0 ? block.endLine : block.startLine);
+    } else {
+      walkBody(body, (piece, src, startsPart) => {
+        if (startsPart && added.length > 0) breaks.add(text.length + added.length);
+        for (let k = 0; k < piece.length; k++) lines.push(lineAt[Math.min(src + k, lineAt.length - 1)]!);
+        added += piece;
+      });
+    }
     text += added;
     lengths.push(added.length);
   });
@@ -190,6 +207,13 @@ export function displayText(model: DocModel, start: number, end: number): string
     out += model.text[k];
   }
   return out.replace(/\s+/g, " ").trim();
+}
+
+/** Source line of offset `offset` in `block.content`. */
+export function lineInBlock(block: Block, offset: number): number {
+  let line = block.contentStartLine;
+  for (let k = 0; k < offset && k < block.content.length; k++) if (block.content[k] === "\n") line++;
+  return line;
 }
 
 /** Index of the block holding offset `offset` (the last block starting at or before it). */

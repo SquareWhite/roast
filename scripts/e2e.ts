@@ -4,6 +4,8 @@
 //   ROAST_E2E_SHOTS=<dir> npm run e2e   also saves screenshots into <dir> (a temp
 //                                       folder: screenshots are never committed)
 //   CHROME_PATH=<binary> npm run e2e    use another Chrome/Chromium binary
+//   ROAST_E2E_ONLY=rendering,figures npm run e2e  only these markdown steps (images,
+//                                       raw HTML and mermaid; figure marking)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -24,6 +26,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -399,6 +402,7 @@ async function attach(wsUrl: string): Promise<Cdp> {
   await tab.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   await tab.send("Emulation.setDeviceMetricsOverride", { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
   tab.on("Runtime.exceptionThrown", (p) => pageErrors.push(p.exceptionDetails?.exception?.description ?? p.exceptionDetails?.text ?? "exception"));
+  tab.on("Network.requestWillBeSent", (p) => requested.push(String(p.request?.url ?? "")));
   tab.on("Network.responseReceived", (p) => {
     const { url, status } = p.response as { url: string; status: number };
     if (url.includes("/api/") && status >= 400 && status !== 503) apiErrors.push(`${status} ${p.response.url}`);
@@ -413,6 +417,8 @@ async function openTab(url: string): Promise<{ tab: Cdp; id: string }> {
 }
 const pageErrors: string[] = [];
 const apiErrors: string[] = [];
+/** Every URL the tabs requested. */
+const requested: string[] = [];
 
 async function js<T = any>(expression: string): Promise<T> {
   const r = await cdp.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
@@ -638,6 +644,14 @@ async function main(): Promise<void> {
   fs.writeFileSync(path.join(workDir, "doc.md"), DOC);
   reviewPort = await freePort();
   await launchChrome();
+  const only = process.env.ROAST_E2E_ONLY?.split(",");
+  if (only) {
+    if (only.includes("rendering")) await markdownRendering();
+    if (only.includes("figures")) await markdownFigures();
+    equal("no 4xx from the API", apiErrors, []);
+    equal("no page exceptions", pageErrors, []);
+    return;
+  }
   const NEXT_ROUND = `Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast doc.md\` again.`;
   const pageId = () => js<number>(`performance.timeOrigin`);
 
@@ -993,6 +1007,8 @@ ${NEXT_ROUND}`,
   await diffReview();
   await markdownLinks();
   await markdownTables();
+  await markdownRendering();
+  await markdownFigures();
 
   step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
@@ -1655,6 +1671,240 @@ async function markdownTables(): Promise<void> {
   reviewFile = "doc.md";
 }
 
+// ---------------------------------------------------------------- figures and raw HTML in a markdown review
+
+const ROUTE_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="120" viewBox="0 0 400 120"><rect width="400" height="120" fill="#2f6f8f"/><script>parent.__pwned = 9</script></svg>`;
+const RENDER_DOC = (remote: string) => `# Canal Map
+
+The lanterns follow the towpath from the lock to the tram stop.
+
+<style>
+@media screen {
+  body { color: rgb(255, 0, 0); }
+
+  article { display: none; }
+}
+</style>
+
+<img src="diagrams/route.svg" alt="Route along the canal" width="100%">
+
+![Paper lantern](pics/lantern.png)
+
+Press <kbd>Ctrl</kbd> to light H<sub>2</sub>O lanterns.<br>Then wait.
+
+![Lock gate photo](${remote})
+
+<div align="center">
+  <p>Volunteers meet at the <b>lock gate</b>.</p>
+  <img src="data:image/png;base64,AAAA" alt="broken" onerror="window.__pwned = 1">
+  <a href="javascript:window.__pwned = 2" onclick="window.__pwned = 4">bad link</a>
+  <script>window.__pwned = 3</script>
+  <iframe src="https://example.invalid/"></iframe>
+</div>
+
+<!-- a note the reader never sees -->
+
+\`\`\`mermaid
+flowchart LR
+  Lock --> Bridge --> TramStop
+\`\`\`
+
+\`\`\`mermaid
+flowchart LR
+  this is not -->> valid ((
+\`\`\`
+
+Rain may delay the walk past the bridge.
+`;
+
+/** Screenshots `<name>-light` and `-dark` with `selector` at the top of the view, when ROAST_E2E_SHOTS is set. */
+async function renderShots(name: string, selector: string): Promise<void> {
+  if (!SHOTS) return;
+  for (const value of ["light", "dark"]) {
+    await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+    await js(`document.querySelector(${JSON.stringify(`article.doc ${selector}`)})?.scrollIntoView({ block: "start" }); window.scrollBy(0, -90)`);
+    await sleep(700); // a diagram redraws in the new theme
+    await shotHere(`${name}-${value}`);
+  }
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+}
+
+/** 1-based line of the first line holding `needle`. */
+const lineOf = (doc: string, needle: string) => doc.split("\n").findIndex((l) => l.includes(needle)) + 1;
+
+/** Drags from the first character of `from` to the last of `to` (text anywhere in the doc, in order). */
+async function dragAcross(from: string, to: string): Promise<void> {
+  await settle();
+  const at = await js<{ x1: number; y1: number; x2: number; y2: number } | null>(
+    fn(
+      `(from, to) => {
+        const root = document.querySelector("article.doc");
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        let text = "";
+        for (let n; (n = walker.nextNode()); ) { nodes.push({ n, s: text.length }); text += n.data; }
+        const a = text.indexOf(from);
+        const b = text.indexOf(to, a) + to.length - 1;
+        if (a < 0 || b < a) return null;
+        const rect = (o) => {
+          const hit = nodes.find(({ n, s }) => s <= o && o < s + n.data.length);
+          const r = document.createRange();
+          r.setStart(hit.n, o - hit.s);
+          r.setEnd(hit.n, o - hit.s + 1);
+          return r.getBoundingClientRect();
+        };
+        nodes.find(({ n, s }) => s <= a && a < s + n.data.length).n.parentElement.scrollIntoView({ block: "start" });
+        window.scrollBy(0, -140);
+        const ra = rect(a), rb = rect(b);
+        return { x1: ra.left + 1, y1: ra.top + ra.height / 2, x2: rb.right - 1, y2: rb.top + rb.height / 2 };
+      }`,
+      from,
+      to,
+    ),
+  );
+  if (!at) throw new Error(`can't find "${from}" … "${to}"`);
+  await mouse("mouseMoved", at.x1, at.y1, { button: "none" });
+  await mouse("mousePressed", at.x1, at.y1, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 8; i++) await mouse("mouseMoved", at.x1 + ((at.x2 - at.x1) * i) / 8, at.y1 + ((at.y2 - at.y1) * i) / 8, { buttons: 1 });
+  await mouse("mouseReleased", at.x2, at.y2, { clickCount: 1, buttons: 0 });
+}
+
+/** Comments on the current selection and returns the stored anchor of the new thread. */
+async function commentOnSelection(text: string): Promise<StoredThread["anchor"]> {
+  const before = stored().threads.length;
+  await clickButton("Comment");
+  await type(text);
+  await clickButton("Add draft");
+  await waitFor("the comment stored", async () => stored().threads.length === before + 1 && (await queuedCount()) === 0);
+  await js(`window.getSelection().removeAllRanges()`);
+  return stored().threads.at(-1)!.anchor;
+}
+
+/**
+ * Images (local by path and `<img>`, remote behind a button), raw HTML
+ * (sanitised, `<style>` never applied), inline HTML and mermaid diagrams
+ * render; text selections still store the right lines around and across them.
+ */
+async function markdownRendering(): Promise<void> {
+  step("12e. Rendering: images, raw HTML and mermaid: images, a remote image on request, sanitised HTML, mermaid; selections keep their lines");
+  let remoteHits = 0;
+  const remote = http.createServer((req, res) => {
+    remoteHits++;
+    const png = makePng(8, 8, () => [200, 120, 20]);
+    res.writeHead(200, { "content-type": "image/png", "content-length": png.length });
+    res.end(png);
+  });
+  await new Promise<void>((r) => remote.listen(0, "127.0.0.1", r));
+  cleanups.push(() => new Promise<void>((r) => remote.close(() => r())));
+  const remoteUrl = `http://127.0.0.1:${(remote.address() as net.AddressInfo).port}/lock-gate.png`;
+  const doc = RENDER_DOC(remoteUrl);
+
+  check("no mermaid chunk loaded for docs without a diagram", !requested.some((u) => /mermaid/i.test(u)), requested.filter((u) => /mermaid/i.test(u)));
+  reviewFile = "rendering.md";
+  fs.writeFileSync(path.join(workDir, reviewFile), doc);
+  fs.mkdirSync(path.join(workDir, "diagrams"));
+  fs.writeFileSync(path.join(workDir, "diagrams", "route.svg"), ROUTE_SVG);
+  fs.mkdirSync(path.join(workDir, "pics"));
+  fs.writeFileSync(path.join(workDir, "pics", "lantern.png"), makePng(60, 40, () => [30, 140, 60]));
+  const run = await startRoast([], reviewFile);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitFor("the rendering doc", () => js<boolean>(`!!document.querySelector("article.doc h1") && document.querySelector("article.doc h1").textContent === "Canal Map"`));
+  await waitFor("the images", () =>
+    js<boolean>(`[...document.querySelectorAll("article.doc .doc-figure-image img")].filter((i) => i.complete && i.naturalWidth > 0).length >= 2`),
+  );
+
+  // Raw HTML: sanitised, never applied or run.
+  equal("the <style> block shows as a quiet chip", await js(`document.querySelector("article.doc .doc-html-chip")?.textContent`), "style block, hidden");
+  check("its CSS isn't applied", await js<boolean>(`getComputedStyle(document.querySelector("article.doc")).display !== "none" && getComputedStyle(document.body).color !== "rgb(255, 0, 0)"`));
+  // A drawn diagram keeps Mermaid's own stylesheet, scoped to its svg: not the doc's.
+  equal(
+    "no style, script, iframe, link or meta from the doc reaches the page",
+    await js(`[...document.querySelectorAll("article.doc style, article.doc script, article.doc iframe, article.doc link, article.doc meta")].filter((el) => !el.closest('[data-figure-kind="diagram"] svg')).length`),
+    0,
+  );
+  check("no event handler or javascript: link survives", await js<boolean>(`![...document.querySelectorAll("article.doc *")].some((el) => [...el.attributes].some((a) => a.name.startsWith("on") || /^\\s*javascript:/i.test(a.value)))`));
+  equal("nothing the doc wrote ran", await js(`window.__pwned ?? null`), null);
+  check(
+    "the HTML block's text renders",
+    await js<boolean>(`[...document.querySelectorAll("article.doc .doc-html")].some((b) => b.innerText.includes("Volunteers meet at the lock gate."))`),
+  );
+  check("the comment is hidden", !(await bodyText()).includes("a note the reader never sees"));
+  equal("inline HTML renders", await js(`(() => { const p = document.querySelector("article.doc kbd")?.closest("p"); return p && [p.querySelector("kbd").textContent, p.querySelector("sub").textContent, !!p.querySelector("br")]; })()`), ["Ctrl", "2", true]);
+
+  // Images.
+  const figure = (src: string) =>
+    js<{ kind: string; start: string; end: string; tab: number; loaded: boolean; width: number; column: number } | null>(
+      fn(
+        `(src) => {
+          const f = [...document.querySelectorAll("article.doc [data-figure-src]")].find((el) => el.dataset.figureSrc === src);
+          if (!f) return null;
+          const img = f.querySelector("img");
+          return { kind: f.dataset.figureKind, start: f.dataset.startLine, end: f.dataset.endLine, tab: f.tabIndex, loaded: !!img && img.complete && img.naturalWidth > 0, width: Math.round(f.getBoundingClientRect().width), column: Math.round(document.querySelector("article.doc").getBoundingClientRect().width) };
+        }`,
+        src,
+      ),
+    );
+  const svg = await figure("diagrams/route.svg");
+  const svgLine = String(lineOf(doc, "diagrams/route.svg"));
+  equal("an <img> renders from the doc's folder, with its figure attributes", svg && [svg.kind, svg.start, svg.end, svg.tab, svg.loaded], ["image", svgLine, svgLine, 0, true]);
+  check("width=100% fills the column", !!svg && Math.abs(svg.width - svg.column) <= 2, svg);
+  const png = await figure("pics/lantern.png");
+  const pngLine = String(lineOf(doc, "pics/lantern.png"));
+  equal("![alt](path) renders as an image", png && [png.kind, png.start, png.end, png.loaded], ["image", pngLine, pngLine, true]);
+  const headers = await js<{ type: string; csp: string }>(`fetch("/api/asset?src=" + encodeURIComponent("diagrams/route.svg")).then((r) => ({ type: r.headers.get("content-type"), csp: r.headers.get("content-security-policy") }))`);
+  check("the SVG is served with a script-blocking policy", headers.type === "image/svg+xml" && /sandbox/.test(headers.csp) && /default-src 'none'/.test(headers.csp), headers);
+
+  const pending = await figure(remoteUrl);
+  equal("a remote image waits behind a button, not yet a figure", pending && [pending.kind ?? null, pending.loaded, remoteHits], [null, false, 0]);
+  check("the placeholder names the image", await js<boolean>(fn(`(src) => [...document.querySelectorAll("[data-figure-pending]")].some((f) => f.dataset.figureSrc === src && f.dataset.alt === "Lock gate photo")`, remoteUrl)));
+  await renderShots("render-images", `[data-figure-src="diagrams/route.svg"]`);
+  await clickLabelled("Load image", `[data-figure-pending] .doc-figure-load`);
+  await waitFor("the remote image", async () => (await figure(remoteUrl))?.loaded);
+  equal("Load image fetches it, once", remoteHits, 1);
+
+  // Mermaid.
+  await waitFor("the diagram", () => js<boolean>(`!!document.querySelector('article.doc [data-figure-kind="diagram"] svg')`), 30000);
+  check("the mermaid runtime came as its own chunk", requested.some((u) => /mermaid/i.test(u)));
+  const fence = [lineOf(doc, "```mermaid"), lineOf(doc, "Lock --> Bridge") + 1].map(String);
+  equal(
+    "the diagram renders, with its figure attributes",
+    await js(`(() => { const f = document.querySelector('article.doc [data-figure-kind="diagram"]'); return [f.dataset.startLine, f.dataset.endLine, f.tabIndex, f.textContent.includes("Bridge")]; })()`),
+    [...fence, 0, true],
+  );
+  check("its source starts hidden", await js<boolean>(`(() => { const d = document.querySelector('article.doc [data-figure-kind="diagram"]').closest(".doc-diagram"); return d.querySelector("pre").getClientRects().length === 0; })()`));
+  const broken = await js<{ note: string; code: boolean } | null>(`(() => { const e = document.querySelector("article.doc .doc-diagram-error"); return e && { note: e.textContent, code: e.closest(".doc-diagram").querySelector("pre").getClientRects().length > 0 }; })()`);
+  check("a diagram that doesn't parse shows its code with a note", !!broken && broken.code && broken.note.startsWith("Couldn't draw this diagram"), broken);
+  await renderShots("render-diagram", `[data-figure-kind="diagram"]`);
+
+  // Selections keep their lines around and across figures and HTML.
+  await selectPassage("Rain may delay the walk");
+  let anchor = await commentOnSelection("Name the backup date.");
+  const rainLine = lineOf(doc, "Rain may delay");
+  equal("a selection after the figures stores its line", [anchor?.quote, anchor?.startLine, anchor?.endLine], ["Rain may delay the walk", rainLine, rainLine]);
+
+  await dragAcross("towpath", "Then wait");
+  anchor = await commentOnSelection("Too much between these.");
+  equal("a selection across the style block and images spans their lines", [anchor?.startLine, anchor?.endLine], [lineOf(doc, "towpath"), lineOf(doc, "Then wait")]);
+  check("its quote reads the text around them", !!anchor?.quote.startsWith("towpath from the lock") && anchor.quote.endsWith("Then wait"), anchor?.quote);
+
+  await selectPassage("lock gate");
+  anchor = await commentOnSelection("Which gate?");
+  const div = [lineOf(doc, '<div align="center">'), lineOf(doc, "</div>")];
+  equal("a selection inside an HTML block takes the whole block's lines", [anchor?.startLine, anchor?.endLine], div);
+
+  await clickButton("Source");
+  await waitFor("the diagram's source", () => js<boolean>(`document.querySelector('article.doc [data-figure-kind="diagram"]').closest(".doc-diagram").querySelector("pre").getClientRects().length > 0`));
+  await selectPassage("Lock --> Bridge");
+  anchor = await commentOnSelection("Add the footbridge.");
+  const srcLine = lineOf(doc, "Lock --> Bridge");
+  equal("a selection in a diagram's source stores its line", [anchor?.quote, anchor?.startLine, anchor?.endLine], ["Lock --> Bridge", srcLine, srcLine]);
+  await renderShots("render-source", `[data-figure-kind="diagram"]`);
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
+}
+
 // ---------------------------------------------------------------- PDF and image reviews
 
 /** A minimal PDF, written by hand: one content stream per page, Helvetica, US Letter (612 x 792 pt). */
@@ -2220,6 +2470,202 @@ async function hiddenTab(): Promise<void> {
   await ended(run, "SIGTERM");
   equal("no 4xx from the API (throttled Chrome)", apiErrors, []);
   equal("no page exceptions (throttled Chrome)", pageErrors, []);
+}
+
+// ---------------------------------------------------------------- figures in a markdown review
+
+const FIGURES_DOC = `# Kiln Layout
+
+The kiln room, from above.
+
+![Kiln room plan](kiln.png)
+
+The firing flow:
+
+\`\`\`mermaid
+graph LR
+  A[Load] --> B[Fire]
+\`\`\`
+
+Vents open at the end of each firing.
+`;
+// The agent's edit: a paragraph under the title pushes both figures down two lines.
+const FIGURES_DOC_V2 = FIGURES_DOC.replace("# Kiln Layout\n\n", "# Kiln Layout\n\nA plan for the shared studio kiln.\n\n");
+/** Left half red, right half blue. */
+const KILN_PNG = makePng(240, 160, (x) => (x < 120 ? [210, 30, 30] : [30, 60, 210]));
+
+/**
+ * The figures as the renderer draws them (data-figure-kind and friends). When
+ * this build's renderer doesn't draw figures yet, a stand-in with the same
+ * marks goes at the end of the doc: an image (the PNG, inline) and a diagram
+ * (an inline SVG, blue box on the left, with a CSS variable and a
+ * foreignObject like mermaid's labels). Returns whether it's the stand-in.
+ */
+async function figuresOnPage(lines: { image: [number, number]; diagram: [number, number] }): Promise<boolean> {
+  const mocked = await js<boolean>(
+    fn(
+      `(png, lines) => {
+        const doc = document.querySelector("article.doc");
+        let mock = doc.querySelector("[data-e2e-figures]");
+        const real = doc.querySelector("[data-figure-kind]:not([data-e2e-figures] *)");
+        if (real) return false;
+        if (!mock) {
+          mock = document.createElement("div");
+          mock.setAttribute("data-e2e-figures", "");
+          mock.innerHTML =
+            '<p data-figure-kind="image" data-figure-src="kiln.png" tabindex="0" style="display:inline-block"><img alt="Kiln room plan" src="data:image/png;base64,' + png + '" width="240" height="160"></p>' +
+            '<div data-figure-kind="diagram" tabindex="0" style="display:inline-block"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120" width="300" height="120">' +
+            '<rect x="10" y="20" width="120" height="80" rx="6" style="fill: rgb(30, 60, 210)"/>' +
+            '<rect x="170" y="20" width="120" height="80" rx="6" style="fill: rgb(30, 160, 60)"/>' +
+            '<text x="70" y="112" text-anchor="middle" style="fill: var(--foreground); font-size: 10px">Load</text>' +
+            '<foreignObject x="170" y="100" width="120" height="20"><div xmlns="http://www.w3.org/1999/xhtml" style="font: 10px sans-serif; text-align: center">Fire</div></foreignObject>' +
+            '</svg></div>';
+          doc.append(mock);
+        }
+        const [img, dia] = mock.children;
+        img.dataset.startLine = lines.image[0]; img.dataset.endLine = lines.image[1];
+        dia.dataset.startLine = lines.diagram[0]; dia.dataset.endLine = lines.diagram[1];
+        return true;
+      }`,
+      KILN_PNG.toString("base64"),
+      lines,
+    ),
+  );
+  await waitFor("the figures drawn", () =>
+    js<boolean>(`!!document.querySelector('[data-figure-kind="image"] img')?.complete && !!document.querySelector('[data-figure-kind="diagram"] svg')`),
+  );
+  return mocked;
+}
+
+/** Clicks a figure in the doc, and waits for it enlarged and ready to draw on. */
+async function openFigure(kind: "image" | "diagram"): Promise<void> {
+  await js(`document.querySelector('[data-figure-kind="${kind}"]').scrollIntoView({ block: "center" })`);
+  await settle();
+  const at = await js<{ x: number; y: number }>(
+    `(() => { const r = document.querySelector('[data-figure-kind="${kind}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+  );
+  await clickAt(at.x, at.y);
+  await waitFor("the figure enlarged", () => js<boolean>(`!!document.querySelector('[data-figure-lightbox] [data-page="1"] img[data-render]')?.complete`));
+  await settle();
+}
+
+async function closeFigure(): Promise<void> {
+  await pressKey("Escape");
+  await waitFor("the figure closed", () => js<boolean>(`!document.querySelector("[data-figure-lightbox]")`));
+}
+
+async function markdownFigures(): Promise<void> {
+  step("12d. Figures in markdown: click one, it opens enlarged; mark an area, comment; the output names the figure and its picture; threads follow their figure");
+  const file = "figures.md";
+  reviewFile = file;
+  fs.writeFileSync(path.join(workDir, file), FIGURES_DOC);
+  fs.writeFileSync(path.join(workDir, "kiln.png"), KILN_PNG);
+  let run = await startRoast([], file);
+  await waitText("the figures doc", "Kiln Layout");
+  const mocked = await figuresOnPage({ image: [5, 5], diagram: [9, 12] });
+  if (mocked) process.stdout.write("  (this build draws no figures yet: a stand-in with the renderer's marks is used)\n");
+  check("a figure is focusable and says it opens", await js<boolean>(`document.querySelector('[data-figure-kind="image"]').tabIndex === 0 && getComputedStyle(document.querySelector('[data-figure-kind="image"]')).cursor === "zoom-in"`));
+
+  // The image: a box on its red half.
+  await openFigure("image");
+  check("the toolbar has the marking tools, no text tool", await js<boolean>(`!!document.querySelector('[data-figure-lightbox] [aria-label="Box"][aria-checked="true"]') && !!document.querySelector('[data-figure-lightbox] [aria-label="Pen"]') && !document.querySelector('[data-figure-lightbox] [aria-label="Select text"]')`));
+  const fits = await js<{ w: number; h: number; vw: number; vh: number }>(
+    `(() => { const r = document.querySelector('[data-figure-lightbox] [data-page="1"]').getBoundingClientRect(); return { w: r.width, h: r.height, vw: innerWidth, vh: innerHeight }; })()`,
+  );
+  check("the image is enlarged, and fits the screen", fits.w > 240 && fits.h <= fits.vh, fits);
+  await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
+  await type("Label the shelves.");
+  await clickButton("Add draft");
+  await waitFor("the image thread stored", async () => pagedThreads(file).length === 1 && (await queuedCount()) === 0);
+  const img = pagedThreads(file)[0]! as PagedThread & { anchor: { figure?: { kind: string; src?: string } } };
+  equal("the image thread's anchor: alt text, the figure's lines, the figure", [img.anchor.quote, img.anchor.startLine, img.anchor.endLine, img.anchor.figure], ["Kiln room plan", 5, 5, { kind: "image", src: "kiln.png" }]);
+  check("…and a marked area", typeof img.anchor.rect?.x === "number" && img.anchor.rect!.x! < 0.2);
+  const imgPic = path.join(workDir, img.anchor.picture ?? "-");
+  check("the picture is a PNG", fs.existsSync(imgPic) && isPng(fs.readFileSync(imgPic)));
+  const ip = await pictureCentre(imgPic);
+  check("the picture shows the red half, from the image's own pixels", ip.rgb[0]! > 180 && ip.rgb[1]! < 60 && ip.w < 120, ip);
+  check("the thread is listed beside the figure", await js<boolean>(`!!document.querySelector('[data-figure-threads-list] article[data-thread="${img.id}"]')`));
+  check("its marks are drawn on the figure", await js<boolean>(`!!document.querySelector('[data-figure-lightbox] [data-region="${img.id}"]')`));
+  await themedShots("figure-1-lightbox-wide");
+  await closeFigure();
+  equal("the figure's badge counts its thread", await js<string>(`document.querySelector('[data-figure-kind="image"]').dataset.figureThreads ?? ""`), "1");
+  equal("the panel names the figure", (await cards()).find((c) => c.text.includes("Label the shelves"))?.lines, "line 5 · image kiln.png · marked area");
+  equal("no text highlight for a figure thread", (await layer("roast-thread")).length + (await layer("roast-focus")).length, 0);
+  // Picking it in the list rings its figure.
+  const card = await js<{ x: number; y: number }>(`(() => { const r = document.querySelector('article[data-thread="${img.id}"] blockquote').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await clickAt(card.x, card.y);
+  await waitFor("the figure ringed", () => js<boolean>(`document.querySelector('[data-figure-kind="image"]').dataset.figureState === "focus"`));
+  await js(`document.querySelector('[data-figure-kind="image"]').scrollIntoView({ block: "center" })`);
+  await themedShots("figure-0-doc-badge");
+
+  // The diagram, opened with the keyboard: a box on its blue box.
+  await js(`document.querySelector('[data-figure-kind="diagram"]').focus()`);
+  await pressKey("Enter");
+  await waitFor("the diagram enlarged", () => js<boolean>(`!!document.querySelector('[data-figure-lightbox] [data-page="1"] img[data-render]')?.complete`));
+  await settle();
+  check("a diagram is drawn sharp: its picture has more pixels than on the page", await js<boolean>(`document.querySelector('[data-figure-lightbox] img[data-render]').naturalWidth >= document.querySelector('[data-figure-kind="diagram"] svg').getBoundingClientRect().width * 2`));
+  await themedShots("figure-1b-diagram");
+  await dragOnPage(1, [0.08, 0.3], [0.38, 0.7]);
+  await type("Does loading come first?");
+  // Escape in the comment box cancels the box, not the figure; a second Escape in a new box, same.
+  await pressKey("Escape");
+  await waitFor("the comment box gone", () => js<boolean>(`!document.querySelector("[data-figure-lightbox] [data-popover]")`));
+  await sleep(300);
+  check("Escape in the box drops the comment, the figure stays open", await js<boolean>(`!!document.querySelector('[data-figure-lightbox][data-state="open"]')`));
+  await dragOnPage(1, [0.08, 0.3], [0.38, 0.7]);
+  await type("Does loading come first?");
+  await clickButton("Add draft");
+  await waitFor("the diagram thread stored", async () => pagedThreads(file).length === 2 && (await queuedCount()) === 0);
+  const dia = pagedThreads(file)[1]! as PagedThread & { anchor: { figure?: { kind: string } } };
+  equal("the diagram thread's anchor: no quote, the block's lines, a diagram", [dia.anchor.quote, dia.anchor.startLine, dia.anchor.endLine, dia.anchor.figure], ["", 9, 12, { kind: "diagram" }]);
+  const diaPic = path.join(workDir, dia.anchor.picture ?? "-");
+  check("the diagram's picture is a PNG (an SVG drawn to a canvas)", fs.existsSync(diaPic) && isPng(fs.readFileSync(diaPic)), dia.anchor);
+  if (mocked && fs.existsSync(diaPic)) {
+    const dp = await pictureCentre(diaPic);
+    check("the diagram's picture shows its blue box", dp.rgb[2]! > 180 && dp.rgb[0]! < 60, dp);
+  }
+  await closeFigure();
+
+  await clickButton("Submit");
+  const out = await ended(run, "Submit of the figures review");
+  sameText(
+    "figures round output",
+    out.stdout,
+    `Review of ${file}: round 1 submitted, 2 open threads
+
+[${img.id}] line 5, image kiln.png, marked area (picture: .roast/${file}.pictures/${img.id}.png)
+  you: Label the shelves.
+
+[${dia.id}] lines 9-12, diagram, marked area (picture: .roast/${file}.pictures/${dia.id}.png)
+  you: Does loading come first?
+
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast ${file}\` again.`,
+  );
+
+  // The agent edits the doc: both figures move down two lines; their threads follow.
+  roastReply(img.id, "Labelled them.", true, file);
+  fs.writeFileSync(path.join(workDir, file), FIGURES_DOC_V2);
+  run = await startRoast([], file);
+  await waitText("the edited doc", "A plan for the shared studio kiln");
+  await figuresOnPage({ image: [7, 7], diagram: [11, 14] });
+  await waitFor("the threads re-attached to their figures", () => {
+    const [a, b] = pagedThreads(file);
+    return a?.anchor?.startLine === 7 && b?.anchor?.startLine === 11 && b.anchor.endLine === 14 && !a.lost && !b.lost;
+  });
+  check("the picture stays with its thread", pagedThreads(file)[0]!.anchor!.picture === img.anchor.picture);
+  await openFigure("image");
+  check("reopened: the resolved thread's marks are on the figure", await js<boolean>(`document.querySelector('[data-figure-lightbox] [data-region="${img.id}"]')?.dataset.state === "resolved"`));
+  check("reopened: it's listed beside the figure", await js<boolean>(`!!document.querySelector('[data-figure-threads-list] article[data-thread="${img.id}"]')`));
+  await shotHere("figure-2-reopened");
+  await setViewport(390, 844);
+  await waitFor("the threads under the figure", () => js<boolean>(`(() => { const l = document.querySelector("[data-figure-threads-list]"); const p = document.querySelector('[data-figure-lightbox] [data-page="1"]'); return !!l && !!p && l.getBoundingClientRect().top >= p.getBoundingClientRect().bottom; })()`));
+  check("narrow: the figure fits the width", await js<boolean>(`document.querySelector('[data-figure-lightbox] [data-page="1"]').getBoundingClientRect().right <= innerWidth`));
+  await themedShots("figure-3-lightbox-narrow");
+  await setViewport(1400, 1000);
+  await closeFigure();
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
 }
 
 let exitCode = 0;

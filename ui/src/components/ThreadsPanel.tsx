@@ -4,7 +4,7 @@
 // shadcn/ui pieces in ./ui (Badge, Button, Collapsible, Tooltip, Alert Dialog).
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Clock, FileDiff, FileText, MessageSquarePlus, MessagesSquare, Pencil, RotateCcw, Trash2, Unlink, X } from "lucide-react";
+import { Check, ChevronRight, Clock, FileDiff, FileText, Maximize2, MessageSquarePlus, MessagesSquare, Pencil, RotateCcw, Trash2, Unlink, X } from "lucide-react";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
@@ -12,6 +12,7 @@ import { lineLabel, type Span } from "../lib/anchor.ts";
 import { isArrival } from "../lib/arrivals.ts";
 import { useLinger } from "../lib/linger.ts";
 import { diffWhere, groupByFile } from "../lib/diffModel.ts";
+import { figureWhere, isFigureAnchor } from "../lib/figures.ts";
 import { pageLabel } from "../lib/pages.ts";
 import { CommentBox } from "./CommentBox.tsx";
 import { ShowCurrentCode } from "./DiffView.tsx";
@@ -51,6 +52,8 @@ interface Props {
   offline: boolean;
   /** Off in the drawer: its own header names it and counts the threads. */
   heading?: boolean;
+  /** Markdown: opens a figure thread's figure, enlarged. */
+  onOpenFigure?: (id: string) => void;
 }
 
 /** The agent owes this thread a reply: your last message went out and nothing came back yet. */
@@ -83,6 +86,7 @@ function MessageText({ text }: { text: string }) {
 
 function whereLabel(anchor: Anchor, kind: FileKind | undefined, lost = false): string {
   if (kind === "diff") return diffWhere(anchor, lost); // a lost or changed card isn't under its file's heading
+  if (isFigureAnchor(anchor)) return figureWhere(anchor);
   return anchor.page !== undefined ? pageLabel(anchor, kind) : lineLabel(anchor);
 }
 
@@ -227,9 +231,11 @@ export interface ThreadCardProps {
   /** "popover": the card over its passage (narrow screens). Always open, no id, a close button. */
   variant?: "panel" | "popover";
   onClose?: () => void;
+  /** A figure thread: opens its figure, enlarged. */
+  onOpenFigure?: (id: string) => void;
 }
 
-export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose }: ThreadCardProps) {
+export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure }: ThreadCardProps) {
   const [open, setOpen] = useState(false);
   const [replying, setReplying] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -293,6 +299,13 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
             </CollapsibleTrigger>
           )}
           {header}
+          {onOpenFigure && !lost && isFigureAnchor(t.anchor) && (
+            <Tip label="Open the figure">
+              <Button variant="ghost" size="icon-xs" aria-label="Open the figure" onClick={() => onOpenFigure(t.id)} className="-mt-0.5 text-muted-foreground">
+                <Maximize2 className="size-3" />
+              </Button>
+            </Tip>
+          )}
           {resolved && (
             <Badge variant="ok" className="mt-0.5">
               <Check /> {resolvedLabel(t)}
@@ -375,7 +388,7 @@ function SectionHeading({ icon, tone, children }: { icon: ReactNode; tone: "agen
   return <h3 className={cn("flex items-center gap-1.5 px-0.5 text-xs font-semibold [&_svg]:size-3", tone === "agent" ? "text-agent" : "text-muted-foreground")}>{icon}{children}</h3>;
 }
 
-export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline, heading = true }: Props) {
+export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline, heading = true, onOpenFigure }: Props) {
   const [writing, setWriting] = useState(false);
   const whole = threads.filter((t) => t.anchor === null);
   const placed = threads
@@ -386,7 +399,7 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
   const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id) && !changed.includes(t));
   const wholeLabel = kind === "diff" ? "whole review" : "whole file";
   const card = (t: Thread) => (
-    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} />
+    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} onOpenFigure={onOpenFigure} />
   );
 
   return (

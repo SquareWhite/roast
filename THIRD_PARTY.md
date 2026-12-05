@@ -17,6 +17,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/components/ThreadsDrawer.tsx` | `packages/ui/components/AnnotationPanel.tsx` (the mobile panel: backdrop, panel fixed to the right edge, close button), cut down |
 | `ui/src/components/marks/Toolbar.tsx` | `packages/ui/components/ImageAnnotator/Toolbar.tsx` (tool buttons, swatches, undo, icons), cut down; adds box and text tools |
 | `ui/src/components/PagedView.tsx` (stroke input, picture compositing) | `packages/ui/components/ImageAnnotator/Canvas.tsx` and `index.tsx`, adapted onto PDF pages and images |
+| `ui/src/components/FigureLightbox.tsx` | `packages/ui/components/ImageAnnotator/index.tsx` (annotate a picture in a full-screen layer: tools above it, a hint under it, Escape to leave), on shadcn/ui's Dialog (Radix); the drawing is PagedView's |
 | `ui/src/components/DiffBits.tsx` | `packages/ui/utils/fileStatusLetter.ts` and `ChangeTypeLetter`/`DiffCounts` in `packages/ui/components/DiffFileTree.tsx` (status letters, +/− counts), `TruncatedPath` in `packages/review-editor/components/FileRowBits.tsx`, `HeaderTotals.tsx` and `BinaryFileNotice.tsx`, cut down and restyled |
 | `ui/src/components/ui/button.tsx` | `packages/ui/components/ui/button.tsx` (13px type, the variant set), on shadcn/ui's Button |
 | `ui/src/components/ui/textarea.tsx` | `packages/ui/components/ui/textarea.tsx` (grows with its text), on shadcn/ui's Textarea |
@@ -29,6 +30,12 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `src/diff/git.ts` | `packages/shared/review-core.ts` (`GIT_COLOR_FREE_ARGS`, `getDefaultBranch`, the `since-base`, `uncommitted` and `staged` cases of `runGitDiff`, `getWorkingTreeDiffFromBase`, untracked-file diffs, `removeTrackedDeletions`, `getEmptyTreeSha`), cut down to plain git |
 | `src/diff/target.ts` (`parsePRUrl`) | `packages/shared/pr-types.ts` (the GitHub branch of `parsePRUrl`) |
 | `src/diff/session.ts` (`prBranches`) | `packages/shared/pr-github.ts` (the `gh pr view --json` call from `fetchGhPR`), cut down to the two branch names |
+| `ui/src/lib/markdown.ts` (`htmlBlockEnd`) | `packages/core/markdown-structure.ts` (`htmlBlockEndAt`: where a raw HTML block ends), cut down to CommonMark's types 1, 2, 6 and 7 |
+| `ui/src/lib/inlineHtml.ts` | `packages/ui/utils/inlineHtmlTags.ts` (`matchInlineHtml`: inline tags drawn, unwrapped or dropped; same-name nesting) and `DROPPED_HTML_BLOCK_TAGS`/`isHtmlTagSpelling` from `packages/core/markdown-structure.ts`; adds `<br>`, `<img>`, `<a href>` and more inline tags |
+| `ui/src/lib/htmlBlock.ts` (dropped tags) | `packages/core/markdown-structure.ts` (`DROPPED_HTML_BLOCK_TAGS`) |
+| `ui/src/lib/sanitize.ts` | `packages/ui/utils/sanitizeHtml.ts` (the DOMPurify allowlist, a private instance), cut down: no markdown pass, no author colours, no media |
+| `ui/src/lib/mermaid.ts` | `packages/ui/utils/mermaid.ts` (lazy runtime, `MERMAID_CONFIG`: strict security, the label pass, `secure` keys) and `packages/ui/utils/diagram-render.ts` (render, leftover clean-up, the svg re-sanitised into a detached fragment), cut down: Mermaid's own light and dark themes |
+| `src/server/asset.ts` (response headers) | `packages/shared/local-image.ts` (`LOCAL_IMAGE_CSP`, nosniff, same-origin resource policy); the path rules are roast's |
 
 ## Bundled libraries
 
@@ -45,6 +52,8 @@ The tab bundles these into `dist/ui/assets/` (and so `plugin/lib/ui/`). `ui/publ
 | [tailwind-merge](https://github.com/dcastil/tailwind-merge), Copyright (c) 2021 Dany Castillo | MIT | Class names (`cn()`): a later Tailwind class wins |
 | [tw-animate-css](https://github.com/Wombosvideo/tw-animate-css), Copyright (c) 2025 Wombosvideo | MIT | Enter and exit animations (CSS only) |
 | [perfect-freehand](https://github.com/steveruizok/perfect-freehand), Copyright (c) 2021 Stephen Ruiz Ltd | MIT | Pen marks on PDF pages and images |
+| [DOMPurify](https://github.com/cure53/DOMPurify), Copyright Cure53 and other contributors | MPL-2.0 OR Apache-2.0 (used under Apache-2.0) | Sanitising raw HTML blocks and drawn diagrams in markdown docs |
+| [Mermaid](https://github.com/mermaid-js/mermaid), Copyright (c) 2014 - 2022 Knut Sveidqvist | MIT | Drawing ```` ```mermaid ```` fences, loaded only when a doc has one (its own chunks in `assets/`). Brings d3 (ISC), d3-sankey (BSD-3-Clause), dagre-d3-es, cytoscape and its layouts, khroma, katex, marked, roughjs, stylis, dayjs, es-toolkit, ts-dedent, @braintree/sanitize-url, @iconify/utils, @upsetjs/venn.js, @mermaid-js/parser (MIT), chevrotain (Apache-2.0) and elkjs (EPL-2.0, source at https://github.com/kieler/elkjs) |
 
 ## highlight.js
 
