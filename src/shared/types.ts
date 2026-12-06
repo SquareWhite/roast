@@ -113,7 +113,9 @@ export interface Message {
   createdAt: string;
   /**
    * "draft": written by you, not yet sent to the agent. Only your messages
-   * without @agent are ever drafts; Submit turns them into "sent".
+   * without @agent are ever drafts; Submit turns them into "sent". So does an
+   * @agent message in the same thread, for your drafts after the agent's last
+   * message there: they go out with it, stamped with its round.
    * "sent": the agent has been given it, or wrote it.
    */
   status: "draft" | "sent";

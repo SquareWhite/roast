@@ -195,14 +195,20 @@ export function inFileOrder(threads: Thread[], where: Where = TEXT_WHERE): Threa
 }
 
 /**
- * True when every one of your messages in the round tagged @agent and each
- * got an agent message after it: the thread only had an @agent exchange.
+ * True when every one of your messages in the round went out with an @agent
+ * message the agent then answered: the thread only had @agent exchanges.
+ * A message went out with one when it's the @agent message itself, or a draft
+ * before it with no agent message between (an @agent message sends those
+ * along). Anything else, say a draft written while the agent was still
+ * answering, went out at Submit: new to the agent.
  */
 function onlyAnsweredQuestions(thread: Thread, round: number): boolean {
   const msgs = thread.messages;
   return msgs.every((m, i) => {
     if (m.author !== "you" || m.round !== round) return true;
-    return m.mentionsAgent && msgs.slice(i + 1).some((later) => later.author === "agent");
+    const rest = msgs.slice(i);
+    const ask = rest.findIndex((later) => later.author === "agent" || (later.mentionsAgent && later.round === round));
+    return ask !== -1 && rest[ask]!.author === "you" && rest.slice(ask + 1).some((later) => later.author === "agent");
   });
 }
 

@@ -180,6 +180,24 @@ function yourMessage(state: ReviewState, text: string): Message {
   return message;
 }
 
+/**
+ * An @agent message takes your run with it: every draft in the thread after
+ * the agent's last message goes out now, stamped with the round in progress,
+ * so the agent reads all you wrote since it last spoke. Drafts before the
+ * agent's last message, and drafts in other threads, wait for Submit.
+ */
+function sendRun(state: ReviewState, thread: Thread): void {
+  let start = 0;
+  thread.messages.forEach((m, i) => {
+    if (m.author === "agent") start = i + 1;
+  });
+  for (const m of thread.messages.slice(start)) {
+    if (m.status !== "draft") continue;
+    m.status = "sent";
+    m.round = state.round;
+  }
+}
+
 export interface YourMessageResult {
   thread: Thread;
   /** The message tags @agent: the agent must answer now. */
@@ -243,12 +261,13 @@ function setThreadState(thread: Thread, next: "open" | "resolved", by: Author): 
   else delete thread.resolvedBy;
 }
 
-/** Your reply. Reopens a resolved thread. */
+/** Your reply. Reopens a resolved thread. With @agent, your drafts since the agent's last message go with it. */
 export function replyToThread(state: ReviewState, threadId: string, text: unknown): YourMessageResult {
   const body = cleanText(text);
   const thread = findThread(state, threadId);
   const message = yourMessage(state, body);
   thread.messages.push(message);
+  if (message.mentionsAgent) sendRun(state, thread);
   setThreadState(thread, "open", "you");
   return { thread, question: message.mentionsAgent };
 }
@@ -296,7 +315,8 @@ function draftOrRefuse(state: ReviewState, messageId: string): { thread: Thread;
 
 /**
  * Edits a draft. An edit that adds @agent sends the message at once, like a
- * new @agent message would (`question: true`).
+ * new @agent message would (`question: true`), and your other drafts in the
+ * thread since the agent's last message with it.
  */
 export function editDraft(state: ReviewState, messageId: string, text: unknown): YourMessageResult {
   const { thread, message } = draftOrRefuse(state, messageId);
@@ -306,6 +326,7 @@ export function editDraft(state: ReviewState, messageId: string, text: unknown):
     message.mentionsAgent = true;
     message.status = "sent";
     message.round = state.round;
+    sendRun(state, thread);
     return { thread, question: true };
   }
   return { thread, question: false };

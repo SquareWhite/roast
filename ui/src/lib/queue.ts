@@ -106,6 +106,15 @@ function message(id: string, text: string, at: string): Message {
   return { id, author: "you", text, createdAt: at, status: ask ? "sent" : "draft", mentionsAgent: ask };
 }
 
+/** An @agent message takes your drafts in the thread since the agent's last message with it (as the server does). */
+function sendRun(t: Thread): void {
+  let start = 0;
+  t.messages.forEach((m, i) => {
+    if (m.author === "agent") start = i + 1;
+  });
+  t.messages = t.messages.map((m, i) => (i >= start && m.status === "draft" ? { ...m, status: "sent" } : m));
+}
+
 /** The review as it will be once the queue has gone through: what the tab shows. */
 export function applyOps(base: ReviewState, ops: readonly Op[]): QueuedView {
   const threads: Thread[] = base.threads.map((t) => ({ ...t, messages: [...t.messages] }));
@@ -130,6 +139,7 @@ export function applyOps(base: ReviewState, ops: readonly Op[]): QueuedView {
         const t = threads.find((x) => x.id === op.threadId);
         if (!t) break;
         t.messages.push(message(op.messageId, op.text, op.at));
+        if (mentionsAgent(op.text)) sendRun(t);
         t.state = "open";
         delete t.resolvedBy;
         pending.add(op.messageId);
@@ -151,10 +161,12 @@ export function applyOps(base: ReviewState, ops: readonly Op[]): QueuedView {
       case "edit": {
         const hit = findMsg(op.messageId);
         if (!hit) break;
-        // An edit that adds @agent sends the draft at once.
+        // An edit that adds @agent sends the draft at once, and your run with it.
         const ask = mentionsAgent(op.text);
         const old = hit.t.messages[hit.k]!;
-        hit.t.messages[hit.k] = { ...old, text: op.text, ...(ask && old.status === "draft" ? { status: "sent", mentionsAgent: true } : {}) };
+        const sends = ask && old.status === "draft";
+        hit.t.messages[hit.k] = { ...old, text: op.text, ...(sends ? { status: "sent", mentionsAgent: true } : {}) };
+        if (sends) sendRun(hit.t);
         pending.add(op.messageId);
         break;
       }

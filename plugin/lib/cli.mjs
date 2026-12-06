@@ -728,7 +728,9 @@ function onlyAnsweredQuestions(thread, round) {
   const msgs = thread.messages;
   return msgs.every((m, i) => {
     if (m.author !== "you" || m.round !== round) return true;
-    return m.mentionsAgent && msgs.slice(i + 1).some((later) => later.author === "agent");
+    const rest = msgs.slice(i);
+    const ask = rest.findIndex((later) => later.author === "agent" || later.mentionsAgent && later.round === round);
+    return ask !== -1 && rest[ask].author === "you" && rest.slice(ask + 1).some((later) => later.author === "agent");
   });
 }
 function fileSubject(displayPath, pagePath) {
@@ -2235,6 +2237,17 @@ function yourMessage(state, text) {
   if (tagged) message.round = state.round;
   return message;
 }
+function sendRun(state, thread) {
+  let start = 0;
+  thread.messages.forEach((m, i) => {
+    if (m.author === "agent") start = i + 1;
+  });
+  for (const m of thread.messages.slice(start)) {
+    if (m.status !== "draft") continue;
+    m.status = "sent";
+    m.round = state.round;
+  }
+}
 function checkCutAnchor(anchor) {
   if (anchor === null) throw new ReviewError(400, "a cut needs a passage: it can't take the whole file");
   if (anchor.rect !== void 0 || anchor.figure !== void 0) throw new ReviewError(400, "a cut takes text, not a marked area or a figure");
@@ -2274,6 +2287,7 @@ function replyToThread(state, threadId, text) {
   const thread = findThread(state, threadId);
   const message = yourMessage(state, body);
   thread.messages.push(message);
+  if (message.mentionsAgent) sendRun(state, thread);
   setThreadState(thread, "open", "you");
   return { thread, question: message.mentionsAgent };
 }
@@ -2317,6 +2331,7 @@ function editDraft(state, messageId, text) {
     message.mentionsAgent = true;
     message.status = "sent";
     message.round = state.round;
+    sendRun(state, thread);
     return { thread, question: true };
   }
   return { thread, question: false };

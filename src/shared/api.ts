@@ -162,7 +162,12 @@ export interface ThreadResponse {
   thread: Thread;
 }
 
-/** POST /api/threads/:id/messages: your reply. Draft or @agent, like above. Also reopens a resolved thread. */
+/**
+ * POST /api/threads/:id/messages: your reply. Draft or @agent, like above.
+ * An @agent reply also sends your drafts in the thread since the agent's last
+ * message: the agent gets your whole run, and the returned thread shows them sent.
+ * Also reopens a resolved thread.
+ */
 export interface ReplyRequest {
   text: string;
 }
@@ -211,7 +216,8 @@ export function isClearable(t: Thread): boolean {
 
 /**
  * PATCH /api/messages/:id: edit a draft. An edit that adds @agent sends the
- * message at once and ends the wait, like a new @agent message.
+ * message at once and ends the wait, like a new @agent message (your other
+ * drafts in the thread since the agent's last message go with it).
  * DELETE /api/messages/:id: delete a draft (a thread left with no messages is deleted).
  */
 export interface EditMessageRequest {

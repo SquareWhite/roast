@@ -367,3 +367,26 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
 Next: reply with \`roast reply c_0b05 "..."\`, then run \`roast url http://localhost:3000/settings\` to keep waiting.`,
   );
 });
+
+test("round output: drafts sent along with an @agent message count as already answered", () => {
+  const s = state(
+    [
+      // a draft, then a bare @agent that took it along, then the answer
+      thread("c_1111", { quote: "a", startLine: 1, endLine: 1 }, [
+        msg("you", "A long point about a.", 2),
+        msg("you", "@agent", 2),
+        msg("agent", "Answered.", 2),
+      ]),
+      // an untagged message before the agent's message, with no @agent after it: went out at Submit
+      thread("c_2222", { quote: "b", startLine: 2, endLine: 2 }, [
+        msg("you", "Old ask.", 1),
+        msg("you", "Written while the agent replied.", 2),
+        msg("agent", "Reply to the old ask.", 2),
+      ]),
+    ],
+    3,
+  );
+  const out = formatRound(s, 2, "spec.md");
+  assert.match(out, /\[c_1111\] line 1: "a" \(already answered\)/);
+  assert.match(out, /\[c_2222\] line 2: "b"\n/);
+});

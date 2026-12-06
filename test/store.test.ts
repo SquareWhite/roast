@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { findStateFiles } from "../src/store/find.ts";
+import { formatQuestion, formatRound } from "../src/output/format.ts";
 import { addAgentReply, createThread, deleteDraft, editDraft, replyToThread, ReviewError, submit, updateThread } from "../src/store/review.ts";
 import {
   loadState,
@@ -207,4 +208,78 @@ test("findStateFiles skips node_modules, .git and dot-folders, and stops at dept
   writeFile(dir, "1/2/3/4/5/6/7/.roast/too-deep.md.json", "{}");
   writeFile(dir, ".roast/.a.md.json.123.tmp", "{}");
   assert.deepEqual(findStateFiles(dir), keep.sort());
+});
+
+// An @agent message takes your run with it: the drafts in that thread since
+// the agent's last message go out together, so the agent reads them all.
+test("@agent reply sends your drafts since the agent last spoke, and the question shows them", () => {
+  const s = newState("/x/spec.md");
+  const { thread } = createThread(s, { quote: "p95", startLine: 17, endLine: 17 }, "A long reply:\nthe target looks made up.");
+  replyToThread(s, thread.id, "And the appendix disagrees.");
+  const other = createThread(s, null, "elsewhere, a draft");
+  const res = replyToThread(s, thread.id, "@agent");
+  assert.equal(res.question, true);
+  assert.deepEqual(
+    thread.messages.map((m) => [m.status, m.round]),
+    [["sent", 1], ["sent", 1], ["sent", 1]],
+  );
+  assert.equal(other.thread.messages[0]!.status, "draft", "drafts in other threads wait for Submit");
+  assert.equal(
+    formatQuestion(thread, "spec.md"),
+    `Question on spec.md: answer now, don't edit the file
+
+[${thread.id}] line 17: "p95"
+  you: A long reply:
+       the target looks made up.
+  you: And the appendix disagrees.
+  you: @agent
+
+Next: reply with \`roast reply ${thread.id} "..."\`, then run \`roast spec.md\` to keep waiting.`,
+  );
+});
+
+test("@agent leaves drafts before the agent's last message as drafts", () => {
+  const s = newState("/x/spec.md");
+  const { thread } = createThread(s, null, "first");
+  submit(s); // round 1 closes; round 2 now
+  const early = replyToThread(s, thread.id, "written while the agent replied").thread.messages.at(-1)!;
+  addAgentReply(s, thread.id, "answer to round 1");
+  const late = replyToThread(s, thread.id, "after its answer").thread.messages.at(-1)!;
+  replyToThread(s, thread.id, "@agent?");
+  assert.equal(early.status, "draft", "before the agent's last message: waits for Submit");
+  assert.deepEqual([late.status, late.round], ["sent", 2]);
+  assert.ok(!formatQuestion(thread, "spec.md").includes("written while the agent replied"));
+});
+
+test("an edit adding @agent sends the thread's other drafts since the agent's last message", () => {
+  const s = newState("/x/spec.md");
+  const { thread } = createThread(s, null, "opening question");
+  addAgentReply(s, thread.id, "an answer");
+  const d1 = replyToThread(s, thread.id, "one").thread.messages.at(-1)!;
+  const d2 = replyToThread(s, thread.id, "two").thread.messages.at(-1)!;
+  const other = createThread(s, null, "other thread");
+  const res = editDraft(s, d1.id, "one, @agent");
+  assert.equal(res.question, true);
+  assert.deepEqual([d1.status, d1.round, d1.mentionsAgent], ["sent", 1, true]);
+  assert.deepEqual([d2.status, d2.round], ["sent", 1]);
+  assert.equal(thread.messages[0]!.status, "draft", "before the agent's message: still a draft");
+  assert.equal(other.thread.messages[0]!.status, "draft");
+  const out = formatQuestion(thread, "spec.md");
+  assert.ok(out.includes("you: one, @agent") && out.includes("you: two"));
+});
+
+test("Submit after an @agent run: the run counts as already answered, later drafts don't", () => {
+  const s = newState("/x/spec.md");
+  const a = createThread(s, null, "a long draft").thread;
+  replyToThread(s, a.id, "@agent");
+  addAgentReply(s, a.id, "here you go");
+  const b = createThread(s, { quote: "q", startLine: 2, endLine: 2 }, "another long draft").thread;
+  replyToThread(s, b.id, "@agent");
+  replyToThread(s, b.id, "written before the answer came");
+  addAgentReply(s, b.id, "answer");
+  createThread(s, { quote: "r", startLine: 5, endLine: 5 }, "plain draft");
+  const { closedRound } = submit(s) as { closedRound: number };
+  const out = formatRound(s, closedRound, "spec.md");
+  assert.match(out, new RegExp(`\\[${a.id}\\] whole file \\(already answered\\)`));
+  assert.match(out, new RegExp(`\\[${b.id}\\] line 2: "q"\\n`), "a draft the agent hadn't seen: not already answered");
 });

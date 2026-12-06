@@ -48,7 +48,7 @@ Claude Code runs `roast` as a background command, so one wait can last up to two
 
 The browser tab stays open for the whole review, with no background process. `roast` serves the tab only while it waits, on the same local port every time. While the agent is busy (replying or editing), the tab shows that the agent is working and keeps your drafts. Anything you submit in the meantime is held until the next `roast` starts. Then the tab reconnects and picks up the agent's replies and the new version of the file.
 
-**One comment box, two speeds.** There's no separate chat. A comment or reply that tags @agent goes out at once. One without a tag stays a draft until you press Submit. Only Submit lets the agent change the file. Submit is greyed out when there's nothing new and some threads are still open, so you can't send the agent an empty round. Once every thread is resolved, it's live again and finishes the review.
+**One comment box, two speeds.** There's no separate chat. A comment or reply that tags @agent goes out at once, along with your drafts in that thread since the agent last spoke, so a bare "@agent" after a long draft sends both. One without a tag stays a draft until you press Submit (or tag @agent later in the same thread). Only Submit lets the agent change the file. Submit is greyed out when there's nothing new and some threads are still open, so you can't send the agent an empty round. Once every thread is resolved, it's live again and finishes the review.
 
 ## Requirements for v0
 

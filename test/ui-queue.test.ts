@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { ReviewState, Thread } from "../src/shared/types.ts";
+import type { Message, ReviewState, Thread } from "../src/shared/types.ts";
 import { canSubmit } from "../src/shared/api.ts";
 import {
   applyOps,
@@ -336,4 +336,34 @@ test("a web page's queued marked area: a moved mark changes the queued comment, 
   const later = enqueue([], { kind: "update", opId: "o4", threadId: "c_0001", body: { anchor: moved } });
   assert.equal(later.length, 1);
   assert.equal(describeOp(later[0]!), "Move a mark");
+});
+
+test("a queued @agent reply or edit shows your run in that thread as sent", () => {
+  const msg = (id: string, author: "you" | "agent", text: string, status: "draft" | "sent"): Message => ({
+    id,
+    author,
+    text,
+    createdAt: AT,
+    status,
+    mentionsAgent: false,
+    ...(status === "sent" ? { round: 1 } : {}),
+  });
+  const t: Thread = {
+    id: "c_bbbb",
+    anchor: null,
+    state: "open",
+    lost: false,
+    messages: [msg("m_1", "you", "early", "draft"), msg("m_2", "agent", "hi", "sent"), msg("m_3", "you", "late", "draft"), msg("m_4", "you", "later", "draft")],
+  };
+  const other: Thread = { ...t, id: "c_cccc", messages: [msg("m_9", "you", "elsewhere", "draft")] };
+  const statuses = (s: ReviewState, id: string) => s.threads.find((x) => x.id === id)!.messages.map((m) => m.status);
+
+  const replied = applyOps(base([t, other]), [{ kind: "reply", opId: "o1", threadId: "c_bbbb", messageId: "tmp_m1", text: "@agent", at: AT }]).state;
+  assert.deepEqual(statuses(replied, "c_bbbb"), ["draft", "sent", "sent", "sent", "sent"]);
+  assert.deepEqual(statuses(replied, "c_cccc"), ["draft"]);
+
+  const edited = applyOps(base([t, other]), [{ kind: "edit", opId: "o1", messageId: "m_3", text: "late @agent" }]).state;
+  assert.deepEqual(statuses(edited, "c_bbbb"), ["draft", "sent", "sent", "sent"]);
+  assert.deepEqual(statuses(edited, "c_cccc"), ["draft"]);
+  assert.equal(t.messages[2]!.status, "draft", "the base state is left alone");
 });
