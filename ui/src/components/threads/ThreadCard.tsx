@@ -133,7 +133,8 @@ function DeleteDraft({ onDelete, last, cut }: { onDelete: () => void; last: bool
 }
 
 /** Clear resolved: asks first, since the threads go for good (open ones and drafts stay). */
-export function ClearResolved({ count, onClear }: { count: number; onClear: () => void }) {
+/** Clear resolved, after a confirm. `showCount`: the button says how many ("Clear resolved (2)"). */
+export function ClearResolved({ count, onClear, showCount = false }: { count: number; onClear: () => void; showCount?: boolean }) {
   const [open, setOpen] = useState(false);
   // Mounted while open and while it fades out, as DeleteDraft's.
   const mounted = useLinger(open ? true : null, 150);
@@ -142,7 +143,7 @@ export function ClearResolved({ count, onClear }: { count: number; onClear: () =
     <AlertDialog open={open} onOpenChange={setOpen}>
       <AlertDialogTrigger asChild>
         <Button variant="ghost" size="xs" data-clear-resolved className="-my-1 text-muted-foreground hover:text-destructive">
-          <Trash2 className="size-3" /> Clear resolved
+          <Trash2 className="size-3" /> Clear resolved{showCount ? ` (${count})` : ""}
         </Button>
       </AlertDialogTrigger>
       {mounted.value && (

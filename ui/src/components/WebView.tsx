@@ -221,8 +221,10 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
         case "key":
           if (m.key === "Escape" && busyRef.current) return clearPending();
           // Not the dock's: the tab's own keys (N / Shift+N for the next open thread) get it, as if typed here.
-          if (!dockKey({ key: m.key, code: m.code }) && m.key !== "Escape") {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: m.key, code: m.code, shiftKey: m.key !== m.key.toLowerCase() }));
+          // ⌘↵ / Ctrl+Enter goes to App's Submit shortcut the same way.
+          const mods = { metaKey: m.metaKey === true, ctrlKey: m.ctrlKey === true };
+          if (!dockKey({ key: m.key, code: m.code, ...mods }) && m.key !== "Escape") {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: m.key, code: m.code, shiftKey: m.key.length === 1 && m.key !== m.key.toLowerCase(), ...mods }));
           }
           return;
       }

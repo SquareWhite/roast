@@ -650,6 +650,7 @@ function pageLabel(anchor, where, cut = false) {
 function figureLabel(anchor, where) {
   const figure = anchor.figure;
   const what = figure.kind === "image" ? `image ${figure.src ?? ""}`.trimEnd() : "diagram";
+  if (!anchor.rect) return `${lineLabel(anchor)}, ${what} (whole ${figure.kind})`;
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${lineLabel(anchor)}, ${what}, marked area${picture}`;
 }
@@ -2190,8 +2191,7 @@ function validateAnchor(anchor) {
     out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
     if (a.figure !== void 0) {
       out.figure = validateFigure(a.figure);
-      if (a.rect === void 0) throw new ReviewError(400, "a figure anchor marks an area: it needs anchor.rect");
-      out.rect = validateRect(a.rect);
+      if (a.rect !== void 0) out.rect = validateRect(a.rect);
     } else if (a.rect !== void 0) throw new ReviewError(400, "anchor.rect needs a page or a figure");
   }
   if ("hint" in a) out.hint = a.hint;

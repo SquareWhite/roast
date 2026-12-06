@@ -14,6 +14,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/components/marks/history.ts` | `packages/ui/components/ImageAnnotator/strokeHistory.ts` (record, undo), cut down; adds moving a mark (undo takes it back) |
 | `ui/src/lib/popover.ts` | `packages/ui/components/CommentPopover.tsx` (`computeCommentPopoverPosition`: below the anchor, flipped above, kept in bounds) and `packages/ui/hooks/useIsMobile.ts` (a matchMedia hook), cut down |
 | `ui/src/lib/submitKey.ts` | `packages/ui/utils/commentSubmitKey.ts` (which key sends, IME composition), cut down: Enter always sends |
+| `ui/src/lib/submitShortcut.ts` | `packages/editor/App.tsx` ("Global keyboard shortcuts": one window listener for Mod+Enter that submits, leaving a confirm dialog alone); saving a comment box's text first, the repeat rule and the framed page's key are roast's |
 | `ui/src/components/threads/ThreadsSheet.tsx` | `packages/ui/components/AnnotationPanel.tsx` (the mobile panel: backdrop, panel fixed to the right edge, close button), cut down |
 | `ui/src/components/threads/ThreadCard.tsx` (replies) | `packages/ui/components/AnnotationPanel.tsx` (replies indented under the first message) |
 | `ui/src/components/threads/Threads.tsx` (grouping) | `packages/ui/components/AnnotationPanel.tsx` (a heading per document, its cards under it); the tabs, drafts strip and resolved row are roast's |

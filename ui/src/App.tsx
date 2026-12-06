@@ -28,7 +28,8 @@ import { DiffView, locateInDiff } from "./components/DiffView.tsx";
 import { showsInline } from "./lib/diffModel.ts";
 import { CutNote, NewThreadForm, SelectionButtons } from "./components/NewThread.tsx";
 import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx";
-import { SubmitButton } from "./components/SubmitButton.tsx";
+import { SubmitButton, type SubmitButtonHandle } from "./components/SubmitButton.tsx";
+import { MAC_KEYS, submitShortcut } from "./lib/submitShortcut.ts";
 import { ThemeButton } from "./components/ThemeButton.tsx";
 import { DockButton, DockEnd, DockSegments, DockSeparator, HudSlot, Stage, ToolDock, dockItem } from "./components/hud/index.ts";
 import { Tip } from "./components/ui/tooltip.tsx";
@@ -45,7 +46,7 @@ import { AnchoredPopover } from "./components/ui/popover.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
 import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
-import { isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { isFigureAnchor, isWholeFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
 import { buildCodeModel } from "./lib/codeModel.ts";
 import { MARKDOWN_SOURCE } from "./lib/highlight.ts";
 import { anchorFromSource, sourceSpan } from "./lib/sourceMap.ts";
@@ -363,6 +364,27 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // ⌘↵ (Ctrl+Enter off a Mac): Submit, from anywhere in the tab, the figure
+  // too (a key from the framed page comes through WebView). A comment box
+  // with text saved it a moment ago (CommentBox), so it counts. Not over a
+  // confirm dialog. Nothing to send: the button shakes and says why.
+  const submitRef = useRef<SubmitButtonHandle>(null);
+  const trySubmitRef = useRef(r.trySubmit);
+  trySubmitRef.current = r.trySubmit;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = (e.composedPath()[0] ?? e.target) as EventTarget | null;
+      if (target instanceof Element && target.closest('[role="alertdialog"]')) return;
+      const did = submitShortcut(e, MAC_KEYS, () => trySubmitRef.current());
+      if (!did) return;
+      e.preventDefault();
+      if (did === "submitted") submitRef.current?.ring();
+      else submitRef.current?.refuse();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const readSelectionRef = useRef(readSelection);
   readSelectionRef.current = readSelection;
 
@@ -465,6 +487,16 @@ export function App() {
     const figures = readFigures(docRef.current);
     const f = figures[nearestFigure(figures, t.anchor)];
     if (f && openFigure(f.el)) setFocusId(id);
+  };
+
+  /** A card picked in the Threads list: a comment on a whole figure opens its figure; anything else goes to its passage. */
+  const pickFromMenu = (id: string | null) => {
+    const t = id ? threads.find((x) => x.id === id) : undefined;
+    if (id && markdown && !sourceModel && t && !t.lost && isWholeFigureAnchor(t.anchor)) {
+      openFigureOf(id);
+      return;
+    }
+    pickFromList(id);
   };
 
   /** The open figure's threads: those whose nearest figure it is. */
@@ -626,7 +658,7 @@ export function App() {
         spans={spans}
         pending={r.view?.pending ?? new Set()}
         focusId={focusId}
-        onPick={pickFromList}
+        onPick={pickFromMenu}
         actions={actions}
         offline={offline}
         round={state?.round}
@@ -714,7 +746,7 @@ export function App() {
       ) : (
         <Tip label={threadsTip}>{threadsButton}</Tip>
       )}
-      <SubmitButton label={submit.label} disabled={submit.disabled} hint={submit.hint} onSubmit={r.submit} className="ml-1 h-9 rounded-[10px]" tipSide="top" />
+      <SubmitButton ref={submitRef} label={submit.label} disabled={submit.disabled} hint={submit.hint} onSubmit={r.submit} className="ml-1 h-9 rounded-[10px]" tipSide="top" />
       </span>
     </span>
   );

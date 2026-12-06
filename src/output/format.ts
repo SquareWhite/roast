@@ -66,11 +66,14 @@ function pageLabel(anchor: Anchor, where: Where, cut = false): string {
 
 /**
  * Markdown figures: `line 42, image diagrams/arch.svg, marked area (picture: …)`,
- * `lines 50-61, diagram, marked area (picture: …)`.
+ * `lines 50-61, diagram, marked area (picture: …)`; a comment on the whole
+ * figure (no marked area, no picture): `line 42, image ./chart.png (whole image)`,
+ * `lines 50-61, diagram (whole diagram)`.
  */
 function figureLabel(anchor: Anchor, where: Where): string {
   const figure = anchor.figure!;
   const what = figure.kind === "image" ? `image ${figure.src ?? ""}`.trimEnd() : "diagram";
+  if (!anchor.rect) return `${lineLabel(anchor)}, ${what} (whole ${figure.kind})`;
   const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
   return `${lineLabel(anchor)}, ${what}, marked area${picture}`;
 }
@@ -109,7 +112,7 @@ function domPlace(anchor: Anchor, where: Where, cut = false): string {
  * `[c_7f3a] lines 42-43: "quote"`, `[c_7f3a] whole file` or `[c_7f3a] lost, was line 17: "quote"`.
  * PDF and images: `[c_7f3a] page 3: "quote"`, `[c_7f3a] page 3, marked area (picture: …)`,
  * `[c_7f3a] marked area (picture: …)` (images) and `[c_7f3a] lost, was page 3: "quote"`.
- * Markdown figures: `[c_7f3a] line 42, image a.png, marked area (picture: …)` and `[c_7f3a] lost, was …`.
+ * Markdown figures: `[c_7f3a] line 42, image a.png, marked area (picture: …)`, `[c_7f3a] line 42, image a.png (whole image)` and `[c_7f3a] lost, was …`.
  * Diffs: `[c_7f3a] whole review`, `[c_7f3a] src/app.ts:12-14 (new): "quote"`,
  * `[c_7f3a] src/db.ts (whole file)`, and `changed, was …` or `lost, was …` before the place.
  * A cut (remove the passage) says so before its quote: `[c_7f3a] lines 12-14, cut: "quote"`,

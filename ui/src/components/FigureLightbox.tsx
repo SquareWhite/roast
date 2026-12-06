@@ -7,20 +7,26 @@
 // The dialog is shadcn/ui's (https://ui.shadcn.com, MIT) on Radix Dialog; the
 // canvas is the image review's (image/ImageView.tsx), given the figure: it
 // opens fitted to the screen (enlarged up to 3x), and zooms, pans and marks
-// as an image review does, its docks over the figure.
+// as an image review does, its docks over the figure. The tool dock ends with
+// Comment (on the whole figure, no marks: its box opens atop the figure's
+// threads), and the header offers Clear resolved for this figure's threads.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
-import { ImageOff, MessagesSquare, XIcon } from "lucide-react";
-import type { StateResponse } from "../../../src/shared/api.ts";
+import { ImageOff, MessageSquarePlus, MessagesSquare, XIcon } from "lucide-react";
+import { isClearable, type StateResponse } from "../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
-import { figureTitle } from "../lib/figures.ts";
+import { cn } from "@/lib/utils.ts";
+import { figureTitle, wholeFigureAnchor } from "../lib/figures.ts";
 import { loadFigureImage, type FigureEl, type FigureImage } from "../lib/figureDom.ts";
 import { lineLabel } from "../lib/anchor.ts";
+import { CommentBox } from "./CommentBox.tsx";
+import { DockEnd, DockSeparator, dockItem } from "./hud/index.ts";
 import { ImageView } from "./image/ImageView.tsx";
-import { ThreadCard, type ThreadActions } from "./threads/ThreadCard.tsx";
+import { ClearResolved, ThreadCard, type ThreadActions } from "./threads/ThreadCard.tsx";
 import { Kbd } from "./ui/kbd.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
+import { Tip } from "./ui/tooltip.tsx";
 
 interface Props {
   /** The figure shown, or null while closed. */
@@ -36,7 +42,7 @@ interface Props {
   pending: Set<string>;
   actions: ThreadActions;
   offline: boolean;
-  /** Starts a thread on the figure: its anchor (lines, figure, rect, marks) and picture. */
+  /** Starts a thread on the figure: its anchor (lines, figure, and for a marked area its rect, marks and picture). */
   onCreate: (anchor: Anchor, text: string, picture?: string) => void;
   onMoveMarks: (threadId: string, anchor: Anchor, picture?: string) => void;
   /** Wide screens list the threads beside the figure; narrow ones below it. */
@@ -48,14 +54,17 @@ function asPageThread(t: Thread): Thread {
   return { ...t, anchor: t.anchor && { ...t.anchor, startLine: 0, endLine: 0, page: 1 } };
 }
 
-/** Top to bottom on the figure. */
-const byTop = (a: Thread, b: Thread) => (a.anchor?.rect?.y ?? 0) - (b.anchor?.rect?.y ?? 0);
+/** Top to bottom on the figure; those on the whole figure first. */
+const byTop = (a: Thread, b: Thread) => (a.anchor?.rect?.y ?? -1) - (b.anchor?.rect?.y ?? -1);
 
 const isTextBox = (el: Element | null) => !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || (el as HTMLElement).isContentEditable);
 
 export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId, onFocus, pending, actions, offline, onCreate, onMoveMarks, wide }: Props) {
   const [image, setImage] = useState<FigureImage | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The box for a comment on the whole figure is open. */
+  const [writing, setWriting] = useState(false);
+  const writeRef = useRef<HTMLDivElement>(null);
   const busy = useRef(false);
   const onBusy = useCallback((b: boolean) => {
     busy.current = b;
@@ -68,6 +77,7 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
     let alive = true;
     setImage(null);
     setError(null);
+    setWriting(false);
     loadFigureImage(figure, `figure:${figure.kind}:${figure.src ?? ""}:${figure.startLine}`).then(
       (img) => alive && setImage(img),
       (err: unknown) => alive && setError((err as Error).message || "couldn't load the figure"),
@@ -81,6 +91,11 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
   const sorted = useMemo(() => [...threads].sort(byTop), [threads]);
   const pageThreads = useMemo(() => sorted.map(asPageThread), [sorted]);
 
+  // The box comes into view (below the figure on a narrow screen, the list may be scrolled).
+  useEffect(() => {
+    if (writing) writeRef.current?.scrollIntoView({ block: "nearest" });
+  }, [writing]);
+
   if (!figure) return null;
 
   /** The page anchor the image view made, as a figure anchor. */
@@ -92,9 +107,49 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
     ...(a.rect ? { rect: a.rect } : {}),
     ...(a.hint !== undefined ? { hint: a.hint } : {}),
   });
-  const own = { quote: figure.alt, startLine: figure.startLine, endLine: figure.endLine, figure: figure.kind === "image" ? { kind: "image" as const, src: figure.src! } : { kind: "diagram" as const } };
+  const own = wholeFigureAnchor(figure);
   const title = figureTitle(figure);
   const where = `${figure.kind === "image" ? "Image" : "Diagram"} · ${lineLabel(figure)}`;
+  const noun = figure.kind === "image" ? "image" : "diagram";
+  const clearable = threads.filter(isClearable);
+
+  /** The end of the figure's tool dock: Comment, on the whole figure (no marks). */
+  const dockEnd = (
+    <span data-dock-end className="ml-auto flex shrink-0 items-center gap-0.5">
+      <DockSeparator />
+      <Tip label={`Comment on the whole ${noun}`}>
+        <button
+          type="button"
+          aria-label={`Comment on the whole ${noun}`}
+          data-figure-comment
+          aria-pressed={writing}
+          onClick={() => setWriting(true)}
+          className={cn(dockItem, "px-2.5")}
+        >
+          <MessageSquarePlus />
+          Comment
+        </button>
+      </Tip>
+    </span>
+  );
+
+  const writeBox = writing && (
+    <div ref={writeRef} data-figure-write className="roast-arrive rounded-xl border border-border bg-card p-3 shadow-xs">
+      <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-soft-foreground">
+        <MessageSquarePlus className="size-3.5" /> Whole {noun}
+      </div>
+      <CommentBox
+        mode="comment"
+        autoFocus
+        offline={offline}
+        onSend={(text) => {
+          onCreate(own, text);
+          setWriting(false);
+        }}
+        onCancel={() => setWriting(false)}
+      />
+    </div>
+  );
 
   const list = (
     <div className="space-y-3">
@@ -104,12 +159,13 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
           {threads.filter((t) => t.state === "open").length} open · {threads.filter((t) => t.state !== "open").length} resolved
         </span>
       </div>
+      {writeBox}
       {sorted.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-lg px-4 py-6 text-center">
+        !writing && <div className="flex flex-col items-center gap-2 rounded-lg px-4 py-6 text-center">
           <span className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
             <MessagesSquare className="size-4" />
           </span>
-          <p className="max-w-[26ch] text-[13px] leading-relaxed text-muted-foreground">Pick Area, Arrow or Pen and draw on the figure to comment on that spot.</p>
+          <p className="max-w-[26ch] text-[13px] leading-relaxed text-muted-foreground">Pick Area, Arrow or Pen and draw on the figure to comment on that spot, or Comment on the whole {noun}.</p>
         </div>
       ) : (
         sorted.map((t) => (
@@ -145,7 +201,12 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
               {title}
             </DialogPrimitive.Title>
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{where}</span>
-            <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">
+            {clearable.length > 0 && (
+              <span data-figure-clear className="ml-auto flex shrink-0 items-center">
+                <ClearResolved count={clearable.length} showCount onClear={() => actions.clearResolved(clearable.map((t) => t.id))} />
+              </span>
+            )}
+            <span className={cn("hidden text-xs text-muted-foreground sm:inline", clearable.length === 0 && "ml-auto")}>
               <Kbd>Esc</Kbd> to close
             </span>
             <DialogPrimitive.Close
@@ -168,6 +229,7 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
               ) : image ? (
                 // No HUD in this dialog: the docks float over the figure's own canvas.
                 <div className="absolute inset-0">
+                  <DockEnd value={dockEnd}>
                   <ImageView
                     hud="local"
                     loaded={loaded}
@@ -183,6 +245,7 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
                     onBusy={onBusy}
                     offline={offline}
                   />
+                  </DockEnd>
                 </div>
               ) : (
                 <div role="status" className="flex justify-center pt-16">

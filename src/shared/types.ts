@@ -57,9 +57,10 @@ export interface Anchor {
   /** Diffs, line comments: up to two lines before and after on the same side; null outside the hunk. */
   context?: { before: (string | null)[]; after: (string | null)[] };
   /**
-   * Markdown only: the comment marks an area on a figure in the doc, opened
-   * enlarged in the tab. startLine/endLine are the figure's source lines;
-   * `rect` and `picture` work as for PDFs and images. An image's `src` is as
+   * Markdown only: the comment is on a figure in the doc, opened enlarged in
+   * the tab. startLine/endLine are the figure's source lines; `rect` and
+   * `picture` work as for PDFs and images when it marks an area, and are
+   * unset for a comment on the whole figure. An image's `src` is as
    * written in the doc (relative to the doc's folder); a diagram is a mermaid
    * code block, identified by its lines.
    */

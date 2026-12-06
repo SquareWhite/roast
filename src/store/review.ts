@@ -97,7 +97,7 @@ function validateDom(dom: unknown): DomAnchor {
 /**
  * Checks an anchor from the tab. Text files: 1-based `startLine <= endLine`.
  * Rendered web pages: `dom`, lines 0, and for a marked area a `rect` on the element.
- * Markdown figures: lines as for text, plus `figure` and the marked area's `rect`.
+ * Markdown figures: lines as for text, plus `figure`, and the marked area's `rect` (none: a comment on the whole figure).
  * PDF and images: a 1-based `page`, lines 0, and for a region a `rect`.
  * `picture` is never taken from the tab: the server sets it.
  */
@@ -125,8 +125,8 @@ export function validateAnchor(anchor: unknown): Anchor {
     out = { quote: a.quote, startLine: a.startLine, endLine: a.endLine };
     if (a.figure !== undefined) {
       out.figure = validateFigure(a.figure);
-      if (a.rect === undefined) throw new ReviewError(400, "a figure anchor marks an area: it needs anchor.rect");
-      out.rect = validateRect(a.rect);
+      // No rect: a comment on the whole figure.
+      if (a.rect !== undefined) out.rect = validateRect(a.rect);
     } else if (a.rect !== undefined) throw new ReviewError(400, "anchor.rect needs a page or a figure");
   }
   if ("hint" in a) out.hint = a.hint;

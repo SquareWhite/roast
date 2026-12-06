@@ -336,6 +336,29 @@
   }
 }
 
+/* Submit refused (⌘↵ with nothing to send): a short shake, its hint shows. */
+@utility roast-refused {
+  animation: roast-refused 380ms ease-out;
+}
+@keyframes roast-refused {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-4px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
 /* Text the agent is busy behind: a light sweep across it. */
 @utility roast-shimmer {
   background: linear-gradient(100deg, currentColor 40%, color-mix(in srgb, currentColor 35%, transparent) 50%, currentColor 60%) 0 0 / 250% 100%;

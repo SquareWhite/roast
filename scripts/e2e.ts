@@ -16,6 +16,7 @@
 //                                       `image` (an image review; its canvas: zoom, pan, minimap)
 //                                       `shell` (no header: every view's dock and its Threads and Submit),
 //                                       `theme` (the theme button: System, Light, Dark; Atom One colours)
+//                                       `keys` (⌘↵ / Ctrl+Enter submits: the stage, a comment box, the web page's frame)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -685,7 +686,10 @@ async function main(): Promise<void> {
   const only = process.env.ROAST_E2E_ONLY?.split(",");
   if (only) {
     if (only.includes("rendering")) await markdownRendering();
-    if (only.includes("figures")) await markdownFigures();
+    if (only.includes("figures")) {
+      await markdownFigures();
+      await figureWhole();
+    }
     if (only.includes("cuts")) await cuts();
     if (only.includes("clear")) await clearResolvedThreads();
     if (only.includes("threads")) await threadsComponent();
@@ -701,6 +705,7 @@ async function main(): Promise<void> {
     }
     if (only.includes("image")) {
       await imageReview();
+      await imageClearResolved();
       await imageCanvas();
     }
     if (only.includes("web")) {
@@ -710,6 +715,7 @@ async function main(): Promise<void> {
     if (only.includes("web") || only.includes("webdock")) await webDock();
     if (only.includes("shell")) await shellDocks();
     if (only.includes("theme")) await themeSwitch();
+    if (only.includes("keys")) await submitKeys();
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -1076,6 +1082,7 @@ ${NEXT_ROUND}`,
   await pdfReview();
   await pdfStage();
   await imageReview();
+  await imageClearResolved();
   await imageCanvas();
   await diffReview();
   await diffView();
@@ -1088,9 +1095,11 @@ ${NEXT_ROUND}`,
   await markdownTables();
   await markdownRendering();
   await markdownFigures();
+  await figureWhole();
   await webPage();
   await liveApp();
   await webDock();
+  await submitKeys();
   await closesItself();
   await shellDocks();
   await themeSwitch();
@@ -5193,6 +5202,288 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   await closeFigure();
   await stop(run.child);
   await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- a comment on a whole figure; Clear resolved in the lightbox (step 12e)
+
+/** Presses the Submit shortcut: ⌘↵ on a Mac, Ctrl+Enter elsewhere. `repeat`: as a held-down key's repeat. */
+async function pressSubmitKeys(repeat = false): Promise<void> {
+  const mac = await js<boolean>(`/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)`);
+  const key = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers: mac ? 4 : 2 };
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key, autoRepeat: repeat });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+}
+
+/** Whether `roast` is still waiting a moment after a key that shouldn't have ended it. */
+async function stillWaiting(run: Run, ms = 800): Promise<boolean> {
+  return (await Promise.race([run.done.then(() => false), sleep(ms).then(() => true)])) as boolean;
+}
+
+/** Submit refused just now: the button shook and its hint shows. */
+const submitRefused = () =>
+  js<{ shook: boolean; tip: string }>(`(() => ({ shook: !!document.querySelector("[data-submit][data-refused]"), tip: document.querySelector("[data-submit-tip]")?.textContent ?? "" }))()`);
+
+const FIGURES_DOC_V3 = FIGURES_DOC_V2.replace("# Kiln Layout\n\n", "# Kiln Layout\n\nTwo lines more.\n\n");
+
+async function figureWhole(): Promise<void> {
+  step("12e. A figure in the lightbox: Clear resolved clears only its own; Comment on the whole image or diagram (no marks, no picture); ⌘↵ from its box submits; they follow their figure");
+  const file = "figures.md";
+  reviewFile = file;
+  const [img0, dia0] = pagedThreads(file);
+  // The image's thread is resolved (step 12d); the agent resolves the diagram's too.
+  roastReply(dia0!.id, "Loading comes first.", true, file);
+  let run = await startRoast([], file);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the figures doc", "A plan for the shared studio kiln");
+  await figuresOnPage({ image: [7, 7], diagram: [11, 14] });
+
+  // Clear resolved, in the lightbox: only this figure's resolved threads.
+  await openFigure("image");
+  equal("the lightbox offers Clear resolved for its figure's resolved thread", await js<string>(`document.querySelector("[data-figure-clear] [data-clear-resolved]")?.textContent.trim() ?? ""`), "Clear resolved (1)");
+  await clickSelector("[data-figure-clear] [data-clear-resolved]");
+  await waitFor("the confirmation", () => js<boolean>(`!!document.querySelector("[data-clear-resolved-dialog]")`));
+  equal("the same confirmation as the Threads menu's", await js<string>(`document.querySelector("[data-clear-resolved-dialog] h2").textContent`), "Clear 1 resolved thread?");
+  await clickButton("Clear");
+  await waitFor("the image's resolved thread cleared", async () => pagedThreads(file).length === 1 && (await queuedCount()) === 0);
+  equal("the diagram's resolved thread stays", pagedThreads(file).map((t) => t.id), [dia0!.id]);
+  check("its picture went with it", !fs.existsSync(path.join(workDir, img0!.anchor!.picture ?? "-")));
+  await waitFor("no Clear resolved left in the lightbox", () => js<boolean>(`!document.querySelector("[data-figure-clear]")`));
+  check("the lightbox stays open", await js<boolean>(`!!document.querySelector('[data-figure-lightbox][data-state="open"]')`));
+
+  // Comment on the whole image: the dock's labelled Comment, no drawing.
+  equal(
+    "the figure's dock ends with Comment, on the whole image",
+    await js<string>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"] [data-figure-comment]')?.getAttribute("aria-label") ?? ""`),
+    "Comment on the whole image",
+  );
+  await clickSelector("[data-figure-lightbox] [data-figure-comment]");
+  await waitFor("the box for the whole image", () => js<boolean>(`document.activeElement?.closest("[data-figure-write]") !== null && document.activeElement?.tagName === "TEXTAREA"`));
+  await type("The whole plan reads too dark.");
+  await pressEnter();
+  const whole = await waitFor("the whole-image thread stored", () => pagedThreads(file).find((t) => t.messages[0]?.text === "The whole plan reads too dark."));
+  equal("its anchor: the alt text, the figure's lines and the figure; no rect, no picture", whole.anchor, { quote: "Kiln room plan", startLine: 7, endLine: 7, figure: { kind: "image", src: "kiln.png" } });
+  await waitFor("listed beside the figure", () => js<boolean>(`!!document.querySelector('[data-figure-threads-list] article[data-thread="${whole.id}"]')`));
+  check("no marks drawn for it on the figure", await js<boolean>(`!document.querySelector('[data-figure-lightbox] [data-region="${whole.id}"]')`));
+  await shotHere("figure-4-whole-image");
+  await closeFigure();
+  await waitFor("the figure's badge and outline", () => js<boolean>(`(() => { const f = document.querySelector('[data-figure-kind="image"]'); return f.dataset.figureThreads === "1" && (f.dataset.figureState === "open" || f.dataset.figureState === "focus"); })()`));
+  equal("the list names the whole image", (await cards()).find((c) => c.text.includes("too dark"))?.lines, "line 7 · image kiln.png · whole image");
+  equal("no text highlight for it", (await layer("roast-thread")).length + (await layer("roast-focus")).length, 0);
+
+  // Picked in the list: the figure opens again, the thread there.
+  await js(`document.activeElement?.blur()`);
+  const card = await js<{ x: number; y: number }>(`(() => { const b = document.querySelector('[data-threads-pinned] article[data-thread="${whole.id}"] blockquote'); b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await clickAt(card.x, card.y);
+  await waitFor("the figure open again", () => js<boolean>(`!!document.querySelector('[data-figure-lightbox][data-state="open"] [data-page="1"] img[data-render]')?.complete`));
+  await waitFor("…with the thread unfolded beside it", () => js<boolean>(`document.querySelector('[data-figure-threads-list] article[data-thread="${whole.id}"]')?.hasAttribute("data-expanded") ?? false`));
+  await settle();
+  await closeFigure();
+
+  // The diagram: its Comment, then ⌘↵ in the box: the text goes as a draft, then the round.
+  await openFigure("diagram");
+  equal("the diagram's Comment says so", await js<string>(`document.querySelector("[data-figure-lightbox] [data-figure-comment]")?.getAttribute("aria-label") ?? ""`), "Comment on the whole diagram");
+  await clickSelector("[data-figure-lightbox] [data-figure-comment]");
+  await type("Split this into two diagrams.");
+  await pressSubmitKeys();
+  const out = await ended(run, "⌘↵ in the lightbox's comment box");
+  const wd = pagedThreads(file).find((t) => t.messages[0]?.text === "Split this into two diagrams.");
+  check("⌘↵ in the box saved its text first", !!wd && wd.messages[0]!.status === "sent", pagedThreads(file));
+  equal("…as a comment on the whole diagram", wd?.anchor, { quote: "", startLine: 11, endLine: 14, figure: { kind: "diagram" } });
+  check(
+    "the round names the whole figures, no picture",
+    out.stdout.includes(`[${whole.id}] line 7, image kiln.png (whole image)\n  you: The whole plan reads too dark.`) &&
+      out.stdout.includes(`[${wd?.id}] lines 11-14, diagram (whole diagram)\n  you: Split this into two diagrams.`) &&
+      !out.stdout.includes("picture:"),
+    out.stdout,
+  );
+  await closeFigure();
+
+  // The agent's edit: both figures two lines down; the whole-figure threads follow, still whole.
+  fs.writeFileSync(path.join(workDir, file), FIGURES_DOC_V3);
+  run = await startRoast([], file);
+  await waitText("the edited doc", "Two lines more.");
+  await figuresOnPage({ image: [9, 9], diagram: [13, 16] });
+  await waitFor("the whole-figure threads re-attached to their figures", () => {
+    const a = pagedThreads(file).find((t) => t.id === whole.id);
+    const b = pagedThreads(file).find((t) => t.id === wd?.id);
+    return a?.anchor?.startLine === 9 && b?.anchor?.startLine === 13 && b.anchor.endLine === 16 && !a.lost && !b.lost && !a.anchor.rect && !b.anchor.rect;
+  });
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- Clear resolved on an image review (step 12c)
+
+async function imageClearResolved(): Promise<void> {
+  step("12c. An image review: the Threads list's Clear resolved clears the resolved marked areas, open ones stay");
+  const file = "swatch.png";
+  fs.writeFileSync(path.join(workDir, file), makePng(120, 80, (x) => (x < 60 ? [210, 30, 30] : [30, 60, 210])));
+  const at = "2026-01-01T00:00:00.000Z";
+  const sent = (id: string, author: "you" | "agent", text: string) => ({ id, author, text, createdAt: at, status: "sent", mentionsAgent: false, round: 1 });
+  const area = (x: number) => ({ quote: "", startLine: 0, endLine: 0, page: 1, rect: { x, y: 0.2, w: 0.2, h: 0.4 } });
+  fs.mkdirSync(path.join(workDir, ".roast"), { recursive: true });
+  fs.writeFileSync(
+    path.join(workDir, ".roast", `${file}.json`),
+    JSON.stringify({
+      version: 1,
+      file,
+      round: 2,
+      finished: false,
+      threads: [
+        { id: "c_0b01", anchor: area(0.1), state: "resolved", resolvedBy: "agent", lost: false, messages: [sent("m_000000d1", "you", "Warmer red."), sent("m_000000d2", "agent", "Warmed it.")] },
+        { id: "c_0b02", anchor: area(0.6), state: "open", lost: false, messages: [sent("m_000000e1", "you", "Darker blue."), sent("m_000000e2", "agent", "How dark?")] },
+      ],
+    }),
+  );
+  await setViewport(1400, 1000);
+  const run = await startRoast([], file);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitFor("the image", () => js<boolean>(`document.querySelector('[data-image-view] img[data-render]')?.naturalWidth === 120`));
+  const panel = await js<boolean>(`!!document.querySelector("[data-threads-pinned]")`);
+  if (!panel) await clickSelector("[data-threads-toggle]");
+  await waitFor("Clear resolved in the Threads list", () => js<boolean>(`!!document.querySelector("[data-threads] [data-clear-resolved]")`));
+  await clickSelector("[data-threads] [data-clear-resolved]");
+  await waitFor("the confirmation", () => js<boolean>(`!!document.querySelector("[data-clear-resolved-dialog]")`));
+  equal("it names the count", await js<string>(`document.querySelector("[data-clear-resolved-dialog] h2").textContent`), "Clear 1 resolved thread?");
+  await clickButton("Clear");
+  await waitFor("the resolved area cleared", async () => storedOf(file).threads.length === 1 && (await queuedCount()) === 0);
+  equal("the open one stays", storedOf(file).threads.map((t) => t.id), ["c_0b02"]);
+  await waitFor("its marks gone from the image", () => js<boolean>(`!document.querySelector('[data-region="c_0b01"]') && !!document.querySelector('[data-region="c_0b02"]')`));
+  check("no Clear resolved left", await js<boolean>(`!document.querySelector("[data-clear-resolved]")`));
+  if (!panel) await pressKey("Escape");
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+}
+
+// ---------------------------------------------------------------- ⌘↵ submits (step 16c)
+
+const KEYS_DOC = `# Ferry Notes
+
+The ferry leaves the north quay at dawn.
+
+Tickets are sold on board only.
+`;
+
+const KEYS_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Ferry page</title></head>
+<body>
+<h1>Ferry timetable</h1>
+<p>Boats leave every hour from the north quay.</p>
+<button id="count" type="button">Clicked 0</button>
+<textarea id="note" rows="2"></textarea>
+<p id="used">Used 0</p>
+<script>
+  let n = 0;
+  let used = 0;
+  document.getElementById("count").addEventListener("click", (e) => (e.target.textContent = "Clicked " + ++n));
+  // The page's own ⌘↵ / Ctrl+Enter in its field: it uses the key, so roast leaves it alone.
+  document.getElementById("note").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      document.getElementById("used").textContent = "Used " + ++used;
+    }
+  });
+</script>
+</body></html>
+`;
+
+/** A review a round in: one open thread the agent answered, nothing to send (Submit off). */
+function keysState(file: string, anchor: unknown) {
+  const at = "2026-01-01T00:00:00.000Z";
+  const sent = (id: string, author: "you" | "agent", text: string) => ({ id, author, text, createdAt: at, status: "sent", mentionsAgent: false, round: 1 });
+  return { version: 1, file, round: 2, finished: false, threads: [{ id: "c_0c01", anchor, state: "open", lost: false, messages: [sent("m_000000f1", "you", "Which quay?"), sent("m_000000f2", "agent", "The north one.")] }] };
+}
+
+async function submitKeys(): Promise<void> {
+  step("16c. ⌘↵ (Ctrl+Enter off a Mac) submits: from the stage, from a comment box (its text saved first), from the web page's frame; nothing to send: Submit shakes and says why; a held key submits once");
+  const mac = await js<boolean>(`/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)`);
+  const keys = mac ? "⌘↵" : "Ctrl↵";
+  const file = "keys.md";
+  reviewFile = file;
+  fs.writeFileSync(path.join(workDir, file), KEYS_DOC);
+  fs.mkdirSync(path.join(workDir, ".roast"), { recursive: true });
+  fs.writeFileSync(path.join(workDir, ".roast", `${file}.json`), JSON.stringify(keysState(file, { quote: "The ferry leaves the north quay at dawn.", startLine: 3, endLine: 3 })));
+  await setViewport(1400, 1000);
+  let run = await startRoast([], file);
+  // On 127.0.0.1 (the step before may have left the tab on localhost: an app given as localhost).
+  if ((await js<string>(`location.host`)) !== `127.0.0.1:${reviewPort}`) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the keys doc", "Ferry Notes");
+  await waitFor("Submit off: nothing to send", async () => (await submitButton()).disabled);
+  check("Submit's shortcut for a screen reader", (await js<string>(`document.querySelector("[data-submit]").getAttribute("aria-keyshortcuts")`)) === (mac ? "Meta+Enter" : "Control+Enter"));
+
+  // Nothing to send: no submit, the button shakes, its hint shows with the shortcut.
+  await js(`document.activeElement?.blur()`);
+  await pressSubmitKeys();
+  const refused = await waitFor("Submit refused", async () => {
+    const r = await submitRefused();
+    return r.shook && r.tip ? r : null;
+  });
+  check("the hint shows the shortcut and why", refused.tip.includes(`Submit · ${keys}`) && refused.tip.includes("Nothing new to send"), refused);
+  check("…and nothing went", await stillWaiting(run));
+  equal("…no Submit queued", await queuedCount(), 0);
+  await mouse("mouseMoved", 5, 600, { button: "none" });
+
+  // A draft, then a held-down ⌘↵: a repeat alone never submits.
+  await commentOn("Tickets are sold on board only", "Can you pay by card?");
+  await waitFor("the draft stored", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  await js(`document.activeElement?.blur()`);
+  await pressSubmitKeys(true);
+  check("a key repeat doesn't submit", await stillWaiting(run));
+
+  // From a comment box with text: the text first, then the round.
+  await selectPassage("leaves the north quay");
+  await clickButton("Comment");
+  await type("Which dawn, summer or winter?");
+  await pressSubmitKeys();
+  let out = await ended(run, "⌘↵ in a comment box");
+  const asked = stored().threads.find((t) => t.messages[0]?.text === "Which dawn, summer or winter?");
+  check("the box's text was saved, then sent with the round", asked?.messages[0]?.status === "sent" && asked.messages[0].round === 2, asked);
+  check("the round has both comments", out.stdout.includes("Can you pay by card?") && out.stdout.includes("Which dawn, summer or winter?"), out.stdout);
+  await waitText("the tab says it was sent", "Sent");
+
+  // From the stage: a draft, then ⌘↵ with nothing focused.
+  run = await startRoast([], file);
+  await waitFor("round 3 in the tab", async () => !(await bodyText()).includes("Sent —") && (await submitButton()).disabled);
+  await commentOn("Tickets are sold", "Mention the price.");
+  await waitFor("the draft stored", async () => stored().threads.some((t) => t.messages[0]?.text === "Mention the price.") && (await queuedCount()) === 0);
+  await js(`document.activeElement?.blur()`);
+  await pressSubmitKeys();
+  out = await ended(run, "⌘↵ on the stage");
+  check("⌘↵ on the stage submits the round", out.stdout.includes("round 3 submitted") && out.stdout.includes("Mention the price."), out.stdout);
+  reviewFile = "doc.md";
+
+  // A web page: the frame has the focus. Out of Interact, at once; in Interact, only when the page didn't use the key.
+  const page = "keys.html";
+  fs.writeFileSync(path.join(workDir, page), KEYS_PAGE);
+  fs.writeFileSync(path.join(workDir, ".roast", `${page}.json`), JSON.stringify(keysState(page, null)));
+  run = await startRoast([], page);
+  reviewFile = page;
+  await waitFor("the page in its frame", () => frameTextAt("every hour"));
+  await waitFor("Submit off", async () => (await submitButton()).disabled);
+  await clickInFrame("#count");
+  await waitFor("the page took the click", async () => (await frameJs<string>(`document.getElementById("count").textContent`)) === "Clicked 1");
+  await pressSubmitKeys();
+  await waitFor("from the frame, Submit refused (nothing to send)", async () => (await submitRefused()).shook);
+  check("…nothing went", await stillWaiting(run));
+  await clickSelector("[data-dock-comment]");
+  await type("Add the winter times.");
+  await pressEnter();
+  await waitFor("the whole-file draft stored", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  await js(`document.activeElement?.blur()`);
+  await pressKey("i", "KeyI");
+  await waitFor("Interact on", () => js<boolean>(`document.querySelector("[data-web-dock] [data-interact]")?.getAttribute("aria-pressed") === "true"`));
+  await clickInFrame("#note");
+  await waitFor("the page's field has the focus", () => frameJs<boolean>(`document.activeElement?.id === "note"`));
+  await pressSubmitKeys();
+  await waitFor("the page used its key", async () => (await frameJs<string>(`document.getElementById("used").textContent`)) === "Used 1");
+  check("…so roast left it alone", await stillWaiting(run));
+  await clickInFrame("#count");
+  await waitFor("the page took the click", async () => (await frameJs<string>(`document.getElementById("count").textContent`)) === "Clicked 2");
+  await pressSubmitKeys();
+  out = await ended(run, "⌘↵ in the frame, Interact");
+  check("⌘↵ in the frame (a key the page didn't use) submits", out.stdout.includes("round 2 submitted") && out.stdout.includes("Add the winter times."), out.stdout);
   reviewFile = "doc.md";
 }
 

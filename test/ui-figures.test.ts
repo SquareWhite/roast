@@ -4,7 +4,7 @@ import type { StateResponse } from "../src/shared/api.ts";
 import type { Anchor, Thread } from "../src/shared/types.ts";
 import { buildDocModel } from "../ui/src/lib/docModel.ts";
 import { reanchor } from "../ui/src/lib/anchor.ts";
-import { figureTitle, figureWhere, findFigures, nearestFigure, offsetAtLine, reanchorFigures, threadsOnFigures } from "../ui/src/lib/figures.ts";
+import { figureTitle, figureWhere, findFigures, isWholeFigureAnchor, nearestFigure, offsetAtLine, reanchorFigures, threadsOnFigures, wholeFigureAnchor } from "../ui/src/lib/figures.ts";
 import { retargetQueued } from "../ui/src/lib/queue.ts";
 import { reattach } from "../ui/src/lib/reattach.ts";
 
@@ -133,4 +133,22 @@ test("offsetAtLine, labels and titles", () => {
   assert.equal(figureWhere(fig("diagram", 12, 20)), "lines 12–20 · diagram · marked area");
   assert.equal(figureTitle({ kind: "image", src: "./a/b/kiln.svg?raw", startLine: 1, endLine: 1 }), "kiln.svg");
   assert.equal(figureTitle({ kind: "diagram", startLine: 1, endLine: 2 }), "Diagram");
+});
+
+test("a comment on the whole figure: no rect, its lines and figure; labelled, found and re-attached like one with an area", () => {
+  const whole = wholeFigureAnchor({ kind: "image", src: "diagrams/kiln.svg", startLine: 3, endLine: 3, alt: "Kiln layout" });
+  assert.deepEqual(whole, { quote: "Kiln layout", startLine: 3, endLine: 3, figure: { kind: "image", src: "diagrams/kiln.svg" } });
+  assert.deepEqual(wholeFigureAnchor({ kind: "diagram", startLine: 5, endLine: 8 }), { quote: "", startLine: 5, endLine: 8, figure: { kind: "diagram" } });
+  assert.equal(isWholeFigureAnchor(whole), true);
+  assert.equal(isWholeFigureAnchor({ ...whole, rect: { x: 0, y: 0, w: 1, h: 1 } }), false);
+  assert.equal(isWholeFigureAnchor({ quote: "x", startLine: 1, endLine: 1 }), false);
+  assert.equal(figureWhere(whole), "line 3 · image diagrams/kiln.svg · whole image");
+  assert.equal(figureWhere(wholeFigureAnchor({ kind: "diagram", startLine: 50, endLine: 61 })), "lines 50–61 · diagram · whole diagram");
+  // On its figure, as a marked area's thread is (the figure's outline and badge in the doc).
+  const figures = findFigures(DOC);
+  assert.equal(figures[nearestFigure(figures, whole)]?.startLine, 3);
+  assert.equal(threadsOnFigures(figures, [thread("c_0001", whole)]).get("c_0001"), nearestFigure(figures, whole));
+  // Lines pushed down: it follows its figure, and still has no rect.
+  const patches = reanchorFigures(["Intro", "", DOC].join("\n"), [thread("c_0001", whole)]);
+  assert.deepEqual(patches, [{ id: "c_0001", anchor: { ...whole, startLine: 5, endLine: 5 } }]);
 });

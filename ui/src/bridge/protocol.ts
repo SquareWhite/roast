@@ -92,8 +92,8 @@ export type FromBridge =
   | { type: "moved"; id: string; anchor: PageAnchor; picture?: string }
   /** Whether the frame's own history has a page before and after this one (where the browser can tell: the Navigation API). */
   | { type: "history"; back: boolean; forward: boolean }
-  /** A key pressed in the page that may pick a tool (the tab decides). */
-  | { type: "key"; key: string; code: string };
+  /** A key pressed in the page that may pick a tool, or ⌘↵ / Ctrl+Enter for Submit (the tab decides). */
+  | { type: "key"; key: string; code: string; metaKey?: boolean; ctrlKey?: boolean };
 
 export const isFromBridge = (d: unknown): d is FromBridge & { roast: 1 } =>
   typeof d === "object" && d !== null && (d as { roast?: unknown }).roast === BRIDGE_TAG && typeof (d as { type?: unknown }).type === "string";

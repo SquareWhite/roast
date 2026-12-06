@@ -1,7 +1,8 @@
 // The one comment box: new comments, replies and draft edits. Written for roast.
 // Without @agent the text becomes (or stays) a draft; with @agent it goes to
 // the agent at once, and the send button says so before you press it.
-// Enter sends, Shift+Enter is a new line (lib/submitKey.ts). A cut's note
+// Enter sends, Shift+Enter is a new line (lib/submitKey.ts); ⌘↵ (Ctrl+Enter
+// off a Mac) sends what's typed and lets App submit the review. A cut's note
 // ("cut" mode, or an edit of one with `optional`) may be empty. In "cut" mode
 // the cut is already made: the box only adds its note, Esc skips it.
 
@@ -10,6 +11,7 @@ import { AtSign, Send } from "lucide-react";
 import { mentionsAgent } from "../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
 import { isImeCompositionKey, isSubmitKey } from "../lib/submitKey.ts";
+import { isSubmitChord, MAC_KEYS } from "../lib/submitShortcut.ts";
 import { Button } from "./ui/button.tsx";
 import { Kbd } from "./ui/kbd.tsx";
 import { Textarea } from "./ui/textarea.tsx";
@@ -78,6 +80,14 @@ export function CommentBox({ mode, optional = mode === "cut", initial = "", plac
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isImeCompositionKey(e)) return;
+    if (isSubmitChord(e, MAC_KEYS)) {
+      // ⌘↵ / Ctrl+Enter: what's typed is saved as Enter would save it, then
+      // App's window listener submits the review (lib/submitShortcut.ts). A
+      // held-down repeat saves nothing more.
+      e.preventDefault();
+      if (!e.repeat && text.trim()) send();
+      return;
+    }
     if (mention !== null && (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey))) {
       e.preventDefault();
       pickMention();

@@ -41,7 +41,6 @@ test("validateAnchor: a figure anchor has lines, a figure and a rect; picture ne
     { ...IMAGE, figure: { kind: "image", src: "a\nb.png" } },
     { ...IMAGE, figure: { kind: "image", src: "x".repeat(2049) } },
     { ...DIAGRAM, figure: { kind: "diagram", src: "a.png" } }, // a diagram has none
-    { ...IMAGE, rect: undefined }, // a figure anchor marks an area
     { ...IMAGE, rect: { x: 0.9, y: 0, w: 0.5, h: 0.5 } }, // past the figure's edge
     { ...IMAGE, startLine: 0, endLine: 0 }, // lines are 1-based
     { ...IMAGE, startLine: 9, endLine: 7 },
@@ -49,6 +48,29 @@ test("validateAnchor: a figure anchor has lines, a figure and a rect; picture ne
     { quote: "x", startLine: 3, endLine: 3, rect: RECT }, // a rect needs a page or a figure
   ];
   for (const a of bad) assert.equal(status(() => validateAnchor(a)), 400, JSON.stringify(a));
+});
+
+test("validateAnchor: a comment on the whole figure has no rect (and no picture)", () => {
+  const { rect: _, ...whole } = IMAGE;
+  assert.deepEqual(validateAnchor(whole), whole);
+  const { rect: __, ...diagram } = DIAGRAM;
+  assert.deepEqual(validateAnchor(diagram), diagram);
+  assert.deepEqual(validateAnchor({ ...whole, picture: ".roast/x.png" }), whole);
+});
+
+test("POST /api/threads: a whole-figure comment needs no rect; a picture still needs one", async (t) => {
+  const md = await serve(t, "notes.md", "# Notes\n");
+  const { rect: _, ...whole } = IMAGE;
+  const ok = await request(md.port, "POST", "/api/threads", { body: { anchor: whole, text: "The whole chart is too busy." } });
+  assert.equal(ok.status, 200);
+  const th = (ok.body as { thread: Thread }).thread as Thread & { anchor: NonNullable<Thread["anchor"]> };
+  assert.deepEqual(th.anchor, whole);
+  assert.equal((th.anchor as { picture?: string }).picture, undefined);
+  assert.equal((await request(md.port, "POST", "/api/threads", { body: { anchor: whole, text: "x", picture: pngDataUrl(RED) } })).status, 400);
+  // Re-attached across rounds: a PATCH with new lines keeps it whole.
+  const moved = await request(md.port, "PATCH", `/api/threads/${th.id}`, { body: { anchor: { ...whole, startLine: 9, endLine: 9 } } });
+  assert.equal(moved.status, 200);
+  assert.deepEqual((moved.body as { thread: Thread }).thread.anchor, { ...whole, startLine: 9, endLine: 9 });
 });
 
 test("a re-attach moves a figure thread's lines and keeps its picture", () => {
@@ -150,6 +172,31 @@ test("round output: figure threads say their lines, the figure and the picture; 
 
 Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask.
 [c_9d9d] lost, was line 80, image old.png, marked area
+
+${MD_NEXT("docs/system-overview.md")}`,
+  );
+});
+
+test("round output: a comment on the whole figure says so, with no picture", () => {
+  const { rect: _, ...image } = IMAGE;
+  const { rect: __, ...diagram } = DIAGRAM;
+  const s = mdState([
+    thread("c_1a2b", { ...image, startLine: 42, endLine: 42, figure: { kind: "image", src: "./chart.png" } }, [msg("you", "Too busy overall.", 1)]),
+    thread("c_2c2c", { ...diagram, startLine: 50, endLine: 61 }, [msg("you", "Split this in two.", 1)]),
+    thread("c_9d9d", { ...image, startLine: 80, endLine: 80, figure: { kind: "image", src: "old.png" } }, [msg("you", "x", 0)], { lost: true }),
+  ]);
+  assert.equal(
+    formatRound(s, 1, "docs/system-overview.md"),
+    `Review of docs/system-overview.md: round 1 submitted, 2 open threads
+
+[c_1a2b] line 42, image ./chart.png (whole image)
+  you: Too busy overall.
+
+[c_2c2c] lines 50-61, diagram (whole diagram)
+  you: Split this in two.
+
+Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask.
+[c_9d9d] lost, was line 80, image old.png (whole image)
 
 ${MD_NEXT("docs/system-overview.md")}`,
   );

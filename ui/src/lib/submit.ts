@@ -6,6 +6,7 @@
 
 import { canSubmit } from "../../../src/shared/api.ts";
 import type { ReviewState } from "../../../src/shared/types.ts";
+import { applyOps, type Op } from "./queue.ts";
 
 export interface SubmitButton {
   label: "Submit";
@@ -39,4 +40,14 @@ export function submitButton(opts: {
             : `Sends ${count}: the agent replies and edits the ${state?.diff ? "code" : "file"}`
           : "Everything's resolved: Submit finishes the review";
   return { label: "Submit", disabled, hint };
+}
+
+/**
+ * Submit as it would be this instant: the review as stored with the outbox
+ * applied (a comment box's text saved a moment ago counts; a Submit already
+ * queued greys it out, so ⌘↵ held or pressed twice never submits twice).
+ */
+export function submitNow(base: ReviewState, ops: readonly Op[], opts: { outcomeFinished: boolean; offline: boolean }): SubmitButton {
+  const now = applyOps(base, ops);
+  return submitButton({ state: now.state, queued: now.submitQueued, finished: opts.outcomeFinished || now.state.finished, offline: opts.offline });
 }

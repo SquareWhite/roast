@@ -8,6 +8,7 @@ import { buildFileModel, fileModelKey } from "./lib/fileModel.ts";
 import { reattach } from "./lib/reattach.ts";
 import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
 import { POLL_MS, startHealthPoll, watchHealth, type HealthResult, type WorkerLike } from "./lib/healthPoll.ts";
+import { submitNow } from "./lib/submit.ts";
 import { tabStore } from "./lib/tabStore.ts";
 import type { PagePatch } from "./lib/web.ts";
 import {
@@ -88,6 +89,12 @@ export interface Review {
   editMessage: (messageId: string, text: string) => void;
   deleteMessage: (messageId: string) => void;
   submit: () => void;
+  /**
+   * ⌘↵: submits when Submit would do something now, judged on the outbox as
+   * it is this instant (a comment box's text saved a moment ago counts, and
+   * a Submit already queued makes a second one refused). Says whether it did.
+   */
+  trySubmit: () => boolean;
   /** Clear resolved: deletes these threads for good, those still resolved with no drafts once it goes out. */
   clearResolved: (threadIds: string[]) => void;
   /** The id a thread goes by now: the server's, once it replaced the temporary one `id`; else `id`. */
@@ -111,6 +118,10 @@ export function useReview(): Review {
 
   const loadedRef = useRef(loaded);
   const queueRef = useRef(queue);
+  const outcomeRef = useRef(outcome);
+  outcomeRef.current = outcome;
+  const onlineRef = useRef(online);
+  onlineRef.current = online;
   const busyRef = useRef(false);
   const againRef = useRef(false);
   /** Re-anchor patches already sent this session, so a server that stores them differently can't make us loop. */
@@ -358,6 +369,13 @@ export function useReview(): Review {
     editMessage: (messageId, text) => push({ kind: "edit", opId: tempId("o"), messageId, text }),
     deleteMessage: (messageId) => push({ kind: "delete", opId: tempId("o"), messageId }),
     submit: () => push({ kind: "submit", opId: tempId("o") }),
+    trySubmit: () => {
+      const s = loadedRef.current;
+      if (!s) return false;
+      if (submitNow(s.state, readQueue(), { outcomeFinished: outcomeRef.current === "finished", offline: onlineRef.current === false }).disabled) return false;
+      push({ kind: "submit", opId: tempId("o") });
+      return true;
+    },
     clearResolved: (threadIds) => {
       if (threadIds.length > 0) push({ kind: "clear", opId: tempId("o"), threadIds });
     },

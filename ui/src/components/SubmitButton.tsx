@@ -6,12 +6,25 @@
 // there's nothing to send. Submit greys out with aria-disabled, not
 // `disabled`, so it stays focusable and the hint stays reachable: the button
 // is described by the hint at all times (a hidden copy), and the tooltip
-// draws it. A press that sends plays a short ring.
+// draws it. A press that sends plays a short ring. ⌘↵ (Ctrl+Enter off a
+// Mac, lib/submitShortcut.ts) does what a click does: App calls `ring()` when
+// it sent, `refuse()` when there was nothing to send (a shake, and the hint
+// shows for a moment).
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { cn } from "@/lib/utils.ts";
+import { MAC_KEYS, submitKeysAria, submitKeysLabel } from "../lib/submitShortcut.ts";
 import { Button } from "./ui/button.tsx";
+import { Kbd } from "./ui/kbd.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
+
+/** What the keyboard shortcut asks of the button. */
+export interface SubmitButtonHandle {
+  /** It sent: the ring a click plays. */
+  ring: () => void;
+  /** Nothing to send: a shake, and the hint for a moment. */
+  refuse: () => void;
+}
 
 interface Props {
   label: string;
@@ -22,16 +35,20 @@ interface Props {
   className?: string;
   /** Where the hint goes: above in the dock at the bottom. */
   tipSide?: "top" | "bottom";
+  ref?: Ref<SubmitButtonHandle>;
 }
 
 const LONG_PRESS_MS = 450;
 const TOUCH_SHOW_MS = 2500;
 const PRESSED_MS = 600;
+const REFUSED_MS = 400;
 
-export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSide = "bottom" }: Props) {
+export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSide = "bottom", ref }: Props) {
   const hintId = useId();
   const [shown, setShown] = useState(false);
   const [pressed, setPressed] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const refuseTimer = useRef(0);
   const press = useRef<{ timer: number; long: boolean } | null>(null);
   const hideTimer = useRef(0);
   const pressTimer = useRef(0);
@@ -40,6 +57,7 @@ export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSi
     () => () => {
       window.clearTimeout(hideTimer.current);
       window.clearTimeout(pressTimer.current);
+      window.clearTimeout(refuseTimer.current);
       if (press.current) window.clearTimeout(press.current.timer);
     },
     [],
@@ -54,6 +72,23 @@ export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSi
   const endPress = () => {
     if (press.current) window.clearTimeout(press.current.timer);
   };
+  /** The ring of a press that sent. */
+  const ring = () => {
+    setPressed(false);
+    requestAnimationFrame(() => setPressed(true));
+    window.clearTimeout(pressTimer.current);
+    pressTimer.current = window.setTimeout(() => setPressed(false), PRESSED_MS);
+  };
+  useImperativeHandle(ref, () => ({
+    ring,
+    refuse: () => {
+      flash();
+      setRefused(false);
+      requestAnimationFrame(() => setRefused(true));
+      window.clearTimeout(refuseTimer.current);
+      refuseTimer.current = window.setTimeout(() => setRefused(false), REFUSED_MS);
+    },
+  }));
 
   return (
     <Tooltip open={shown} onOpenChange={setShown}>
@@ -64,6 +99,8 @@ export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSi
             data-submit
             aria-disabled={disabled || undefined}
             aria-describedby={hintId}
+            aria-keyshortcuts={submitKeysAria(MAC_KEYS)}
+            data-refused={refused || undefined}
             onPointerDown={(e) => {
               if (e.pointerType === "mouse") return;
               endPress();
@@ -86,13 +123,10 @@ export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSi
                 e.preventDefault();
                 return flash();
               }
-              setPressed(false);
-              requestAnimationFrame(() => setPressed(true));
-              window.clearTimeout(pressTimer.current);
-              pressTimer.current = window.setTimeout(() => setPressed(false), PRESSED_MS);
+              ring();
               onSubmit();
             }}
-            className={cn("px-3.5 font-semibold", className, pressed && "roast-pressed")}
+            className={cn("px-3.5 font-semibold", className, pressed && "roast-pressed", refused && "roast-refused")}
           >
             {label}
           </Button>
@@ -101,8 +135,11 @@ export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSi
           </span>
         </span>
       </TooltipTrigger>
-      <TooltipContent side={tipSide} align="end">
-        {hint}
+      <TooltipContent side={tipSide} align="end" data-submit-tip>
+        <span className="block">
+          <span className="font-semibold">Submit</span> · <Kbd className="border-background/25 bg-background/15 text-background">{submitKeysLabel(MAC_KEYS)}</Kbd>
+        </span>
+        <span className="block">{hint}</span>
       </TooltipContent>
     </Tooltip>
   );

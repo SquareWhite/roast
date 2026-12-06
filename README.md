@@ -23,7 +23,7 @@ To update, reinstall: `/plugin uninstall roast@roast`, then `/plugin install roa
 
 Ask the agent to write a doc, then say "roast it" (or "let me review spec.md"). You can also run `/roast:roast spec.md`.
 
-- The doc opens in your browser (in [Azulejo](#azulejo), in a pane next to the agent). Select a passage to comment on it, or comment on the whole file. Comments stay drafts until you click **Submit**.
+- The doc opens in your browser (in [Azulejo](#azulejo), in a pane next to the agent). Select a passage to comment on it, or comment on the whole file. Comments stay drafts until you click **Submit** (or press ⌘↵, Ctrl+Enter off a Mac).
 - Want a passage gone? Select it and click **Cut**: it shows struck through, and the agent deletes exactly that. A note on why is optional.
 - Tag **@agent** in a comment to ask a quick question: the answer shows up under it within a minute, and the file stays as it is.
 - On **Submit**, the agent replies under every comment and edits the file. The same tab picks up the new version, with each thread still on its passage.

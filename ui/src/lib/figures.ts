@@ -3,7 +3,8 @@
 // Written for roast. Pure: runs under node:test.
 //
 // A figure thread's anchor names its figure (`figure.kind`, an image's `src`
-// as written in the doc) and the figure's source lines. Which figure a thread
+// as written in the doc) and the figure's source lines; a marked area adds
+// its `rect`, a comment on the whole figure has none. Which figure a thread
 // sits on: among the figures of its kind (images: with its src), the one
 // nearest its lines. The same rule finds a thread's figure in the rendered doc
 // and re-attaches it when the file changes.
@@ -22,9 +23,24 @@ export interface FigureSpot {
   endLine: number;
 }
 
-/** True when the anchor marks an area on a figure. */
+/** True when the anchor is on a figure: an area marked on it, or (no `rect`) the whole figure. */
 export function isFigureAnchor(a: Anchor | null | undefined): a is Anchor & { figure: NonNullable<Anchor["figure"]> } {
   return !!a && typeof a.figure === "object" && a.figure !== null && (a.figure.kind === "image" || a.figure.kind === "diagram");
+}
+
+/** True when the anchor is on a whole figure: no area marked, no picture. */
+export function isWholeFigureAnchor(a: Anchor | null | undefined): a is Anchor & { figure: NonNullable<Anchor["figure"]> } {
+  return isFigureAnchor(a) && !a.rect;
+}
+
+/** A comment on a whole figure: its lines and what it is (an image's alt text as the quote), no rect. */
+export function wholeFigureAnchor(f: FigureSpot & { alt?: string }): Anchor {
+  return {
+    quote: f.alt ?? "",
+    startLine: f.startLine,
+    endLine: f.endLine,
+    figure: f.kind === "image" ? { kind: "image", src: f.src ?? "" } : { kind: "diagram" },
+  };
 }
 
 /** How far a figure's lines are from a line: 0 inside them. */
@@ -190,11 +206,11 @@ export function offsetAtLine(lines: readonly number[], line: number): number {
   return lo;
 }
 
-/** The label under a figure thread's quote: "line 7 · image kiln.svg · marked area". */
+/** The label under a figure thread's quote: "line 7 · image kiln.svg · marked area"; on the whole figure, "line 7 · image kiln.svg · whole image". */
 export function figureWhere(anchor: Anchor): string {
   const lines = anchor.endLine > anchor.startLine ? `lines ${anchor.startLine}–${anchor.endLine}` : `line ${anchor.startLine}`;
   const what = anchor.figure?.kind === "image" ? `image ${anchor.figure.src ?? ""}`.trimEnd() : "diagram";
-  return `${lines} · ${what} · marked area`;
+  return `${lines} · ${what} · ${anchor.rect ? "marked area" : `whole ${anchor.figure?.kind === "image" ? "image" : "diagram"}`}`;
 }
 
 /** A figure's title in the enlarged view: "kiln.svg" or "Diagram". */

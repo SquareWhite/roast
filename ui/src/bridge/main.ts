@@ -912,10 +912,23 @@ function start(): void {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       const t = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       const tag = t?.tagName ?? "";
-      if (t?.isContentEditable || tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes((t as HTMLInputElement).type))) return;
+      const typing = !!t?.isContentEditable || tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes((t as HTMLInputElement).type));
+      // ⌘↵ / Ctrl+Enter: the tab's Submit (it decides which modifier counts). In Interact, or
+      // typing in the page's own field, only when the page didn't use it; else at once.
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+        if (e.repeat) return;
+        const key = { type: "key", key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey } as const;
+        if (interact || typing) window.setTimeout(() => reachedWindow === e && !e.defaultPrevented && send(key), 0);
+        else {
+          e.preventDefault();
+          send(key);
+        }
+        return;
+      }
+      if (typing) return;
       // Cmd/Ctrl+Z takes back a mark under way (not in Interact: the page's own undo).
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "z" || e.code === "KeyZ")) {
         if (!interact && pending.length > 0) {

@@ -39,6 +39,7 @@ Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7
 
 - A thread header like `page 3, marked area (picture: <path>)` means the user drew on the page. Open the picture with the Read tool before you reply: it shows the area and their marks.
 - In markdown, `line 42, image <src>, marked area (picture: <path>)` or `lines 50-61, diagram, marked area (picture: <path>)` is an area marked on that image or mermaid diagram: open the picture the same way, then fix the image's source or the diagram's code.
+- `line 42, image <src> (whole image)` or `lines 50-61, diagram (whole diagram)` is a comment on the whole figure: there's no marked area and no picture. Look at the image (Read it) or the diagram's code to see what they mean.
 - You usually can't edit a PDF or image in place. If you made it from a source (markdown, HTML, a chart script), edit the source and make the file again, then wait again. If you can't, reply with what you'd change.
 
 ## Running apps
