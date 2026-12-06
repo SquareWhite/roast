@@ -12,8 +12,14 @@
 //   and highlighted at once, so a hunk inside a comment or a string colours right.
 // - The Files panel (a FloatingPanel, top left): the files as a tree, open
 //   threads and Viewed ticks, "N of M viewed"; a click goes to the file.
-// - The dock: previous / next file, Split | Unified, next open thread, a
-//   comment on the whole change.
+// - The dock: previous / next file, Split | Unified, Wrap lines, next open
+//   thread, a comment on the whole change.
+// - Long lines don't wrap by default (a phone wraps them): in Split each side
+//   scrolls sideways on its own, in Unified the file scrolls as one, rows stay
+//   level and cards stay put (only the code moves; lib/diffScroll.ts). Wrap
+//   lines in the dock wraps them instead; remembered per viewer.
+// - Room after the last file (`tailRoom`), so a step or a tree jump brings
+//   any file's header to the stage's top, also in a short diff.
 // - Threads show as cards under their last line (and a file's at its top),
 //   with Reply and Resolve; resolved ones fold to a line.
 //
@@ -24,8 +30,8 @@
 // (lib/diffTree.ts); the rest is written here: Plannotator's own viewer runs
 // on @pierre/diffs, which roast doesn't take.
 
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
-import { ArrowDownRight, Check, ChevronDown, ChevronLeft, ChevronRight, FolderTree, MessageSquarePlus } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
+import { ArrowDownRight, Check, ChevronDown, ChevronLeft, ChevronRight, FolderTree, MessageSquarePlus, WrapText } from "lucide-react";
 import type { DiffFile } from "../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
@@ -49,7 +55,8 @@ import {
   type DiffRow,
   type LineRow,
 } from "../lib/diffModel.ts";
-import { useLayout, useViewed, viewedKey, type DiffLayout } from "../lib/diffPrefs.ts";
+import { useLayout, useViewed, useWrap, viewedKey, type DiffLayout } from "../lib/diffPrefs.ts";
+import { tailRoom, wheelDx } from "../lib/diffScroll.ts";
 import { fileTree, inTreeOrder, treeRows } from "../lib/diffTree.ts";
 import { isCut } from "../lib/cut.ts";
 import { rowOf, useGutterDrag } from "../lib/gutterDrag.ts";
@@ -106,6 +113,9 @@ export function DiffView(props: DiffViewProps) {
   const wide = useMedia(WIDE_QUERY);
   const [pref, setPref] = useLayout();
   const layout: DiffLayout = phone ? "unified" : pref;
+  const [wrapPref, setWrap] = useWrap();
+  // Not chosen yet: a phone wraps long lines, a wider screen scrolls them sideways.
+  const wrap = wrapPref ?? phone;
   // The page, the tree and the Threads list all go in the tree's order.
   const files = useMemo(() => inTreeOrder(diff.files), [diff.files]);
   const tree = useMemo(() => treeRows(fileTree(files)), [files]);
@@ -232,6 +242,37 @@ export function DiffView(props: DiffViewProps) {
     onSelect(anchor, rects[rects.length - 1] ?? range.getBoundingClientRect());
   };
 
+  // Room after the last file, so its header (and every one before it) can reach the stage's top.
+  const filesRef = useRef<HTMLDivElement>(null);
+  const [tail, setTail] = useState(0);
+  // An effect, not a layout effect: the stage registers its scroller in its own layout effect, after ours.
+  useEffect(() => {
+    const s = stageScroller();
+    const box = filesRef.current;
+    const root = rootRef.current;
+    if (!s || !box || !root) return;
+    let frame = 0;
+    const run = () => {
+      frame = 0;
+      const last = box.lastElementChild;
+      if (!last) return setTail(0);
+      const pad = parseFloat(getComputedStyle(root).paddingBottom) || 0;
+      setTail(tailRoom(s.clientHeight, box.getBoundingClientRect().bottom - last.getBoundingClientRect().top + pad));
+    };
+    run();
+    if (typeof ResizeObserver === "undefined") return;
+    // The stage resized, or a file folded, unfolded, wrapped or switched layout.
+    const ro = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(run);
+    });
+    ro.observe(s);
+    ro.observe(box);
+    return () => {
+      ro.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [files.length]);
+
   const viewedCount = keys.filter((k) => viewed.has(k)).length;
   const inset = !phone && !treeOpen ? TREE_BUTTON_ROOM : 0;
 
@@ -240,6 +281,7 @@ export function DiffView(props: DiffViewProps) {
       ref={rootRef}
       className="diff-review min-w-0 pb-28"
       data-layout={layout}
+      data-wrap={wrap ? "on" : "off"}
       style={{ paddingLeft: wide && treeOpen ? TREE_ROOM : undefined, "--diff-head-inset": `${inset}px` } as CSSProperties}
     >
       <HudSlot at="top-left">
@@ -270,11 +312,13 @@ export function DiffView(props: DiffViewProps) {
           onStep={(d) => jumpTo(current + d)}
           layout={layout}
           onLayout={setPref}
+          wrap={wrap}
+          onWrap={setWrap}
           treeOpen={treeOpen}
           onTree={() => setTreeOpen((o) => !o)}
         />
       </HudSlot>
-      <div className="diff-files" onMouseUp={() => requestAnimationFrame(readSelection)} onKeyUp={(e) => e.shiftKey && readSelection()}>
+      <div ref={filesRef} className="diff-files" onMouseUp={() => requestAnimationFrame(readSelection)} onKeyUp={(e) => e.shiftKey && readSelection()}>
         {files.map((file, i) => (
           <DiffFileSection
             key={file.path}
@@ -282,6 +326,7 @@ export function DiffView(props: DiffViewProps) {
             file={file}
             rows={rows[i] ?? null}
             layout={layout}
+            wrap={wrap}
             session={session}
             threads={threads}
             open={open.get(file.path) ?? 0}
@@ -299,6 +344,7 @@ export function DiffView(props: DiffViewProps) {
           />
         ))}
       </div>
+      {tail > 0 && <div data-diff-tail="" aria-hidden="true" style={{ height: tail }} />}
     </div>
   );
 }
@@ -328,7 +374,20 @@ function NextThreadIcon() {
   );
 }
 
-function DiffDock({ phone, current, count, onStep, layout, onLayout, treeOpen, onTree }: { phone: boolean; current: number; count: number; onStep: (d: 1 | -1) => void; layout: DiffLayout; onLayout: (l: DiffLayout) => void; treeOpen: boolean; onTree: () => void }) {
+interface DiffDockProps {
+  phone: boolean;
+  current: number;
+  count: number;
+  onStep: (d: 1 | -1) => void;
+  layout: DiffLayout;
+  onLayout: (l: DiffLayout) => void;
+  wrap: boolean;
+  onWrap: (on: boolean) => void;
+  treeOpen: boolean;
+  onTree: () => void;
+}
+
+function DiffDock({ phone, current, count, onStep, layout, onLayout, wrap, onWrap, treeOpen, onTree }: DiffDockProps) {
   const ui = useThreadsUi();
   return (
     <ToolDock label="Code changes" data-diff-dock="">
@@ -364,6 +423,9 @@ function DiffDock({ phone, current, count, onStep, layout, onLayout, treeOpen, o
           />
         </>
       )}
+      <DockButton label="Wrap lines" active={wrap} onClick={() => onWrap(!wrap)} data-diff-wrap="">
+        <WrapText />
+      </DockButton>
       <DockSeparator className={phone ? "mx-0.5" : undefined} />
       <DockButton label="Next open thread" keys="N" onClick={() => ui.step(1)} disabled={ui.openCount === 0}>
         <NextThreadIcon />
@@ -434,6 +496,8 @@ interface SectionProps {
   file: DiffFile;
   rows: DiffRow[] | null;
   layout: DiffLayout;
+  /** Long lines wrap; off: they stay on one line and the code scrolls sideways. */
+  wrap: boolean;
   session: string;
   threads: Thread[];
   open: number;
@@ -578,6 +642,26 @@ function DiffFileSection(p: SectionProps) {
     else delete body.dataset.selectSide;
   };
 
+  // Lines that don't wrap: how far each side's widest line runs past its room, and the wheel's sideways part.
+  const over = useOverflow(bodyRef, !p.wrap && drawn && !p.folded, split !== null, [rows, pieces, layout]);
+  useEffect(() => {
+    const body = bodyRef.current;
+    if (!body || p.wrap) return;
+    const onWheel = (e: WheelEvent) => {
+      const dx = wheelDx(e);
+      if (dx === 0) return;
+      const target = e.target as Element;
+      if (!target.closest?.(".diff-row")) return; // a card or a hunk header: the stage's
+      const side = split ? target.closest<HTMLElement>("[data-side]")?.dataset.side : "new";
+      const bar = side ? body.querySelector<HTMLElement>(`[data-xbar-side="${side}"] .diff-xscroll`) : null;
+      if (!bar) return;
+      e.preventDefault(); // also at either end: no swipe back through the history
+      bar.scrollLeft += dx;
+    };
+    body.addEventListener("wheel", onWheel, { passive: false });
+    return () => body.removeEventListener("wheel", onWheel);
+  }, [p.wrap, split, drawn, p.folded]);
+
   const cards = (list: readonly Thread[] | undefined) =>
     list?.map((t) => <InlineThread key={t.id} t={t} focused={t.id === focusId} onFocus={onFocus} actions={p.actions} pendingIds={p.pendingIds} offline={p.offline} />);
 
@@ -636,6 +720,7 @@ function DiffFileSection(p: SectionProps) {
         onClick={onBodyClick}
       >
         {out}
+        {!p.wrap && (over.old > 0 || over.new > 0) && <ScrollBars body={bodyRef} over={over} split={split !== null} />}
       </div>
     );
   }
@@ -718,7 +803,12 @@ const HunkRow = memo(function HunkRow({ index, label }: { index: number; label: 
 const LineCells = memo(function LineCells({ index, row, pieces, cls, side }: { index: number; row: LineRow; pieces: Piece[] | null; cls: string; side?: "old" | "new" }) {
   const where = row.kind === "del" ? `old line ${row.oldLine}` : `line ${row.newLine}`;
   const title = `Comment on ${where} (drag for more)`;
-  const text = <span className="code-text">{pieces ? <Pieces pieces={pieces} /> : row.text}</span>;
+  // `.diff-code` is what moves when the line doesn't wrap and its side scrolls sideways.
+  const text = (
+    <span className="code-text">
+      <span className="diff-code">{pieces ? <Pieces pieces={pieces} /> : row.text}</span>
+    </span>
+  );
   if (side) {
     const n = side === "old" ? row.oldLine : row.newLine;
     return (
@@ -746,6 +836,106 @@ const LineCells = memo(function LineCells({ index, row, pieces, cls, side }: { i
     </div>
   );
 });
+
+// --- Sideways scrolling, when lines don't wrap
+
+type Over = { old: number; new: number };
+const NO_OVER: Over = { old: 0, new: 0 };
+
+/**
+ * How far the widest line on each side runs past the room its side has (px),
+ * measured after each render and when the file's box resizes. Unified counts
+ * as one side ("new"). All 0 while lines wrap.
+ */
+function useOverflow(bodyRef: RefObject<HTMLDivElement | null>, on: boolean, split: boolean, deps: unknown[]): Over {
+  const [over, setOver] = useState<Over>(NO_OVER);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!on || !body) {
+      setOver(NO_OVER);
+      return;
+    }
+    const side = (sel: string): number => {
+      const texts = body.querySelectorAll<HTMLElement>(sel);
+      if (texts.length === 0) return 0;
+      const cs = getComputedStyle(texts[0]!);
+      const room = texts[0]!.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+      let widest = 0;
+      for (const t of texts) widest = Math.max(widest, (t.firstElementChild as HTMLElement | null)?.offsetWidth ?? 0);
+      return Math.max(0, Math.ceil(widest - room));
+    };
+    const measure = () => {
+      const next = split ? { old: side('.diff-half[data-side="old"] > .code-text'), new: side('.diff-half[data-side="new"] > .code-text') } : { old: 0, new: side(".diff-row > .code-text") };
+      setOver((prev) => (prev.old === next.old && prev.new === next.new ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    let frame = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    });
+    ro.observe(body);
+    return () => {
+      cancelAnimationFrame(frame);
+      ro.disconnect();
+    };
+    // `deps`: the rows, their pieces and the layout, as the caller passes them.
+  }, [on, split, ...deps]);
+  return over;
+}
+
+/**
+ * The sideways scrollbars at the foot of a file (sticky to the stage's
+ * bottom while the file shows): one per side in Split, one in Unified. Each
+ * is a real scroller over an empty strip `over` px wider than itself; its
+ * scroll moves that side's code (`--x-old` / `--x-new` on the file's body).
+ * A wheel or trackpad move over the code scrolls it too (DiffFileSection).
+ */
+function ScrollBars({ body, over, split }: { body: RefObject<HTMLDivElement | null>; over: Over; split: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  // In step with the bars after every render: a bar that went (or shrank) leaves its side at its new place.
+  useLayoutEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    for (const side of ["old", "new"] as const) {
+      const bar = ref.current?.querySelector<HTMLElement>(`[data-xbar-side="${side}"] .diff-xscroll`);
+      el.style.setProperty(`--x-${side}`, String(bar?.scrollLeft ?? 0));
+    }
+  });
+  useEffect(
+    () => () => {
+      body.current?.style.removeProperty("--x-old");
+      body.current?.style.removeProperty("--x-new");
+    },
+    [body],
+  );
+  const cell = (side: "old" | "new") =>
+    over[side] > 0 ? (
+      <div className="diff-xcell" data-xbar-side={side}>
+        <div
+          className="diff-xscroll"
+          onScroll={(e) => body.current?.style.setProperty(`--x-${side}`, String(e.currentTarget.scrollLeft))}
+        >
+          <div className="diff-xstrip" style={{ width: `calc(100% + ${over[side]}px)` }} />
+        </div>
+      </div>
+    ) : (
+      <div className="diff-xcell" aria-hidden="true" />
+    );
+  return (
+    <div ref={ref} className="diff-xbar" data-xbar="" data-split={split ? "" : undefined}>
+      {split ? (
+        <>
+          {cell("old")}
+          {cell("new")}
+        </>
+      ) : (
+        cell("new")
+      )}
+    </div>
+  );
+}
 
 /** A thread's card under its lines. A resolved one folds to a line until you open it. */
 function InlineThread({ t, focused, onFocus, actions, pendingIds, offline }: { t: Thread; focused: boolean; onFocus: (id: string | null) => void; actions: ThreadActions; pendingIds: Set<string>; offline: boolean }) {

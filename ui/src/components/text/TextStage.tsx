@@ -8,7 +8,8 @@
 // - Margin cards (MarginCards.tsx): unpinned on a wide stage, each open
 //   thread sits as a card beside its passage; the column moves left to make
 //   room when it must (lib/margin.ts). Pinned or narrow: no cards (the panel,
-//   or the popovers by a passage, serve).
+//   or the popovers by a passage, serve). An open card folds on Escape, its
+//   X, or a click on empty stage space (not a drag or a selection).
 // - Contents (Contents.tsx, markdown with 2+ headings): top left.
 // - The dock: Select text (T), Area (R: a figure, enlarged), Cut (X), a
 //   comment on the whole file, and a doc's Source switch. The keys and icons
@@ -27,6 +28,7 @@ import { contentsOf, sectionCounts, type ContentsItem } from "../../lib/contents
 import type { DocModel } from "../../lib/docModel.ts";
 import { CONTENTS_ROOM, EDGE, marginLayout } from "../../lib/margin.ts";
 import { CODE_TOOLS, DOC_TOOLS, toolKey, type TextTool } from "../../lib/toolKeys.ts";
+import { stageScroller } from "../../lib/stage.ts";
 import { ordered } from "../../lib/threadsModel.ts";
 import { DockButton, DockSeparator, DockTools, HudSlot, ToolDock, type DockTool } from "../hud/index.ts";
 import { dockTools } from "../hud/tools.tsx";
@@ -40,6 +42,9 @@ export type { TextTool } from "../../lib/toolKeys.ts";
 
 /** A markdown doc: rendered, or its raw source in the code view. */
 export type DocView = "rendered" | "source";
+
+/** What a click on the stage may land on and keep an open margin card: a card, a popover by a passage, a control. */
+const STAGE_KEEPS = '[data-margin-card],[data-slot="popover-content"],[data-figure-lightbox],[role="dialog"],[role="alertdialog"],a,button,input,textarea,select,label,[contenteditable]';
 
 const DOC_COLUMN = { max: 680, min: 600 };
 const CODE_COLUMN = { max: 1100, min: 600 };
@@ -152,6 +157,43 @@ export function TextStage(props: TextStageProps) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  // ---- a click on empty stage space folds an open margin card (as Escape and its X do)
+  const cardOpen = cardsLeft !== null && focusId !== null && cardThreads.some((t) => t.id === focusId);
+  const foldRef = useRef({ threads, located: props.located, onFocus: props.onFocus });
+  foldRef.current = { threads, located: props.located, onFocus: props.onFocus };
+  useEffect(() => {
+    if (!cardOpen) return;
+    // Where the press started, and whether it cleared a selection: a drag, or a click that ends a selection, keeps the card.
+    let down: { x: number; y: number; selected: boolean } | null = null;
+    const onDown = (e: PointerEvent) => {
+      const s = window.getSelection();
+      down = { x: e.clientX, y: e.clientY, selected: !!s && !s.isCollapsed };
+    };
+    const onClick = (e: MouseEvent) => {
+      const start = down;
+      down = null;
+      if (e.button !== 0 || !start || start.selected || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 4) return;
+      const s = window.getSelection();
+      if (s && !s.isCollapsed) return;
+      const target = e.target instanceof Element ? e.target : null;
+      const stage = stageScroller();
+      if (!target || !stage?.contains(target)) return; // the HUD, the header, a menu: not the stage
+      if (target.closest(STAGE_KEEPS)) return;
+      const card = document.querySelector<HTMLElement>("[data-margin-card][data-focused]");
+      if (!card || [...card.querySelectorAll("textarea")].some((t) => t.value.trim() !== "")) return; // a reply being written
+      const { threads: all, located, onFocus } = foldRef.current;
+      const onHighlight = all.some((t) => located(t.id)?.rects.some((r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom));
+      if (onHighlight) return; // App opens that thread
+      onFocus(null);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [cardOpen]);
 
   const tools = dockTools(toolIds);
 

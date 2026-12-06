@@ -1,7 +1,7 @@
 // What a viewer keeps of a `roast diff` review in their own browser: Split
-// or Unified, and which files they ticked as Viewed. localStorage (per port,
-// as the tab's other settings); every storage call is wrapped, so a private
-// window or full storage just forgets. Written for roast.
+// or Unified, Wrap lines on or off, and which files they ticked as Viewed.
+// localStorage (per port, as the tab's other settings); every storage call is
+// wrapped, so a private window or full storage just forgets. Written for roast.
 //
 // A Viewed tick is kept under the file's path and a hash of its patch, so it
 // un-ticks by itself when the file changes. `hashText` is Plannotator's
@@ -13,6 +13,7 @@ import { useCallback, useState } from "react";
 
 export const LAYOUT_KEY = "roast-diff-layout";
 export const VIEWED_KEY = "roast-diff-viewed";
+export const WRAP_KEY = "roast-diff-wrap";
 /** Ticks kept at most (the oldest go first). */
 export const VIEWED_MAX = 500;
 
@@ -60,6 +61,24 @@ export function saveLayout(layout: DiffLayout, s: PrefStore | null = store()): v
   }
 }
 
+/** Wrap lines: true or false once the viewer chose, null until then (the view picks: a phone wraps, a wide screen doesn't). */
+export function loadWrap(s: PrefStore | null = store()): boolean | null {
+  try {
+    const got = s?.getItem(WRAP_KEY);
+    return got === "on" ? true : got === "off" ? false : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveWrap(wrap: boolean, s: PrefStore | null = store()): void {
+  try {
+    s?.setItem(WRAP_KEY, wrap ? "on" : "off");
+  } catch {
+    // no storage: the choice lasts until the tab reloads
+  }
+}
+
 export function loadViewed(s: PrefStore | null = store()): string[] {
   try {
     const got: unknown = JSON.parse(s?.getItem(VIEWED_KEY) ?? "[]");
@@ -90,6 +109,16 @@ export function useLayout(): [DiffLayout, (layout: DiffLayout) => void] {
     saveLayout(next);
   }, []);
   return [layout, set];
+}
+
+/** Wrap lines (null: not chosen yet), saved as it changes. */
+export function useWrap(): [boolean | null, (wrap: boolean) => void] {
+  const [wrap, setWrap] = useState(() => loadWrap());
+  const set = useCallback((next: boolean) => {
+    setWrap(next);
+    saveWrap(next);
+  }, []);
+  return [wrap, set];
 }
 
 /** The ticked keys, and a setter that saves. Without storage the ticks live in memory until a reload. */

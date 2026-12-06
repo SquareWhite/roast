@@ -1,13 +1,15 @@
 // The diff view's pieces (phase B): word-level highlights in a changed pair
 // (ui/src/lib/wordDiff.ts), split rows and their filler (diffModel.ts), where
 // inline thread cards go, the file tree's order (diffTree.ts), and the Viewed
-// ticks and layout kept per viewer (diffPrefs.ts).
+// ticks, layout and Wrap lines kept per viewer (diffPrefs.ts), the room after
+// the last file and the wheel's sideways part (diffScroll.ts).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Anchor, Thread } from "../src/shared/types.ts";
 import { diffRows, diffSpans, inlineThreads, pairRows, showsInline, splitRows, wholeFileAnchor, type DiffRow, type SplitRow } from "../ui/src/lib/diffModel.ts";
-import { hashText, loadLayout, loadViewed, saveLayout, saveViewed, viewedKey, VIEWED_KEY, VIEWED_MAX, type PrefStore } from "../ui/src/lib/diffPrefs.ts";
+import { hashText, loadLayout, loadViewed, loadWrap, saveLayout, saveViewed, saveWrap, viewedKey, VIEWED_KEY, VIEWED_MAX, WRAP_KEY, type PrefStore } from "../ui/src/lib/diffPrefs.ts";
+import { tailRoom, wheelDx } from "../ui/src/lib/diffScroll.ts";
 import { fileTree, inTreeOrder, treeRows } from "../ui/src/lib/diffTree.ts";
 import { markPieces, tokens, wordDiff } from "../ui/src/lib/wordDiff.ts";
 
@@ -247,4 +249,56 @@ test("Split or Unified is remembered; Split by default", () => {
   saveLayout("split", s);
   assert.equal(loadLayout(s), "split");
   assert.equal(loadLayout(null), "split");
+});
+
+test("Wrap lines is remembered once chosen; unset until then; bad storage forgets quietly", () => {
+  const s = memoryStore();
+  assert.equal(loadWrap(s), null, "not chosen: the view picks (a phone wraps)");
+  saveWrap(true, s);
+  assert.equal(loadWrap(s), true);
+  assert.equal(s.getItem(WRAP_KEY), "on");
+  saveWrap(false, s);
+  assert.equal(loadWrap(s), false);
+  s.setItem(WRAP_KEY, "maybe");
+  assert.equal(loadWrap(s), null);
+  const broken: PrefStore = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("full");
+    },
+  };
+  assert.equal(loadWrap(broken), null);
+  assert.doesNotThrow(() => saveWrap(true, broken));
+  assert.equal(loadWrap(null), null);
+});
+
+test("the room after the last file: enough for its top to reach the stage's top, none when it's tall", () => {
+  // A 900 px stage; the last file is 200 px with 112 px of padding under it: 588 px more.
+  assert.equal(tailRoom(900, 200 + 112), 588);
+  // Exactly the stage's height under its top: nothing to add.
+  assert.equal(tailRoom(900, 900), 0);
+  // A long last file: no tail at all.
+  assert.equal(tailRoom(900, 4000), 0);
+  // Fractions round up, so the header can reach the top and not stop a pixel short.
+  assert.equal(tailRoom(900.4, 300), 601);
+  // A folded last file is just its header.
+  assert.equal(tailRoom(700, 41 + 112), 547);
+  // No stage yet, or nothing measured: nothing.
+  assert.equal(tailRoom(0, 100), 0);
+  assert.equal(tailRoom(900, Number.NaN), 0);
+  assert.equal(tailRoom(900, -50), 900, "a negative measure counts as none under the top");
+});
+
+test("the wheel's sideways part: a sideways swipe, or Shift with a plain wheel; never a mostly-vertical move", () => {
+  const w = (deltaX: number, deltaY: number, shiftKey = false, deltaMode = 0) => wheelDx({ deltaX, deltaY, shiftKey, deltaMode });
+  assert.equal(w(40, 3), 40, "a trackpad swipe to the right");
+  assert.equal(w(-25, 10), -25);
+  assert.equal(w(5, 40), 0, "mostly vertical: the stage scrolls");
+  assert.equal(w(0, 0), 0);
+  assert.equal(w(0, 30, true), 30, "Shift + wheel (Windows, Linux)");
+  assert.equal(w(30, 0, true), 30, "Shift + wheel (macOS turns it sideways itself)");
+  assert.equal(w(3, 0, false, 1), 48, "lines");
+  assert.equal(w(0, -1, true, 2), -400, "pages");
 });

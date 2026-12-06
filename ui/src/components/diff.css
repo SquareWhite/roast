@@ -189,6 +189,76 @@
   padding-left: 0.4em;
 }
 
+/* Long lines that don't wrap (Wrap lines off, the default on a wide screen):
+   each line stays on one line, clipped at its side's edge, and only the code
+   moves sideways (`--x-old` / `--x-new` from the scrollbars at the file's
+   foot), so rows stay level, numbers stay put and cards never move. */
+.diff-review[data-wrap="off"] .diff-row .code-text {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow: hidden;
+}
+.diff-review[data-wrap="off"] .diff-code {
+  display: block; /* not inline-block: a cut's strike and a resolved underline reach it */
+  width: max-content;
+  transform: translateX(calc(var(--x-new, 0) * -1px));
+}
+.diff-review[data-wrap="off"] .diff-half[data-side="old"] .diff-code {
+  transform: translateX(calc(var(--x-old, 0) * -1px));
+}
+/* The scrollbars: sticky to the stage's bottom while the file shows, under the code (not the numbers). */
+.diff-xbar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.diff-xbar:not([data-split]) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.diff-xbar > :nth-child(2) {
+  border-left: 1px solid var(--border);
+}
+.diff-xcell {
+  min-width: 0;
+  padding-left: calc(var(--ln-digits, 2) * 1ch + 1.6em + 1.6em + 0.4em);
+  padding-right: 1em;
+  background: color-mix(in srgb, var(--card) 88%, transparent);
+}
+.diff-xbar:not([data-split]) .diff-xcell {
+  padding-left: calc(var(--ln-digits, 2) * 2ch + 2.6em + 1.6em + 0.4em);
+}
+/* Drawn by hand, so it shows also where the system hides scrollbars until you scroll. */
+.diff-xscroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.diff-xscroll::-webkit-scrollbar {
+  height: 8px;
+}
+.diff-xscroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.diff-xscroll::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--foreground) 22%, transparent) padding-box;
+}
+.diff-xscroll::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--foreground) 38%, transparent);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .diff-xscroll {
+    scrollbar-width: thin;
+  }
+}
+.diff-xstrip {
+  height: 1px;
+}
+
 /* The changed words of a pair. */
 .diff-word {
   border-radius: 2px;

@@ -690,6 +690,7 @@ async function main(): Promise<void> {
     if (only.includes("diff")) {
       await diffReview();
       await diffView();
+      await diffShort();
     }
     if (only.includes("pdf")) {
       await pdfReview();
@@ -1073,6 +1074,7 @@ ${NEXT_ROUND}`,
   await imageCanvas();
   await diffReview();
   await diffView();
+  await diffShort();
   await cuts();
   await clearResolvedThreads();
   await threadsComponent();
@@ -1607,7 +1609,7 @@ const TOAST = `export function Toast({ text }: { text: string }) {
   return <div role="status">{text}</div>;
 }
 `;
-// A long new file last, so every file before it can scroll to the stage's top.
+// A long new file last: it reaches the stage's top by itself, so the diff gets no room after it (a short diff does: diffShort).
 const ZONES = Array.from({ length: 70 }, (_, i) => `export const ZONE_${i + 1} = "zone-${i + 1}";`).join("\n") + "\n";
 
 const layoutNow = () => js<string>(`document.querySelector(".diff-review")?.dataset.layout ?? ""`);
@@ -1619,7 +1621,7 @@ const viewedFooter = () => js<string>(`document.querySelector("[data-viewed-coun
 /** The marked words under `root`: each run of marked pieces in a line, "-" on a removed line, "+" on an added one. */
 const markedWords = (root: string) =>
   js<string[]>(
-    `[...document.querySelectorAll('${root} .diff-row .code-text')].flatMap((ct) => { const sign = ct.closest(".diff-del") ? "-" : "+"; const out = []; let cur = null; for (const p of ct.children) { if (p.querySelector(".diff-word") || p.classList.contains("diff-word")) cur = (cur ?? "") + p.textContent; else if (cur !== null) { out.push(sign + cur); cur = null; } } if (cur !== null) out.push(sign + cur); return out; })`,
+    `[...document.querySelectorAll('${root} .diff-row .code-text')].flatMap((ct) => { const sign = ct.closest(".diff-del") ? "-" : "+"; const out = []; let cur = null; for (const p of (ct.querySelector(".diff-code") ?? ct).children) { if (p.querySelector(".diff-word") || p.classList.contains("diff-word")) cur = (cur ?? "") + p.textContent; else if (cur !== null) { out.push(sign + cur); cur = null; } } if (cur !== null) out.push(sign + cur); return out; })`,
   );
 
 async function diffView(): Promise<void> {
@@ -1646,7 +1648,7 @@ async function diffView(): Promise<void> {
   reviewFile = "diff/feature~settings-save@main";
   await setViewport(1440, 900);
   // A clean slate: Split, nothing viewed.
-  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); } catch {} })()`);
+  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); localStorage.removeItem("roast-diff-wrap"); } catch {} })()`);
 
   // The tab moves to the new review by itself (a reload now would first show the last review's cached state).
   let run = await startRoast([], "diff");
@@ -1656,6 +1658,7 @@ async function diffView(): Promise<void> {
   equal("files in the tree's order", await js<string[]>(`[...document.querySelectorAll("section[data-diff-path]")].map((s) => s.dataset.diffPath)`), order);
   equal("the tree rows", await js<string[]>(`[...document.querySelectorAll("[data-file-tree] li")].map((li) => li.textContent.trim())`), ["src", "settings", "SettingsForm.tsx", "ui", "Toast.tsx", "api.ts", "user.ts", "zones.ts"]);
   equal("Split by default", await layoutNow(), "split");
+  check("a long last file: no room added after it", await js<boolean>(`!document.querySelector("[data-diff-tail]")`));
   check("the file name is bold in its header", await js<boolean>(`document.querySelector('section[data-diff-path="src/api.ts"] .diff-file-head strong')?.textContent === "api.ts"`));
   check("a new file says so", await js<boolean>(`document.querySelector('section[data-diff-path="src/ui/Toast.tsx"] [data-file-badge]')?.textContent === "new"`));
   check(
@@ -1813,7 +1816,218 @@ async function diffView(): Promise<void> {
   check("user.ts still ticked and folded", await js<boolean>(`document.querySelector('section[data-diff-path="src/user.ts"]').hasAttribute("data-folded")`));
   await stop(run.child);
   await ended(run, "SIGTERM");
-  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); } catch {} })()`);
+  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); localStorage.removeItem("roast-diff-wrap"); } catch {} })()`);
+  await setViewport(1400, 1000);
+  workDir = fileDir;
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- a short diff, long lines
+// Its own step: a diff shorter than the stage (every file's header still
+// reaches the stage's top, from the dock and the tree, with no more room
+// after the last file than that takes), long lines that don't wrap by default
+// (each Split side scrolls sideways on its own, rows stay level, cards stay
+// put; Unified scrolls as one), Wrap lines kept over a reload, a phone that
+// wraps, and comments on a long line in both modes.
+
+const ROUTE_TAIL = ` stops: ["quay", "market", "bridge", "mill", "chapel", "lighthouse", "ferry", "dunes", "orchard", "museum", "station", "harbour"], every: 20, lit: true,`;
+const ROUTE_MAIN = `export const ROUTE = {
+  name: "harbour loop",
+  plan: { note: "first draft",${ROUTE_TAIL} tail: "lanternend" },
+  start: "18:00",
+};
+`;
+const ROUTE_BRANCH = `export const ROUTE = {
+  name: "harbour loop",
+  plan: { note: "second draft",${ROUTE_TAIL} tail: "beaconend" },
+  start: "18:30",
+};
+`;
+const STOPS_MAIN = `export const STOPS = 12;
+export const LOOP = true;
+`;
+const STOPS_BRANCH = `export const STOPS = 14;
+export const LOOP = true;
+`;
+const HINT = `export const HINT = "Bring a torch.";
+`;
+
+const ROUTE_SEL = `section[data-diff-path="src/route.ts"]`;
+/** The long line's code on one side of src/route.ts. */
+const longCode = (side: "old" | "new") => `document.querySelector('${ROUTE_SEL} .diff-row.${side === "old" ? "diff-del" : "diff-add"}[data-${side}="3"] .diff-code')`;
+const wrapNow = () => js<string>(`document.querySelector(".diff-review")?.dataset.wrap ?? ""`);
+/** Every split row of route.ts: its two halves the same height and level. */
+const splitLevel = () =>
+  js<boolean>(`[...document.querySelectorAll('${ROUTE_SEL} .diff-split-row')].every((r) => { const [a, b] = [...r.children].map((c) => c.getBoundingClientRect()); return Math.abs(a.height - b.height) < 0.5 && Math.abs(a.top - b.top) < 0.5; })`);
+/** The long row's height against a short row's (route.ts line 1). */
+const rowHeights = () =>
+  js<{ long: number; short: number }>(`(() => { const h = (sel) => document.querySelector('${ROUTE_SEL} ' + sel).getBoundingClientRect().height; return { long: h('.diff-row.diff-add[data-new="3"]'), short: h('.diff-row[data-new="1"]') }; })()`);
+/** The middle of a long line's visible code, in viewport pixels. */
+const longPoint = (side: "old" | "new") =>
+  js<{ x: number; y: number }>(`(() => { const t = ${longCode(side)}.parentElement; t.scrollIntoView({ block: "center" }); const r = t.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+const codeLeft = (side: "old" | "new") => js<number>(`${longCode(side)}.getBoundingClientRect().left`);
+
+async function diffShort(): Promise<void> {
+  step("16b. A short diff and long lines: every header reaches the top; no wrap by default (sides scroll on their own, rows level, cards stay); Wrap lines kept; comments on a long line in both modes");
+  const fileDir = workDir;
+  const repo = tempDir("roast-e2e-short-");
+  fs.mkdirSync(path.join(repo, "src"));
+  fs.writeFileSync(path.join(repo, "src", "route.ts"), ROUTE_MAIN);
+  fs.writeFileSync(path.join(repo, "src", "stops.ts"), STOPS_MAIN);
+  gitIn(repo, "init", "-q", "-b", "main");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "initial");
+  gitIn(repo, "switch", "-q", "-c", "feature/short-lines");
+  fs.writeFileSync(path.join(repo, "src", "route.ts"), ROUTE_BRANCH);
+  fs.writeFileSync(path.join(repo, "src", "stops.ts"), STOPS_BRANCH);
+  fs.writeFileSync(path.join(repo, "src", "hint.ts"), HINT);
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "later start");
+  workDir = repo;
+  reviewFile = "diff/feature~short-lines@main";
+  await setViewport(1440, 900);
+  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); localStorage.removeItem("roast-diff-wrap"); } catch {} })()`);
+
+  let run = await startRoast([], "diff");
+  if (!(await js<string>(`location.href`)).startsWith(`http://127.0.0.1:${reviewPort}/`)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the short diff", "feature/short-lines: changes since main");
+  await waitFor("three files drawn", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 3`));
+  const order = await js<string[]>(`[...document.querySelectorAll("section[data-diff-path]")].map((s) => s.dataset.diffPath)`);
+  equal("three short files", [...order].sort(), ["src/hint.ts", "src/route.ts", "src/stops.ts"]);
+  const stage = () => js<{ h: number; top: number; max: number; wide: boolean }>(`(() => { const s = document.querySelector("[data-stage]"); return { h: s.clientHeight, top: s.scrollTop, max: s.scrollHeight - s.clientHeight, wide: s.scrollWidth > s.clientWidth }; })()`);
+  const filesH = await js<number>(`document.querySelector(".diff-files").getBoundingClientRect().height`);
+  check("the whole diff is shorter than the stage", filesH < (await stage()).h, { filesH });
+  const tail = await js<number>(`document.querySelector("[data-diff-tail]")?.offsetHeight ?? 0`);
+  check("room after the last file, less than a stage", tail > 0 && tail < (await stage()).h, { tail });
+
+  // The dock's Next file: each file's header to the stage's top, the last one too.
+  equal("the dock starts on the first file", await fileStep(), "1 / 3");
+  for (let i = 1; i < order.length; i++) {
+    await clickLabelled("Next file", '[data-diff-dock] button[aria-label="Next file"]');
+    await settle();
+    equal(`next file: ${order[i]} at the top`, await headFromTop(order[i]!), 0);
+    equal("the dock follows", await fileStep(), `${i + 1} / 3`);
+  }
+  const atEnd = await stage();
+  check("the last header at the top is as far as the stage scrolls: no extra room", Math.abs(atEnd.max - atEnd.top) <= 1, atEnd);
+  // The tree: any file, in any order.
+  for (const p of [order[0]!, order[2]!, order[1]!]) {
+    await clickSel(`[data-tree-file="${p}"]`);
+    await settle();
+    equal(`the tree jumps to ${p}: its header at the top`, await headFromTop(p), 0);
+  }
+
+  // Long lines don't wrap: one line each, level halves, each side scrolls sideways on its own.
+  equal("no wrap by default", await wrapNow(), "off");
+  check("the Wrap lines button is off", await js<boolean>(`document.querySelector("[data-diff-wrap]").getAttribute("aria-pressed") === "false"`));
+  let h = await rowHeights();
+  check("the long line stays on one line", Math.abs(h.long - h.short) < 0.5, h);
+  check("split rows stay level", await splitLevel());
+  check("the long lines run past their sides", await js<boolean>(`[${longCode("old")}, ${longCode("new")}].every((c) => c.offsetWidth > c.parentElement.clientWidth)`));
+  equal("a scrollbar under each side", await js<string[]>(`[...document.querySelectorAll('${ROUTE_SEL} [data-xbar-side]')].map((c) => c.dataset.xbarSide)`), ["old", "new"]);
+  check("the stage itself never scrolls sideways", !(await stage()).wide);
+  await waitFor("highlighted sides", () => js<boolean>(`!!document.querySelector('${ROUTE_SEL} .hljs-keyword')`));
+  check("word highlights in a line that doesn't wrap", await js<boolean>(`!!${longCode("old")}.querySelector(".diff-word") && !!${longCode("new")}.querySelector(".diff-word")`));
+
+  // A gutter comment on the long new line: its card under the right side.
+  await diffGutter("src/route.ts", "new", 3, 3);
+  await type("Split this object over lines?");
+  await clickButton("Add draft");
+  await waitFor("the long-line thread stored", async () => stored().threads.length === 1 && (await queuedCount()) === 0);
+  const gutterT = stored().threads[0]!;
+  equal("on the new side, line 3", [(gutterT.anchor as unknown as { side: string }).side, gutterT.anchor!.startLine], ["new", 3]);
+  await waitFor("its card", () => js<boolean>(`!!document.querySelector('[data-inline-thread="${gutterT.id}"]')`));
+  const cardBox = () => js<{ left: number; top: number }>(`(() => { const r = document.querySelector('[data-inline-thread="${gutterT.id}"]').getBoundingClientRect(); return { left: Math.round(r.left), top: Math.round(r.top) }; })()`);
+  const rowTop = () => js<number>(`Math.round(document.querySelector('${ROUTE_SEL} .diff-row.diff-add[data-new="3"]').getBoundingClientRect().top)`);
+
+  // A sideways swipe over the old side moves the old code only; the new side, the rows and the card stay.
+  const at = await longPoint("old");
+  await settle();
+  const before = { old: await codeLeft("old"), new: await codeLeft("new"), card: await cardBox(), row: await rowTop() };
+  await wheelAt(at.x, at.y, 240, 0);
+  await waitFor("the old side moved", async () => (await codeLeft("old")) < before.old - 200);
+  equal("the old side moved by the swipe", Math.round(before.old - (await codeLeft("old"))), 240);
+  equal("the new side stayed", await codeLeft("new"), before.new);
+  equal("the card stayed", await cardBox(), before.card);
+  equal("the rows stayed", await rowTop(), before.row);
+  equal("its scrollbar followed", await js<number>(`Math.round(document.querySelector('${ROUTE_SEL} [data-xbar-side="old"] .diff-xscroll').scrollLeft)`), 240);
+  check("rows still level after the swipe", await splitLevel());
+  // The new side, to its far end: the line's end comes into view.
+  await wheelAt(at.x + 400, at.y, 5000, 0);
+  await waitFor("the new side at its end", async () => (await codeLeft("new")) < before.new - 200);
+  check(
+    "the end of the long new line shows inside its side",
+    await js<boolean>(`(() => { const c = ${longCode("new")}; const box = c.parentElement.getBoundingClientRect(); const end = c.getBoundingClientRect().right; return end <= box.right + 1 && end > box.left + 40; })()`),
+  );
+  equal("the card still stayed", await cardBox(), before.card);
+  const leftNow = await codeLeft("old");
+  await wheelAt(at.x, at.y, 0, -100, 8); // Shift + a plain wheel
+  await waitFor("Shift + wheel scrolls sideways too", async () => (await codeLeft("old")) > leftNow, 3000);
+
+  // A selection comment on the part that was out of view.
+  await selectPassage("beaconend", `${ROUTE_SEL} .diff-body`);
+  await clickButton("Comment");
+  await type("Why rename the tail?");
+  await clickButton("Add draft");
+  await waitFor("the selection thread stored", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  const selT = stored().threads[1]!;
+  equal("a selection in the scrolled part: the long new line", [(selT.anchor as unknown as { side: string }).side, selT.anchor!.startLine, selT.anchor!.quote.includes("beaconend")], ["new", 3, true]);
+  await themedShots("diffshort-1-nowrap");
+
+  // Unified: the file scrolls as one (the removed and the added line together).
+  await clickLabelled("Unified", '[data-diff-layout] [data-view="unified"]');
+  await waitFor("unified", async () => (await layoutNow()) === "unified");
+  equal("one scrollbar in Unified", await js<number>(`document.querySelectorAll('${ROUTE_SEL} [data-xbar-side]').length`), 1);
+  const u = await longPoint("new");
+  await settle();
+  const ub = { old: await codeLeft("old"), new: await codeLeft("new") };
+  await wheelAt(u.x, u.y, 160, 0);
+  await waitFor("unified moved", async () => (await codeLeft("new")) < ub.new - 100);
+  equal("the removed and the added line move together", Math.round(ub.old - (await codeLeft("old"))), Math.round(ub.new - (await codeLeft("new"))));
+  await clickLabelled("Split", '[data-diff-layout] [data-view="split"]');
+  await waitFor("split", async () => (await layoutNow()) === "split");
+
+  // Wrap lines: the long line wraps, the halves stay level, no scrollbars; kept over a reload.
+  await clickLabelled("Wrap lines", "[data-diff-wrap]");
+  await waitFor("wrapping", async () => (await wrapNow()) === "on");
+  h = await rowHeights();
+  check("the long line wraps", h.long > h.short * 2, h);
+  check("split rows still level when wrapping", await splitLevel());
+  check("no sideways scrollbars when wrapping", await js<boolean>(`!document.querySelector("[data-xbar]")`));
+  await cdp.send("Page.reload");
+  await waitFor("three files after a reload", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 3`));
+  equal("Wrap lines kept over a reload", await wrapNow(), "on");
+  check("the button says so", await js<boolean>(`document.querySelector("[data-diff-wrap]").getAttribute("aria-pressed") === "true"`));
+  // A comment on the wrapped long line (the old side's end).
+  await selectPassage("lanternend", `${ROUTE_SEL} .diff-body`);
+  await clickButton("Comment");
+  await type("Keep the lantern name?");
+  await clickButton("Add draft");
+  await waitFor("the wrapped-line thread stored", async () => stored().threads.length === 3 && (await queuedCount()) === 0);
+  const wrapT = stored().threads[2]!;
+  equal("a selection on a wrapped line: the long old line", [(wrapT.anchor as unknown as { side: string }).side, wrapT.anchor!.startLine], ["old", 3]);
+  check("its card shows under the left side", await js<boolean>(`(() => { const cell = document.querySelector('[data-inline-thread="${wrapT.id}"]')?.closest(".diff-cards"); return !!cell && [...cell.parentElement.children].indexOf(cell) === 0; })()`));
+  await themedShots("diffshort-2-wrap");
+  await clickLabelled("Wrap lines", "[data-diff-wrap]");
+  await waitFor("not wrapping", async () => (await wrapNow()) === "off");
+  await cdp.send("Page.reload");
+  await waitFor("three files after a reload", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 3`));
+  equal("no wrap kept over a reload", await wrapNow(), "off");
+
+  // A phone wraps by default (nothing chosen yet).
+  await js(`(() => { try { localStorage.removeItem("roast-diff-wrap"); } catch {} })()`);
+  await cdp.send("Page.reload");
+  await waitFor("three files after a reload", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 3`));
+  await setViewport(390, 844);
+  await waitFor("a phone wraps", async () => (await wrapNow()) === "on");
+  check("nothing scrolls sideways on a phone", await js<boolean>(`document.documentElement.scrollWidth <= innerWidth && document.querySelector("[data-stage]").scrollWidth <= innerWidth`));
+  check("the phone's dock fits the screen", await js<boolean>(`(() => { const d = document.querySelector("[data-diff-dock]").getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.height <= 48; })()`));
+  await setViewport(1440, 900);
+  await waitFor("no wrap again on a wide screen", async () => (await wrapNow()) === "off");
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); localStorage.removeItem("roast-diff-wrap"); } catch {} })()`);
   await setViewport(1400, 1000);
   workDir = fileDir;
   reviewFile = "doc.md";
@@ -2619,6 +2833,37 @@ async function textStage(): Promise<void> {
   check("no popover: the card is the thread's place", !(await popover()));
   await pressKey("Escape");
   await waitFor("Escape folds it", async () => !(await marginCards()).some((c) => c.focused));
+
+  // A click on empty stage space folds an open card too; a click in the card, or a drag that selects text, doesn't.
+  const openFriday = async (what: string) => {
+    await clickSel('[data-margin-card="c_0c01"] [data-margin-folded]');
+    await waitFor(what, async () => (await marginCards()).find((c) => c.id === "c_0c01")?.focused === true);
+    await settle();
+  };
+  await openFriday("the card opened again");
+  const inCardText = await js<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-margin-card="c_0c01"] [data-where]')?.getBoundingClientRect() ?? document.querySelector('[data-margin-card="c_0c01"]').getBoundingClientRect(); return { x: r.left + 8, y: r.top + r.height / 2 }; })()`);
+  await clickAt(inCardText.x, inCardText.y);
+  await sleep(200);
+  check("a click in the open card keeps it open", (await marginCards()).find((c) => c.id === "c_0c01")?.focused === true);
+  const empty = await js<{ x: number; y: number; ok: boolean }>(`(() => {
+    const s = document.querySelector("[data-stage]").getBoundingClientRect();
+    const col = document.querySelector("[data-text-column]").getBoundingClientRect();
+    const x = Math.round(col.left - 40), y = Math.round(s.top + s.height / 2);
+    const hit = document.elementFromPoint(x, y);
+    return { x, y, ok: !!hit?.closest("[data-stage]") && !hit.closest("[data-margin-card], [data-hud] > * > *") };
+  })()`);
+  check("an empty spot on the stage, left of the column", empty.ok, empty);
+  await clickAt(empty.x, empty.y);
+  await waitFor("a click on empty stage space folds the card", async () => !(await marginCards()).some((c) => c.focused));
+  await openFriday("the card opened once more");
+  await selectPassage("Draft for the first two weeks");
+  await sleep(200);
+  check("a drag that selects text keeps the card open", (await marginCards()).find((c) => c.id === "c_0c01")?.focused === true);
+  await pressKey("Escape"); // the selection's Comment button goes first
+  await js(`window.getSelection().removeAllRanges()`);
+  await waitFor("the Comment button gone", () => js<boolean>(`!document.querySelector("[data-comment-popover]")`));
+  await pressKey("Escape");
+  await waitFor("Escape folds it after the selection", async () => !(await marginCards()).some((c) => c.focused));
 
   // A click on a highlight opens its card, not a popover.
   const at = (await paintedPoint("roast-thread", "The buddy steps back"))!;
