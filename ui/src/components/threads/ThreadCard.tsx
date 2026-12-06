@@ -6,7 +6,7 @@
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, Clock, FileText, Maximize2, Pencil, RotateCcw, Scissors, Trash2, X } from "lucide-react";
+import { Check, ChevronRight, Clock, FileText, Maximize2, Pencil, RotateCcw, Scissors, Trash2, Undo2, X } from "lucide-react";
 import type { FileKind } from "../../../../src/shared/fileKinds.ts";
 import type { Anchor, Message, Thread } from "../../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
@@ -45,6 +45,17 @@ export interface ThreadActions {
   remove: (messageId: string) => void;
   /** Clear resolved: deletes these threads for good. */
   clearResolved: (threadIds: string[]) => void;
+}
+
+/**
+ * A cut just made, its margin card open for the note (what CutNote does when
+ * a popover serves): Enter saves the note, Esc skips it, Undo drops the cut.
+ */
+export interface CutNoting {
+  onSave: (note: string) => void;
+  /** The note is saved or skipped. */
+  onDone: () => void;
+  onUndo: () => void;
 }
 
 /** The agent owes this thread a reply: your last message went out and nothing came back yet. */
@@ -154,7 +165,7 @@ export function ClearResolved({ count, onClear }: { count: number; onClear: () =
  * One message. A cut's note (`cutNote`) may be empty: then a draft shows only
  * its line (Add note, Drop the cut), and a sent one shows nothing.
  */
-function MessageRow({ m, first, only, pending, actions, offline, cutNote = false }: { m: Message; first: boolean; only: boolean; pending: boolean; actions: ThreadActions; offline: boolean; cutNote?: boolean }) {
+function MessageRow({ m, first, only, pending, actions, offline, cutNote = false, onUndo }: { m: Message; first: boolean; only: boolean; pending: boolean; actions: ThreadActions; offline: boolean; cutNote?: boolean; onUndo?: () => void }) {
   const [editing, setEditing] = useState(false);
   const draft = m.status === "draft";
   // New since the page loaded: fades in. A draft that just went out: a wash of the agent's colour.
@@ -189,7 +200,12 @@ function MessageRow({ m, first, only, pending, actions, offline, cutNote = false
             <Clock /> queued
           </Badge>
         )}
-        {draft && !editing && (
+        {onUndo ? (
+          // A cut just made, its note being asked for: Undo drops it at once.
+          <Button variant="ghost" size="xs" onMouseDown={(e) => e.preventDefault()} onClick={onUndo} className="-my-1 ml-auto text-muted-foreground">
+            <Undo2 className="size-3" /> Undo
+          </Button>
+        ) : draft && !editing && (
           <span className="ml-auto flex gap-0.5">
             {empty ? (
               <Button variant="ghost" size="xs" onClick={() => setEditing(true)} className="text-muted-foreground">
@@ -278,6 +294,8 @@ export interface ThreadCardProps {
   leaving?: boolean;
   /** An HTML file: its own path on the frame server (a thread on it says "rendered"). */
   pagePath?: string;
+  /** A cut just made: the card asks for its note in place of Reply (a margin card). */
+  noting?: CutNoting;
 }
 
 /** The dot on a list card: open, a draft, waiting on the agent, resolved. */
@@ -331,7 +349,7 @@ function CardSummary({ t, cut, shownCount, drafts, onReopen }: { t: Thread; cut:
   );
 }
 
-export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure, leaving = false, pagePath }: ThreadCardProps) {
+export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure, leaving = false, pagePath, noting }: ThreadCardProps) {
   const [open, setOpen] = useState(false);
   const [replying, setReplying] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -458,12 +476,27 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
         <CollapsibleContent open={expanded}>
           <ul className="mt-2.5 space-y-2.5">
             {t.messages.map((m, k) => (
-              <MessageRow key={m.id} m={m} first={k === 0} only={t.messages.length === 1} pending={pending.has(m.id)} actions={actions} offline={offline} cutNote={cut && k === 0} />
+              <MessageRow key={m.id} m={m} first={k === 0} only={t.messages.length === 1} pending={pending.has(m.id)} actions={actions} offline={offline} cutNote={cut && k === 0} onUndo={noting && k === 0 ? noting.onUndo : undefined} />
             ))}
           </ul>
           {waitingForAgent(t) && <Working className="roast-arrive mt-2.5 text-xs">waiting for the agent…</Working>}
           <div className="mt-3" onClick={(e) => e.stopPropagation()}>
-            {replying ? (
+            {noting ? (
+              // Here, not in the message row: what you type stays while the cut swaps its temporary ids for the server's.
+              <div data-cut-note>
+                <CommentBox
+                  mode="cut"
+                  autoFocus
+                  offline={offline}
+                  hint="A draft until Submit"
+                  onSend={(note) => {
+                    if (note) noting.onSave(note);
+                    noting.onDone();
+                  }}
+                  onCancel={noting.onDone}
+                />
+              </div>
+            ) : replying ? (
               <CommentBox
                 mode="reply"
                 autoFocus

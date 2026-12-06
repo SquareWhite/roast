@@ -2745,6 +2745,12 @@ const marginCards = () =>
     const r = c.getBoundingClientRect();
     return { id: c.dataset.marginCard, top: r.top, bottom: r.bottom, left: r.left, width: r.width, text: c.innerText, focused: c.hasAttribute("data-focused") };
   }).sort((a, b) => a.top - b.top)`);
+/** A cut's note field, in its open margin card, has the focus. */
+const noteCardFocused = () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest("[data-margin-card][data-focused] [data-cut-note]")`);
+/** The boxes open on the stage: popovers by a passage (a cut's note, a comment, a thread) and open margin cards. */
+const openBoxes = () =>
+  js<{ popovers: number; cards: number }>(`({ popovers: document.querySelectorAll("[data-cut-popover], [data-comment-popover], [data-thread-popover]").length, cards: document.querySelectorAll("[data-margin-card][data-focused]").length })`);
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The top of the first line box of the painted range holding `needle`. */
 const paintedTop = (needle: string) =>
   js<number | null>(
@@ -2959,7 +2965,8 @@ async function textStage(): Promise<void> {
   check("no Area or Cut in the markdown dock", await js<boolean>(`!document.querySelector('[data-text-dock] [aria-label="Area"]') && !document.querySelector('[data-text-dock] [aria-label="Cut"]')`));
   await sameKeys("markdown", "[data-text-dock]", [["Select text", "T"]], { hide: false });
 
-  // X does nothing: a selection still offers Comment and Cut, and Cut cuts at once, the note box after.
+  // X does nothing: a selection still offers Comment and Cut, and Cut cuts at once. With cards on, the
+  // cut's own card asks for the note (one box: no note popover by the passage), its note field focused.
   await pressKey("x", "KeyX");
   const before = stored().threads.length;
   await selectPassage("A short retro closes the fortnight.");
@@ -2969,12 +2976,76 @@ async function textStage(): Promise<void> {
   await waitFor("the cut stored", () => stored().threads.length === before + 1);
   const cutThread = stored().threads.find((t) => t.anchor?.quote === "A short retro closes the fortnight.") as (StoredThread & { kind?: string }) | undefined;
   equal("the selection's Cut cuts at once", cutThread?.kind, "cut");
-  await waitFor("its note box", () => js<boolean>(`!!document.querySelector("[data-cut-popover]")`));
+  await waitFor("its margin card opens, the note field focused", noteCardFocused);
+  await waitFor("one box: the card, no popover by the passage", async () => sameJson(await openBoxes(), { popovers: 0, cards: 1 }));
+  await sleep(300);
+  equal("still one box", await openBoxes(), { popovers: 0, cards: 1 });
+  const noteCard = (await marginCards()).find((c) => c.focused)!;
+  equal("the open card is the cut's", noteCard.id, cutThread?.id);
+  check("the card: Cut, the struck passage, Undo, the note's hint and keys", ["Cut", "A short retro", "Undo", "A draft until Submit", "Enter", "Esc"].every((w) => noteCard.text.includes(w)) && !noteCard.text.includes("Reply…"), noteCard.text);
+  equal("the note is optional", await js<string>(`document.activeElement.placeholder`), "Add a note (optional)");
+  await shotHere("text-3-cut-card");
   await pressKey("Escape");
-  await waitFor("the note box closed", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await waitFor("Esc folds the card", async () => !(await marginCards()).some((c) => c.focused));
+  await sleep(300);
+  equal("…and keeps the cut, with no note", stored().threads.find((t) => t.id === cutThread?.id)?.messages.map((m) => m.text), [""]);
+  check("its folded card: a cut draft with Add note", ((await marginCards()).find((c) => c.id === cutThread?.id)?.text ?? "").includes("Cut · draft"));
   equal("Select stays on", (await dockTools()).checked, "Select text");
+
+  // A note: a click on empty stage space keeps the card while the note has text; Shift+Enter is a new line, Enter saves it and folds the card.
+  await selectPassage("Wrap-up, note 3: lanterns");
+  await clickButton("Cut");
+  await waitFor("the second cut's card, note field focused", noteCardFocused);
+  await type("Says it twice.");
+  const emptySpot = await js<{ x: number; y: number }>(`(() => { const s = document.querySelector("[data-stage]").getBoundingClientRect(); const col = document.querySelector("[data-text-column]").getBoundingClientRect(); return { x: Math.round(col.left - 40), y: Math.round(s.top + s.height / 2) }; })()`);
+  await clickAt(emptySpot.x, emptySpot.y);
+  await sleep(200);
+  check("a click on empty space keeps a card whose note has text", (await openBoxes()).cards === 1);
+  await clickSel("[data-margin-card][data-focused] [data-cut-note] textarea");
+  await pressEnter(SHIFT);
+  await type("Drop it.");
+  await pressEnter();
+  await waitFor("Enter folds the card", async () => !(await marginCards()).some((c) => c.focused));
+  await waitFor("the note reaches the review", async () => (await queuedCount()) === 0 && stored().threads.some((t) => t.anchor?.quote.startsWith("Wrap-up, note 3") && t.messages[0]?.text === "Says it twice.\nDrop it."));
+
+  // Undo in the card drops the cut.
+  const beforeUndo = stored().threads.length;
+  await selectPassage("Wrap-up, note 5: lanterns");
+  await clickButton("Cut");
+  await waitFor("the third cut's card", noteCardFocused);
+  await waitFor("the third cut stored", async () => stored().threads.length === beforeUndo + 1 && (await queuedCount()) === 0);
+  await clickButton("Undo");
+  await waitFor("Undo drops the cut", async () => stored().threads.length === beforeUndo && (await queuedCount()) === 0);
+  await waitFor("…and its card", async () => !(await marginCards()).some((c) => c.text.includes("Wrap-up, note 5") || c.focused));
+  check("…and its strike", ![...(await layer("roast-cut")), ...(await layer("roast-cut-focus"))].some((q) => q.startsWith("Wrap-up, note 5")));
+
+  // roast is down: the cut queues (a temporary id); the card asks for its note all the same, and keeps
+  // what you type when roast is back and the cut takes the server's id.
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  await waitText("the agent-working status", "Agent is working"); // the header's status line: the page moves once
+  await selectPassage("Wrap-up, note 7: lanterns");
+  await clickButton("Cut");
+  await waitFor("the queued cut's card, note field focused", noteCardFocused);
+  await waitFor("the cut queued", async () => (await queuedCount()) >= 1);
+  check("its card goes by a temporary id", ((await marginCards()).find((c) => c.focused)?.id ?? "").startsWith("tmp_"));
+  await type("Waits");
+  run = await startRoast([], "stage.md");
+  await waitFor("the queue drained", async () => (await queuedCount()) === 0, 20000);
+  await waitFor("the card now goes by the server's id", async () => /^c_/.test((await marginCards()).find((c) => c.focused)?.id ?? ""));
+  check("the same card, still asking: the note kept, still focused", await noteCardFocused() && (await js<string>(`document.activeElement.value`)) === "Waits");
+  await type(" for roast.");
+  await pressEnter();
+  await waitFor("the queued cut's note reaches the review", async () => (await queuedCount()) === 0 && stored().threads.some((t) => t.anchor?.quote.startsWith("Wrap-up, note 7") && t.messages[0]?.text === "Waits for roast."));
   await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
 
+  // The rendered doc has no line gutter: no line numbers, on hover or otherwise (Source has them).
+  const para = await js<{ x: number; y: number }>(`(() => { const p = document.querySelector("article.doc p"); const r = p.getBoundingClientRect(); return { x: r.left + 20, y: r.top + 6 }; })()`);
+  await mouse("mouseMoved", para.x, para.y, { button: "none" });
+  check(
+    "rendered: no line numbers in the margin, even on hover",
+    await js<boolean>(`!document.querySelector("article.doc [data-lines], article.doc .code-ln") && [...document.querySelectorAll("article.doc :hover")].every((el) => { const c = getComputedStyle(el, "::after").content; return c === "none" || c === "normal" || c === '""'; })`),
+  );
   // Source: the raw markdown in the code view; its threads there too; a comment made there shows rendered.
   await clickSel("[data-text-dock] [data-doc-source]");
   await waitFor("the source view", () => js<boolean>(`!!document.querySelector("article.doc .code-view")`));
@@ -3009,6 +3080,16 @@ async function textStage(): Promise<void> {
   const pinnedCol = await pinnedBoxes();
   check("pinned: the column clear of both panels, centred between them", between(pinnedCol), pinnedCol);
   await shotHere("text-1-pinned");
+  // Pinned (no cards): a Cut's note is asked in the popover by the passage, as before.
+  await selectPassage("Wrap-up, note 9: lanterns");
+  await clickButton("Cut");
+  await waitFor("pinned: the note popover, focused", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]") && document.activeElement.tagName === "TEXTAREA"`));
+  await waitFor("pinned: the popover is the one box", async () => sameJson(await openBoxes(), { popovers: 1, cards: 0 }));
+  await type("Pinned note.");
+  await pressEnter();
+  await waitFor("pinned: Enter closes the popover", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await waitFor("pinned: the note reaches the review", async () => (await queuedCount()) === 0 && stored().threads.some((t) => t.anchor?.quote.startsWith("Wrap-up, note 9") && t.messages[0]?.text === "Pinned note."));
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
   await clickSel("[data-threads-pinned] [data-threads-pin]");
   await waitFor("unpinned again: the cards are back", async () => (await marginCards()).length >= 4);
 
@@ -3047,8 +3128,13 @@ async function textStage(): Promise<void> {
   await gutterPick(7, 7);
   await waitFor("the gutter cut stored", () => stored().threads.length === 2);
   equal("Cut in the gutter cuts the lines at once", (stored().threads[1] as StoredThread & { kind?: string }).kind, "cut");
-  await waitFor("its note box", () => js<boolean>(`!!document.querySelector("[data-cut-popover]")`));
-  await pressKey("Escape");
+  await waitFor("code: its margin card asks for the note, focused", noteCardFocused);
+  await waitFor("code: one box, no note popover", async () => sameJson(await openBoxes(), { popovers: 0, cards: 1 }));
+  equal("code: the open card is the gutter cut's", (await marginCards()).find((c) => c.focused)?.id, stored().threads[1]!.id);
+  await type("Debug only.");
+  await pressEnter();
+  await waitFor("code: Enter folds the card", async () => !(await marginCards()).some((c) => c.focused));
+  await waitFor("code: the note reaches the review", async () => (await queuedCount()) === 0 && stored().threads[1]?.messages[0]?.text === "Debug only.");
   await pressKey("t", "KeyT");
   await shotHere("text-2-code");
 

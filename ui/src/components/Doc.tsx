@@ -207,8 +207,8 @@ function BlockView(props: BlockViewProps) {
 }
 
 function BlockBody({ block, body, index, listIndex, fence, headingId, tableKey }: BlockViewProps) {
-  const lines = block.endLine > block.startLine ? `${block.startLine}–${block.endLine}` : `${block.startLine}`;
-  const common = { "data-block": index, "data-lines": lines };
+  // No source line numbers here: the rendered doc is read as prose (they're in Source).
+  const common = { "data-block": index };
   switch (block.type) {
     case "heading": {
       const Tag = `h${Math.min(block.level ?? 1, 6)}` as "h1";
@@ -271,7 +271,7 @@ function BlockBody({ block, body, index, listIndex, fence, headingId, tableKey }
     }
     case "table":
       return body.kind === "table" ? (
-        <div {...{ "data-lines": lines }}>
+        <div>
           <TableBody body={body} index={index} storageKey={tableKey} />
         </div>
       ) : null;

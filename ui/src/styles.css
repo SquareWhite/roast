@@ -774,26 +774,6 @@
   background: var(--primary);
 }
 
-/* Source lines in the margin, on hover (wide screens only). */
-@media (min-width: 1100px) {
-  .doc [data-lines] {
-    position: relative;
-  }
-  .doc [data-lines]:hover::after {
-    content: attr(data-lines);
-    position: absolute;
-    right: calc(100% + 1.1rem);
-    top: 0.35em;
-    font: 0.68rem/1 ui-monospace, Menlo, monospace;
-    color: var(--muted-foreground);
-    white-space: nowrap;
-    pointer-events: none;
-  }
-  .doc .doc-li-body[data-lines]:hover::after {
-    right: calc(100% + 2.9rem);
-  }
-}
-
 /* ---- code and plain-text files (CodeView.tsx) ---- */
 
 :root {

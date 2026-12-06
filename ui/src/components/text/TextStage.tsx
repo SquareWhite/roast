@@ -40,15 +40,15 @@ import type { Located } from "../../lib/locate.ts";
 import type { ThreadActions } from "../threads/ThreadCard.tsx";
 import { useThreadsUi } from "../threads/ThreadsUi.tsx";
 import { Contents } from "./Contents.tsx";
-import { MarginCards } from "./MarginCards.tsx";
+import { MarginCards, type MarginNoting } from "./MarginCards.tsx";
 
 export type { TextTool } from "../../lib/toolKeys.ts";
 
 /** A markdown doc: rendered, or its raw source in the code view. */
 export type DocView = "rendered" | "source";
 
-/** What a click on the stage may land on and keep an open margin card: a card, a popover by a passage, a control. */
-const STAGE_KEEPS = '[data-margin-card],[data-slot="popover-content"],[data-figure-lightbox],[role="dialog"],[role="alertdialog"],a,button,input,textarea,select,label,[contenteditable]';
+/** What a click on the stage may land on and keep an open margin card: a card, a popover by a passage, a control, the line gutter (a pick there comments or cuts). */
+const STAGE_KEEPS = '[data-margin-card],[data-slot="popover-content"],[data-figure-lightbox],[role="dialog"],[role="alertdialog"],a,button,input,textarea,select,label,[contenteditable],.code-ln';
 
 const DOC_COLUMN = { max: 680, min: 600 };
 const CODE_COLUMN = { max: 1100, min: 600 };
@@ -76,6 +76,8 @@ export interface TextStageProps {
   pinned: boolean;
   /** The threads that have a margin card now; null: cards are off. */
   onCards: (ids: ReadonlySet<string> | null) => void;
+  /** A cut just made, with cards on: its card asks for the note (App shows no popover then). */
+  noting?: MarginNoting | null;
   /** "Comment on the …". */
   wholeLabel: string;
   /** After the dock's own controls (an HTML file's Rendered/Source switch). */
@@ -246,6 +248,7 @@ export function TextStage(props: TextStageProps) {
           actions={props.actions}
           offline={props.offline}
           onShown={onCards}
+          noting={props.noting}
         />
       )}
 

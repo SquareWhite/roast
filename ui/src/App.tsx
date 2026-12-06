@@ -48,6 +48,7 @@ import { buildCodeModel } from "./lib/codeModel.ts";
 import { MARKDOWN_SOURCE } from "./lib/highlight.ts";
 import { anchorFromSource, sourceSpan } from "./lib/sourceMap.ts";
 import { TextStage, type DocView, type TextTool } from "./components/text/TextStage.tsx";
+import type { MarginNoting } from "./components/text/MarginCards.tsx";
 import { buildLayers, canCut } from "./lib/cut.ts";
 import { useLinger } from "./lib/linger.ts";
 import { pulseRects } from "./lib/pulse.ts";
@@ -533,8 +534,9 @@ export function App() {
 
   /**
    * Cut: the cut is made now (a draft, struck through at once), then a box
-   * by the passage offers its optional note. `at`: where that box goes, in
-   * the stage's content pixels (lib/stage.ts).
+   * by the passage offers its optional note; with margin cards on, the cut's
+   * card does instead (`noting`). `at`: where that box goes, in the stage's
+   * content pixels (lib/stage.ts).
    */
   const cutNow = (anchor: Anchor, at: { top: number; left: number }) => {
     if (lastCut.current === anchor) return;
@@ -553,6 +555,34 @@ export function App() {
   const cutSelection = () => sel && cutNow(sel.anchor, { top: sel.top, left: sel.left });
   /** The note goes on the cut's first message, by the id it goes by now. */
   const cutMessage = () => (cutPop ? r.currentId(cutPop.messageId) : null);
+  const saveCutNote = (note: string) => {
+    const id = cutMessage();
+    if (id) r.editMessage(id, note);
+  };
+  const undoCut = () => {
+    const id = cutMessage();
+    if (id) r.deleteMessage(id);
+    setFocusId(null);
+    setCutPop(null);
+  };
+  /** Margin cards on: the cut's card asks for the note, not a popover. Done (saved or skipped), the card folds. */
+  const noting: MarginNoting | null =
+    marginOn && cutPop
+      ? {
+          threadId: r.currentId(cutPop.threadId),
+          madeAs: cutPop.threadId,
+          onSave: saveCutNote,
+          onUndo: undoCut,
+          onDone: () => {
+            setFocusId(null);
+            setCutPop(null);
+          },
+        }
+      : null;
+  // Another thread picked, or the card folded (its X, Escape, a click on the stage): the note isn't asked for any more.
+  useEffect(() => {
+    if (marginOn && cutPop && (focusId === null || r.currentId(focusId) !== r.currentId(cutPop.threadId))) setCutPop(null);
+  }, [marginOn, cutPop, focusId]);
 
   /** A new passage or area comment: pinned, the side panel shows it; else it stays in a popover by its passage. */
   const created = (id: string) => {
@@ -611,7 +641,7 @@ export function App() {
     );
   // The popovers keep their last content while they animate out.
   const comment = useLinger(sel);
-  const cutNote = useLinger(cutPop);
+  const cutNote = useLinger(marginOn ? null : cutPop);
   const threadPop = useLinger(!sidebar && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
 
   // This tab's Submit finished the review: a moment's confirmation, then the
@@ -793,6 +823,7 @@ export function App() {
               located={located}
               pinned={sidebar}
               onCards={onCards}
+              noting={noting}
               wholeLabel={markdown ? "whole doc" : wholeLabel(r.loaded.kind)}
               dockExtra={htmlToggle}
             >
@@ -874,16 +905,8 @@ export function App() {
               <CutNote
                 key={cutNote.value.messageId}
                 offline={offline}
-                onSave={(note) => {
-                  const id = cutMessage();
-                  if (id) r.editMessage(id, note);
-                }}
-                onUndo={() => {
-                  const id = cutMessage();
-                  if (id) r.deleteMessage(id);
-                  setFocusId(null);
-                  setCutPop(null);
-                }}
+                onSave={saveCutNote}
+                onUndo={undoCut}
                 onClose={closeCutPop}
               />
             </AnchoredPopover>

@@ -96,3 +96,19 @@ export function stackCards(cards: readonly CardSpot[], focusId: string | null = 
   }
   return new Map(cards.map((c, i) => [c.id, Math.round(tops[i]!)]));
 }
+
+/** A cut just made whose margin card asks for its note: its thread by the id it goes by now, and the one it was made with (temporary until the server's comes). */
+export interface NoteCard {
+  threadId: string;
+  madeAs: string;
+}
+
+/**
+ * The card a cut's note goes in: the thread with either id, so the card (and
+ * what you type in it) stays put while the cut swaps its temporary id for
+ * the server's. Its React key: the id it was made with, all along.
+ */
+export function noteCardKey(id: string, note: NoteCard | null): string | null {
+  if (!note || (id !== note.threadId && id !== note.madeAs)) return null;
+  return note.madeAs;
+}

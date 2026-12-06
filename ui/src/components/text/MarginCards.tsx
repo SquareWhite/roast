@@ -5,7 +5,9 @@
 // is in the draft yellow; a cut draft is one line with "Add note". Click a
 // card to focus it: it opens to the whole thread (ThreadCard's popover
 // variant), at the same width. Cards stack without overlapping
-// (lib/margin.ts `stackCards`). Written for roast from the approved mockup.
+// (lib/margin.ts `stackCards`). A cut just made opens its card asking for
+// the note (`noting`): the card does what CutNote's popover does elsewhere.
+// Written for roast from the approved mockup.
 
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Scissors } from "lucide-react";
@@ -15,11 +17,11 @@ import { cn } from "@/lib/utils.ts";
 import { lineLabel, type Span } from "../../lib/anchor.ts";
 import { isCut } from "../../lib/cut.ts";
 import { figureWhere, isFigureAnchor } from "../../lib/figures.ts";
-import { CARD_WIDTH, STACK_GAP, stackCards } from "../../lib/margin.ts";
+import { CARD_WIDTH, noteCardKey, STACK_GAP, stackCards, type NoteCard } from "../../lib/margin.ts";
 import { lastAgentMessage, threadCategory } from "../../lib/threadsModel.ts";
 import { CommentBox } from "../CommentBox.tsx";
 import type { Located } from "../../lib/locate.ts";
-import { ThreadCard, waitingForAgent, Working, type ThreadActions } from "../threads/ThreadCard.tsx";
+import { ThreadCard, waitingForAgent, Working, type CutNoting, type ThreadActions } from "../threads/ThreadCard.tsx";
 import { Button } from "../ui/button.tsx";
 
 export interface MarginCardsProps {
@@ -40,14 +42,30 @@ export interface MarginCardsProps {
   offline: boolean;
   /** The ids that have a card on screen now (App opens those here, not in a popover). */
   onShown: (ids: ReadonlySet<string>) => void;
+  /** A cut just made: its card opens asking for the note. */
+  noting?: MarginNoting | null;
 }
+
+/** A cut just made, whose card asks for its note. */
+export type MarginNoting = NoteCard & CutNoting;
 
 const sameTops = (a: Map<string, number>, b: Map<string, number>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 
-export function MarginCards({ kind, threads, spans, located, frame, left, focusId, onFocus, pending, actions, offline, onShown }: MarginCardsProps) {
+export function MarginCards({ kind, threads: given, spans, located, frame, left, focusId, onFocus, pending, actions, offline, onShown, noting = null }: MarginCardsProps) {
   const [tops, setTops] = useState<Map<string, number>>(() => new Map());
   const els = useRef(new Map<string, HTMLElement>());
   const observer = useRef<ResizeObserver | null>(null);
+
+  // The cut whose note is asked for, as last seen, and where its passage was: when the queue has sent it
+  // and the server's copy isn't loaded yet, the view lacks it for a moment; its card stays, with what you typed.
+  const noted = useRef<{ t: Thread; want: number | null } | null>(null);
+  const notedNow = given.find((t) => noteCardKey(t.id, noting) !== null);
+  if (notedNow) noted.current = { t: notedNow, want: noted.current?.want ?? null };
+  else if (!noting || (noted.current && noteCardKey(noted.current.t.id, noting) === null)) noted.current = null;
+  const ghost = !notedNow && noted.current ? noted.current.t : null;
+  const threads = ghost ? [...given, ghost] : given;
+  /** The card asking for a cut's note is open, even the moment its id swaps (focus follows the new id a render later). */
+  const openId = notedNow?.id ?? ghost?.id ?? focusId;
 
   // Where each card goes: by its passage, stacked. Read after every render (the
   // doc may have moved), and again when the doc or a card changes size.
@@ -59,11 +77,14 @@ export function MarginCards({ kind, threads, spans, located, frame, left, focusI
     threads.forEach((t, order) => {
       const rects = located(t.id)?.rects ?? [];
       const r = rects.find((x) => x.width > 0 || x.height > 0) ?? rects[0];
-      if (!r) return;
-      spots.push({ id: t.id, want: r.top - base, height: els.current.get(t.id)?.offsetHeight ?? 72, order });
+      const note = noted.current && noted.current.t.id === t.id ? noted.current : null;
+      if (note && r) note.want = r.top - base;
+      const want = r ? r.top - base : note?.want;
+      if (want === null || want === undefined) return;
+      spots.push({ id: t.id, want, height: els.current.get(t.id)?.offsetHeight ?? 72, order });
     });
     spots.sort((a, b) => a.want - b.want || a.order - b.order);
-    const next = stackCards(spots, focusId, STACK_GAP, 8);
+    const next = stackCards(spots, openId, STACK_GAP, 8);
     setTops((prev) => (sameTops(prev, next) ? prev : next));
   };
   const measureRef = useRef(measure);
@@ -117,12 +138,14 @@ export function MarginCards({ kind, threads, spans, located, frame, left, focusI
   return (
     <div data-margin-cards className="absolute top-0" style={{ left, width: CARD_WIDTH }}>
       {threads.map((t) => {
-        const top = tops.get(t.id);
+        const noteKey = noteCardKey(t.id, noting);
+        // Its top under the other id, until the next measure.
+        const top = tops.get(t.id) ?? (noting && noteKey !== null ? (tops.get(noting.threadId) ?? tops.get(noting.madeAs)) : undefined);
         if (top === undefined) return null;
-        const focused = t.id === focusId;
+        const focused = t.id === openId;
         return (
           <div
-            key={t.id}
+            key={noteKey ?? t.id}
             ref={setEl(t.id)}
             data-margin-card={t.id}
             data-focused={focused ? "" : undefined}
@@ -142,6 +165,7 @@ export function MarginCards({ kind, threads, spans, located, frame, left, focusI
                   actions={actions}
                   offline={offline}
                   onClose={() => onFocus(null)}
+                  noting={noteKey !== null ? (noting ?? undefined) : undefined}
                 />
               </div>
             ) : (

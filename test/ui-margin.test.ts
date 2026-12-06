@@ -8,7 +8,7 @@ import { anchorFor, locate } from "../ui/src/lib/anchor.ts";
 import { buildCodeModel } from "../ui/src/lib/codeModel.ts";
 import { activeSection, contentsOf, sectionCounts, sectionOf } from "../ui/src/lib/contents.ts";
 import { buildDocModel } from "../ui/src/lib/docModel.ts";
-import { CARD_GAP, CARD_WIDTH, EDGE, marginLayout, stackCards, STACK_GAP, type CardSpot } from "../ui/src/lib/margin.ts";
+import { CARD_GAP, CARD_WIDTH, EDGE, marginLayout, noteCardKey, stackCards, STACK_GAP, type CardSpot } from "../ui/src/lib/margin.ts";
 import {
   CONTENTS_DEFAULT,
   CONTENTS_MAX,
@@ -171,6 +171,19 @@ test("no room above the focused card: everything stacks down from the top", () =
   assert.equal(tops.get("b"), 10 + 100 + STACK_GAP);
   noOverlaps(cards, tops);
   assert.deepEqual([...stackCards([])], []);
+});
+
+test("a cut's note card: found by either id, keyed by the id it was made with, through the swap", () => {
+  const queued = { threadId: "tmp_c1", madeAs: "tmp_c1" };
+  assert.equal(noteCardKey("tmp_c1", queued), "tmp_c1");
+  assert.equal(noteCardKey("c_0001", queued), null);
+  // The server's id has come: the card is the same card, by either id, while the view catches up.
+  const swapped = { threadId: "c_0001", madeAs: "tmp_c1" };
+  assert.equal(noteCardKey("tmp_c1", swapped), "tmp_c1");
+  assert.equal(noteCardKey("c_0001", swapped), "tmp_c1");
+  // Other cards, and no note asked for: their own keys.
+  assert.equal(noteCardKey("c_0002", swapped), null);
+  assert.equal(noteCardKey("c_0001", null), null);
 });
 
 // ---- Contents

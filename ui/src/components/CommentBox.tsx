@@ -26,6 +26,8 @@ interface Props {
   onCancel?: () => void;
   /** The agent is away: say that an ask waits for it. */
   offline?: boolean;
+  /** The line under the box when it doesn't ask the agent (each mode has its own). */
+  hint?: string;
 }
 
 /** `@` or `@ag…` right before the caret, at a word start. */
@@ -35,7 +37,7 @@ function mentionAt(text: string, caret: number): number | null {
   return caret - m[2]!.length - 1;
 }
 
-export function CommentBox({ mode, optional = mode === "cut", initial = "", placeholder, autoFocus, onSend, onCancel, offline }: Props) {
+export function CommentBox({ mode, optional = mode === "cut", initial = "", placeholder, autoFocus, onSend, onCancel, offline, hint }: Props) {
   const [text, setText] = useState(initial);
   const [caret, setCaret] = useState(initial.length);
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -124,7 +126,7 @@ export function CommentBox({ mode, optional = mode === "cut", initial = "", plac
       )}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className={cn("min-w-0 text-[11.5px] leading-snug text-muted-foreground transition-colors duration-150", asks && "text-agent")}>
-          {asks ? "Goes to the agent right away" : mode === "edit" ? "Still a draft until Submit" : mode === "cut" ? "The cut waits as a draft until Submit" : "Waits as a draft until Submit"}
+          {asks ? "Goes to the agent right away" : (hint ?? (mode === "edit" ? "Still a draft until Submit" : mode === "cut" ? "The cut waits as a draft until Submit" : "Waits as a draft until Submit"))}
         </span>
         <div className="flex shrink-0 items-center gap-1">
           {onCancel && mode !== "cut" && (
