@@ -1,10 +1,11 @@
 // How the bottom docks fit the stage (ui/src/lib/dockFit.ts): the steps'
 // flags, what a level needs, the try-and-remember search for the level, the
-// tool dock's place in the band, and the band's left edge past a side panel.
+// tool dock's place in the band, the band's left edge past a side panel, and the
+// visible stage's middle the dock centres on.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BAND_MIN, DOCK_GAP, DOCK_LEVELS, MAX_DOCK_LEVEL, bandLeft, dockFit, dockLeft, dockNeed, nextLevel } from "../ui/src/lib/dockFit.ts";
+import { BAND_MIN, DOCK_GAP, DOCK_LEVELS, MAX_DOCK_LEVEL, bandLeft, dockFit, dockLeft, dockNeed, nextLevel, stageMiddle } from "../ui/src/lib/dockFit.ts";
 
 test("each level keeps the steps before it", () => {
   assert.deepEqual(DOCK_LEVELS, ["full", "icons", "compact", "swatch", "zoom", "stacked"]);
@@ -87,4 +88,34 @@ test("the band moves right of a side panel that reaches down to the docks' row, 
   // So wide that the band would be too narrow: ignored (a phone's overlay panel).
   assert.equal(bandLeft(12, 400, [{ right: 300, bottom: 850 }], 820), 12);
   assert.ok(400 - (300 + DOCK_GAP) < BAND_MIN);
+});
+
+test("the visible stage's middle: right of the open side panels, left of the pinned panel", () => {
+  // No panel: the middle of what's left of the pinned panel.
+  assert.equal(stageMiddle(1608, []), 804);
+  // Contents open (16 in, 300 wide), however far down it reaches: the middle of what's beside it.
+  assert.equal(stageMiddle(1608, [{ right: 316 }]), (316 + 1608) / 2);
+  // The rightmost panel counts.
+  assert.equal(stageMiddle(1608, [{ right: 128 }, { right: 316 }]), (316 + 1608) / 2);
+  // A panel that leaves less than BAND_MIN beside it is an overlay (a phone): ignored.
+  assert.equal(stageMiddle(390, [{ right: 228 }]), 195);
+  assert.ok(390 - 228 < BAND_MIN);
+});
+
+test("the tool dock centres on the visible stage's middle, kept in the band and clear of the zoom dock", () => {
+  // The reported case: a ~2000 px window, Contents open on the left, Threads pinned on the right. The band runs
+  // from 12 to 1596 (the Contents panel stops above the docks' row); the stage between the panels is 316..1608.
+  const left = 12;
+  const band = 1596 - left;
+  const middle = stageMiddle(1608, [{ right: 316 }]);
+  const dock = 520;
+  assert.equal(left + dockLeft(band, dock, null, middle - left) + dock / 2, middle, "the dock's centre is the visible stage's");
+  // Without the middle: the band's (where it sat before, ~150 px left of the column).
+  assert.equal(left + dockLeft(band, dock, null) + dock / 2, left + band / 2);
+  // A middle so far right the dock would leave the band: it stops at the band's right end…
+  assert.equal(dockLeft(1000, 400, null, 950), 600);
+  // …or just clear of the zoom dock.
+  assert.equal(dockLeft(1000, 400, 250, 700), 1000 - 250 - DOCK_GAP - 400);
+  // So far left: the band's left.
+  assert.equal(dockLeft(1000, 400, null, 100), 0);
 });

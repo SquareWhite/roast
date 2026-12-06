@@ -2,7 +2,7 @@
 
 Nov 26, 2026 · SquareWhite · Status: phase A built (shared foundation); phase B redoes each view on it
 
-The tab is the reviewed file **full screen**, edge to edge: there's no roast header. The browser's own tab says what it is (the 🔥 and the file's name, a diff's label or the app's address; the 🔥 gets a blue dot while drafts wait for Submit, `lib/favicon.ts`). The controls float over the file as a **HUD**: a dark tool dock at the bottom centre that ends with the review's own group (**Threads** and **Submit**), light floating panels and pills in the corners, a zoom dock at the bottom right where a kind zooms. The threads live in **one Threads component**: a menu from the dock's Threads button, which can be pinned as a floating side panel on the right.
+The tab is the reviewed file **full screen**, edge to edge: there's no roast header. The browser's own tab says what it is (the 🔥 and the file's name, a diff's label or the app's address; the 🔥 gets a blue dot while drafts wait for Submit, `lib/favicon.ts`). The controls float over the file as a **HUD**: a tool dock at the bottom centre (light or dark, as the theme) that ends with the review's own group (**Threads** and **Submit**), light floating panels and pills in the corners, a zoom dock at the bottom right where a kind zooms. The threads live in **one Threads component**: a menu from the dock's Threads button, which can be pinned as a floating side panel on the right.
 
 This page is the contract a view builds on. The mockups the design came from live outside the repo; the numbers below are theirs.
 
@@ -28,7 +28,7 @@ App (h-dvh, the page never scrolls; no header)
 
 ## Themes
 
-Two themes, **Atom One Light** and **Atom One Dark** (`styles.css`): the whole palette is shadcn-style tokens on `:root` (surfaces, ink, borders, the dock and HUD, highlights and marks, the agent, draft, ok and cut states, the PDF backdrop, the diff's colours, the syntax colours after highlight.js's atom-one styles). Atom's colours that read under WCAG AA on roast's surfaces are darkened (light) or lightened (dark) along their hue; the blue is the accent (Submit, the pressed tool, links), the gold is a thread's (highlights, marked areas, counts), apart from the selection's blue. The dock stays dark in both.
+Two themes, **Atom One Light** and **Atom One Dark** (`styles.css`): the whole palette is shadcn-style tokens on `:root` (surfaces, ink, borders, the dock and HUD, highlights and marks, the agent, draft, ok and cut states, the PDF backdrop, the diff's colours, the syntax colours after highlight.js's atom-one styles). Atom's colours that read under WCAG AA on roast's surfaces are darkened (light) or lightened (dark) along their hue; the blue is the accent (Submit, the pressed tool, links), the gold is a thread's (highlights, marked areas, counts), apart from the selection's blue. The dock follows the theme: a light pill in Light (after Plannotator's light toolbar: the popover surface with a hairline, a muted hover, a border-coloured rule, the blue for the pressed tool), Atom One Dark in Dark.
 
 - **The switch**: the theme button in the dock's group cycles **System → Light → Dark** (`lib/theme.ts`; its icon is the theme now: a screen, a sun, a moon; its tooltip says it and what a click picks). The choice is remembered per viewer (`localStorage` `roast-theme`, every call in try/catch; System keeps nothing). Light or Dark sets `data-theme="light" | "dark"` on `<html>`; System sets none and the CSS follows `prefers-color-scheme`. An inline script in `index.html` applies a saved choice before the app's script runs, so there's no flash.
 - **One dark variant**: every dark rule goes through Tailwind's `@custom-variant dark` (`[data-theme="dark"]`, or the system's dark unless `[data-theme="light"]`): tokens with `@variant dark { … }`, utilities with `dark:`. Highlight colours (`::highlight()`) are literal, so they get the same variant on `:root`.
@@ -36,7 +36,7 @@ Two themes, **Atom One Light** and **Atom One Dark** (`styles.css`): the whole p
 
 ## HUD primitives (`ui/src/components/hud/`)
 
-All are shadcn/Tailwind on roast's tokens, with Radix for toggle groups and tooltips. They come in with `roast-hud-in` (fade up 6 px, 200 ms). Colours: `bg-dock` / `text-dock-foreground` / `bg-dock-active` / `text-dock-active-foreground` (the dark pill: Atom One Dark in both themes), `bg-hud` with `shadow-hud` (light panels and pills), `shadow-dock`, `shadow-menu`.
+All are shadcn/Tailwind on roast's tokens, with Radix for toggle groups and tooltips. They come in with `roast-hud-in` (fade up 6 px, 200 ms). Colours: `bg-dock` / `text-dock-foreground` / `bg-dock-active` / `text-dock-active-foreground` (the pill: light in Light, Atom One Dark in Dark), `bg-dock-hover`, `bg-dock-on` / `text-dock-on-foreground` (a pressed switch), `bg-dock-rule`, `ring-dock-ring`, `ring-dock-swatch-ring`, `bg-dock-field` / `ring-dock-field-ring` (the address and page fields), `bg-hud` with `shadow-hud` (light panels and pills), `shadow-dock`, `shadow-menu`.
 
 ### `HudSlot`
 
@@ -44,7 +44,7 @@ All are shadcn/Tailwind on roast's tokens, with Radix for toggle groups and tool
 <HudSlot at="bottom-center">…</HudSlot>   // "top-left" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right"
 ```
 
-Portals its children into that slot of the stage's HUD. A view never positions its own HUD. Slots: top-left and top-right 16 px in (top-right and bottom-right keep clear of the pinned panel), bottom-centre 20 px up (12 on a phone), bottom-left 20 px up, bottom-right 20 px up and 12 in. The bottom-centre slot is placed by measure (see "How the docks fit" below): the tool dock is one row, centred over the stage left of the pinned panel, moved left just clear of the zoom dock when they'd meet. The bottom-left/right slots rise 10 px above the tool dock whenever what's in them would still meet it side to side (a minimap by a wide dock): Stage measures it, a view never lifts its own corner. Outside a stage a slot renders in place. FigureLightbox's image view (`hud="local"`) wraps itself in `LocalHud`: the same five slots and the same fitting, over the figure's canvas.
+Portals its children into that slot of the stage's HUD. A view never positions its own HUD. Slots: top-left and top-right 16 px in (top-right and bottom-right keep clear of the pinned panel), bottom-centre 20 px up (12 on a phone), bottom-left 20 px up, bottom-right 20 px up and 12 in. The bottom-centre slot is placed by measure (see "How the docks fit" below): the tool dock is one row, centred over the visible stage (between an open side panel on the left, however far down it reaches, and the pinned panel; a panel in a gutter the view keeps on both sides, a PDF's Pages, doesn't move the middle), kept inside the band and moved left just clear of the zoom dock when they'd meet; the status pill over it centres on the same middle. The bottom-left/right slots rise 10 px above the tool dock whenever what's in them would still meet it side to side (a minimap by a wide dock): Stage measures it, a view never lifts its own corner. Outside a stage a slot renders in place. FigureLightbox's image view (`hud="local"`) wraps itself in `LocalHud`: the same five slots and the same fitting, over the figure's canvas.
 
 ### How the docks fit (`lib/dockFit.ts`, `hud/Stage.tsx`, `hud/DockFit.tsx`)
 
@@ -62,9 +62,9 @@ The tool dock never wraps into ragged rows and never meets the zoom dock, the pi
 - **The search**: each level's width is measured as it shows and remembered until the docks' content changes (a count, a label, a dock that came or went). Too wide for the room: the next level. Room for the level before: back to it, when it's known to fit or not known yet (tried, and remembered if it doesn't). The room is the stage less 12 px each side and the pinned panel's inset, and past a side panel that reaches down into the docks' row (when that still leaves 320 px).
 - **A part reads the level** with `useDockFit()` (`{ level, icons, compact, swatch, foldZoom, stacked }`); outside a stage everything is full. `DockLabel` is a dock button's word that goes at `icons`. `DockSwatches`, `DockSegments`, `ZoomDock`, the PDF's page step and the web page's address do their own step.
 - **The tool dock's rows** are always in the DOM (`[data-dock-row]`, `display: contents` on one row), so nothing remounts when the level changes. `ToolDock`'s `lead` (the web page's address) is a row of its own when stacked.
-- **The folded popovers** (`[data-swatch-pop]`, `[data-zoom-pop]`, Radix Popover, the dock's own dark surface) open 10 px above the whole dock, even from its second row; the button's tooltip stays shut while its popover is open.
+- **The folded popovers** (`[data-swatch-pop]`, `[data-zoom-pop]`, Radix Popover, the dock's own surface) open 10 px above the whole dock, even from its second row; the button's tooltip stays shut while its popover is open.
 
-### `ToolDock` (dark pill)
+### `ToolDock` (the pill)
 
 ```tsx
 <ToolDock label="Marking tools">

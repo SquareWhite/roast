@@ -29,10 +29,12 @@ export interface FloatingPanelProps {
   edge?: ReactNode;
   /** It scrolls past this height (CSS length); default: the stage less room for the docks. */
   maxHeight?: string;
+  /** The view keeps a gutter as wide on the other side too (a PDF's Pages): the dock stays centred on the whole stage, not right of the panel. */
+  gutter?: boolean;
   children: ReactNode;
 }
 
-export function FloatingPanel({ title, icon, open: controlled, defaultOpen = true, onOpenChange, side = "left", className, style, edge, maxHeight = "calc(var(--stage-h, 100dvh) - var(--dock-room, 76px) - 48px)", children }: FloatingPanelProps) {
+export function FloatingPanel({ title, icon, open: controlled, defaultOpen = true, onOpenChange, side = "left", className, style, edge, gutter = false, maxHeight = "calc(var(--stage-h, 100dvh) - var(--dock-room, 76px) - 48px)", children }: FloatingPanelProps) {
   const [own, setOwn] = useState(defaultOpen);
   const open = controlled ?? own;
   const set = (next: boolean) => {
@@ -49,7 +51,7 @@ export function FloatingPanel({ title, icon, open: controlled, defaultOpen = tru
     );
   }
   return (
-    <section aria-label={title} data-floating-panel={title} data-state="open" className={cn(hudSurface, "roast-hud-in relative flex min-h-0 flex-col rounded-[14px] p-2", className)} style={{ ...style, maxHeight }}>
+    <section aria-label={title} data-floating-panel={title} data-state="open" data-panel-gutter={gutter ? "" : undefined}className={cn(hudSurface, "roast-hud-in relative flex min-h-0 flex-col rounded-[14px] p-2", className)} style={{ ...style, maxHeight }}>
       <div className="flex items-center justify-between gap-2 px-1 pb-1 text-xs text-muted-foreground">
         <span className="truncate">{title}</span>
         <button type="button" aria-label={`Hide ${title.toLowerCase()}`} onClick={() => set(false)} className={cn(hudButton, "h-[22px] min-w-[22px] px-0")}>

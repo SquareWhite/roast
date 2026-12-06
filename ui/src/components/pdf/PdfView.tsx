@@ -944,7 +944,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
             />
           </HudSlot>
           <HudSlot at="top-left">
-            <FloatingPanel title="Pages" open={showThumbs} onOpenChange={setThumbsOpen} className="w-[112px]">
+            <FloatingPanel title="Pages" open={showThumbs} onOpenChange={setThumbsOpen} gutter className="w-[112px]">
               <PdfThumbs
                 pdf={doc.pdf}
                 sizes={doc.sizes}
@@ -1108,7 +1108,7 @@ function PageStep({ current, count, onGo, compact }: { current: number; count: n
               }
             }}
             onBlur={() => setTyping(false)}
-            className={cn("h-7 w-10 rounded-md border px-1 text-center outline-none", compact ? "border-input bg-background" : "border-white/25 bg-white/10 text-white focus:border-white/50")}
+            className={cn("h-7 w-10 rounded-md border px-1 text-center outline-none", compact ? "border-input bg-background" : "border-dock-field-ring bg-dock-field text-dock-on-foreground focus:border-dock-field-ring-focus")}
           />
           <span aria-hidden="true">/ {count}</span>
         </span>

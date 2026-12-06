@@ -1,4 +1,4 @@
-// The web page's tool dock: one dark pill at the bottom of the stage, so
+// The web page's tool dock: one pill at the bottom of the stage, so
 // nothing of roast covers the page's own top bar. Left to right: the frame's
 // back, forward, reload and the page it's on (click it to type another, in
 // `roast url`); the tools (select text T, area R, arrow A, pen P); Interact
@@ -146,7 +146,7 @@ function Address({ path, where, host, onGo }: { path: string; where: string; hos
           }
         }}
         onBlur={() => setDraft(null)}
-        className="mx-0.5 h-8 w-[min(260px,44vw)] rounded-[9px] bg-white/10 px-2.5 font-mono text-[12.5px] text-white ring-1 ring-white/30 outline-none placeholder:text-white/50 aria-invalid:ring-red-400"
+        className="mx-0.5 h-8 w-[min(260px,44vw)] rounded-[9px] bg-dock-field px-2.5 font-mono text-[12.5px] text-dock-on-foreground ring-1 ring-dock-field-ring outline-none placeholder:text-dock-field-placeholder focus:ring-dock-field-ring-focus aria-invalid:ring-destructive"
         placeholder="/path"
       />
     );

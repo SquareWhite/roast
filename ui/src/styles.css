@@ -68,15 +68,31 @@
   --ok: #eaf4ea;
   --ok-foreground: #3a753a;
   --code: #f2f2f3;
-  /* The HUD (components/hud): the dark tool dock (Atom One Dark in both themes), and the light floating panels and pills. */
-  --dock: rgb(40 44 52 / 0.95);
-  --dock-solid: #282c34;
-  --dock-foreground: #d7dae0;
+  /*
+   * The HUD (components/hud): the tool dock, and the floating panels and pills. The dock follows the theme:
+   * light here (after Plannotator's light toolbar, packages/ui/components/ImageAnnotator/Toolbar.tsx: the
+   * popover surface with a hairline, muted hover, a border-coloured rule, the primary for the pressed tool),
+   * Atom One Dark below. `--dock-on` is a pressed switch's quiet fill (Split / Unified, the Threads panel
+   * shown), `--dock-rule` the rule between groups, `--dock-field` the dock's text fields (an address, a page).
+   */
+  --dock: rgb(255 255 255 / 0.95);
+  --dock-solid: #ffffff;
+  --dock-foreground: #4f525d;
   --dock-active: #3869d4;
   --dock-active-foreground: #ffffff;
+  --dock-hover: rgb(56 58 66 / 0.07);
+  --dock-on: rgb(56 58 66 / 0.12);
+  --dock-on-foreground: #232429;
+  --dock-rule: #dbdbdc;
+  --dock-ring: rgb(64 120 242 / 0.6);
+  --dock-swatch-ring: #383a42;
+  --dock-field: rgb(56 58 66 / 0.05);
+  --dock-field-ring: rgb(56 58 66 / 0.22);
+  --dock-field-ring-focus: rgb(64 120 242 / 0.7);
+  --dock-field-placeholder: #696c77;
   --hud: rgb(255 255 255 / 0.94);
   --hud-shadow: 0 8px 24px rgb(56 58 66 / 0.12);
-  --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.22);
+  --dock-shadow: 0 10px 30px rgb(56 58 66 / 0.16), 0 0 0 1px rgb(56 58 66 / 0.1);
   --menu-shadow: 0 24px 60px rgb(56 58 66 / 0.2), 0 2px 6px rgb(56 58 66 / 0.08);
   --popover-shadow: 0 12px 32px -8px rgb(56 58 66 / 0.22), 0 2px 6px rgb(56 58 66 / 0.08);
   /* Syntax (highlight.js's atom-one-light classes, AA on the code surfaces). */
@@ -157,6 +173,16 @@
     --dock-foreground: #d7dae0;
     --dock-active: #61afef;
     --dock-active-foreground: #21252b;
+    --dock-hover: rgb(255 255 255 / 0.1);
+    --dock-on: rgb(255 255 255 / 0.15);
+    --dock-on-foreground: #ffffff;
+    --dock-rule: rgb(255 255 255 / 0.18);
+    --dock-ring: rgb(255 255 255 / 0.5);
+    --dock-swatch-ring: rgb(255 255 255 / 0.8);
+    --dock-field: rgb(255 255 255 / 0.1);
+    --dock-field-ring: rgb(255 255 255 / 0.3);
+    --dock-field-ring-focus: rgb(255 255 255 / 0.5);
+    --dock-field-placeholder: rgb(255 255 255 / 0.5);
     --hud: rgb(44 49 58 / 0.95);
     --hud-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
     --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.07);
@@ -242,6 +268,16 @@
   --color-dock-foreground: var(--dock-foreground);
   --color-dock-active: var(--dock-active);
   --color-dock-active-foreground: var(--dock-active-foreground);
+  --color-dock-hover: var(--dock-hover);
+  --color-dock-on: var(--dock-on);
+  --color-dock-on-foreground: var(--dock-on-foreground);
+  --color-dock-rule: var(--dock-rule);
+  --color-dock-ring: var(--dock-ring);
+  --color-dock-swatch-ring: var(--dock-swatch-ring);
+  --color-dock-field: var(--dock-field);
+  --color-dock-field-ring: var(--dock-field-ring);
+  --color-dock-field-ring-focus: var(--dock-field-ring-focus);
+  --color-dock-field-placeholder: var(--dock-field-placeholder);
   --color-hud: var(--hud);
   --color-pdf-backdrop: var(--pdf-backdrop);
   --shadow-hud: var(--hud-shadow);

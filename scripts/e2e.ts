@@ -6581,6 +6581,8 @@ interface FitNow {
   zoom: { left: number; right: number; top: number; bottom: number } | null;
   fold: boolean;
   stage: { left: number; right: number; bottom: number; centre: number };
+  /** The status pill's row's middle (null: no status row). */
+  status: number | null;
   rows: number;
   strays: string[];
   hits: string[];
@@ -6625,12 +6627,21 @@ const fitNow = () =>
       ...(zoomEl ? [["zoom dock", zoomEl]] : []),
     ];
     const hits = d ? others.filter(([, el]) => meets(box(el), d)).map(([name]) => name) : [];
+    // The visible stage: right of an open side panel (not one in a gutter the view keeps both sides, a PDF's Pages)
+    // that leaves 320 px beside it, left of the pinned panel. The dock centres on its middle.
+    let seenLeft = fb.left;
+    for (const p of document.querySelectorAll('[data-hud-slot="top-left"] [data-floating-panel][data-state="open"]:not([data-panel-gutter])')) {
+      if (!seen(p)) continue;
+      const r = p.getBoundingClientRect();
+      if (fb.right - inset - r.right >= 320) seenLeft = Math.max(seenLeft, r.right);
+    }
     return {
       level: Number(dockEl?.dataset.dockLevel ?? -1),
       dock: d ?? null,
       zoom: zoomEl && seen(zoomEl) ? box(zoomEl) : null,
       fold: !!dockEl?.querySelector("[data-zoom-fold]"),
-      stage: { left: fb.left, right: fb.right - inset, bottom: fb.bottom, centre: (fb.left + fb.right - inset) / 2 },
+      stage: { left: fb.left, right: fb.right - inset, bottom: fb.bottom, centre: (seenLeft + fb.right - inset) / 2 },
+      status: (() => { const s = document.querySelector("[data-hud-status]"); if (!s) return null; const r = s.getBoundingClientRect(); return r.width > 0 ? (r.left + r.right) / 2 : null; })(),
       rows: rows.length,
       strays,
       hits,
@@ -6649,7 +6660,12 @@ async function checkFit(where: string, zooms: boolean, rowsMax = 2): Promise<Fit
   equal(`${where}: the dock meets nothing (side panels, the pinned panel, the zoom dock)`, f.hits, []);
   const centred = Math.abs((f.dock.left + f.dock.right) / 2 - f.stage.centre) < 2;
   const pushed = !!f.zoom && f.dock.right <= f.zoom.left - 8;
-  check(`${where}: centred over the stage, or moved left just clear of the zoom dock`, centred || pushed, { dock: f.dock, zoom: f.zoom, stage: f.stage });
+  // A dock wider than the stage beside a short side panel: it stops at the band's ends.
+  const ends = Math.abs(f.dock.right - (f.stage.right - 12)) < 2 || Math.abs(f.dock.left - (f.stage.left + 12)) < 2;
+  check(`${where}: centred over the visible stage (between the side panel and the pinned panel), or moved just clear of the zoom dock or the stage's edge`, centred || pushed || ends, { dock: f.dock, zoom: f.zoom, stage: f.stage });
+  // The status pill's row centres on the same middle (while there's room round it).
+  const room = Math.min(f.stage.centre - f.stage.left - 12, f.stage.right - 12 - f.stage.centre);
+  if (f.status !== null && 2 * room >= 320) check(`${where}: the status row centred on the visible stage too`, Math.abs(f.status - f.stage.centre) < 2, { status: f.status, stage: f.stage });
   if (zooms) {
     check(`${where}: the zoom dock beside the tool dock on its row, or folded into it`, f.fold || (!!f.zoom && Math.abs(f.zoom.bottom - f.dock.bottom) < 1.5), { zoom: f.zoom, dock: f.dock, fold: f.fold });
   }
@@ -6975,7 +6991,7 @@ async function contentZoomKeys(): Promise<void> {
 
 /** What the tab shows now: the button's choice, data-theme, the ground, a keyword's colour, the PDF backdrop, a diagram's node fill. */
 const themeNow = () =>
-  js<{ choice: string; label: string; attr: string | null; bg: string; keyword: string; backdrop: string; saved: string | null; node: string }>(`(() => {
+  js<{ choice: string; label: string; attr: string | null; bg: string; keyword: string; backdrop: string; saved: string | null; node: string; dock: string; dockInk: string }>(`(() => {
     const b = document.querySelector("[data-theme-toggle]");
     let saved = null;
     try { saved = localStorage.getItem("roast-theme"); } catch {}
@@ -6989,12 +7005,14 @@ const themeNow = () =>
       backdrop: getComputedStyle(document.documentElement).getPropertyValue("--pdf-backdrop").trim(),
       saved,
       node: node ? getComputedStyle(node).fill : "",
+      dock: getComputedStyle(document.querySelector("[data-tool-dock]")).backgroundColor,
+      dockInk: getComputedStyle(document.querySelector("[data-dock-comment]")).color,
     };
   })()`);
 
 const ATOM = {
-  light: { bg: "rgb(250, 250, 250)", keyword: "rgb(166, 38, 164)", backdrop: "#e5e5e6", node: "rgb(234, 240, 253)" },
-  dark: { bg: "rgb(40, 44, 52)", keyword: "rgb(198, 120, 221)", backdrop: "#1e2127", node: "rgb(44, 58, 77)" },
+  light: { bg: "rgb(250, 250, 250)", keyword: "rgb(166, 38, 164)", backdrop: "#e5e5e6", node: "rgb(234, 240, 253)", dock: "rgba(255, 255, 255, 0.95)", dockInk: "rgb(79, 82, 93)" },
+  dark: { bg: "rgb(40, 44, 52)", keyword: "rgb(198, 120, 221)", backdrop: "#1e2127", node: "rgb(44, 58, 77)", dock: "rgba(33, 37, 43, 0.96)", dockInk: "rgb(215, 218, 224)" },
 };
 
 async function systemScheme(value: "light" | "dark"): Promise<void> {
@@ -7026,11 +7044,13 @@ async function themeSwitch(): Promise<void> {
   let now = await themeNow();
   equal("System: the button says so, no data-theme", [now.choice, now.label, now.attr, now.saved], ["system", "Theme: System", null, null]);
   equal("System, light: Atom One Light", [now.bg, now.keyword, now.backdrop], [ATOM.light.bg, ATOM.light.keyword, ATOM.light.backdrop]);
+  equal("…the dock light too", [now.dock, now.dockInk], [ATOM.light.dock, ATOM.light.dockInk]);
   await waitFor("the diagram in Atom One Light", async () => (await themeNow()).node === ATOM.light.node).catch(() => null);
   equal("…its diagram too", (await themeNow()).node, ATOM.light.node);
   await systemScheme("dark");
   now = await themeNow();
   equal("System follows the system: Atom One Dark", [now.bg, now.keyword, now.backdrop], [ATOM.dark.bg, ATOM.dark.keyword, ATOM.dark.backdrop]);
+  equal("…the dock dark", [now.dock, now.dockInk], [ATOM.dark.dock, ATOM.dark.dockInk]);
   await waitFor("the diagram follows", async () => (await themeNow()).node === ATOM.dark.node).catch(() => null);
   equal("…its diagram draws again in the dark", (await themeNow()).node, ATOM.dark.node);
   await shot("theme-system-dark");
@@ -7041,6 +7061,10 @@ async function themeSwitch(): Promise<void> {
   now = await themeNow();
   equal("Light: data-theme, kept", [now.label, now.attr, now.saved], ["Theme: Light", "light", "light"]);
   equal("Light over a dark system: Atom One Light", [now.bg, now.keyword, now.backdrop], [ATOM.light.bg, ATOM.light.keyword, ATOM.light.backdrop]);
+  // The dock's buttons ease their colour (150 ms).
+  await waitFor("the dock light", async () => (await themeNow()).dockInk === ATOM.light.dockInk, 2000).catch(() => null);
+  now = await themeNow();
+  equal("…the dock follows: light", [now.dock, now.dockInk], [ATOM.light.dock, ATOM.light.dockInk]);
   await waitFor("the diagram in light", async () => (await themeNow()).node === ATOM.light.node).catch(() => null);
   equal("…the diagram follows the switch", (await themeNow()).node, ATOM.light.node);
   await shot("theme-light");
@@ -7052,6 +7076,9 @@ async function themeSwitch(): Promise<void> {
   now = await themeNow();
   equal("Dark: data-theme, kept", [now.label, now.attr, now.saved], ["Theme: Dark", "dark", "dark"]);
   equal("Dark over a light system: Atom One Dark", [now.bg, now.keyword, now.backdrop], [ATOM.dark.bg, ATOM.dark.keyword, ATOM.dark.backdrop]);
+  await waitFor("the dock dark", async () => (await themeNow()).dockInk === ATOM.dark.dockInk, 2000).catch(() => null);
+  now = await themeNow();
+  equal("…the dock follows: dark", [now.dock, now.dockInk], [ATOM.dark.dock, ATOM.dark.dockInk]);
   await waitFor("the diagram in dark", async () => (await themeNow()).node === ATOM.dark.node).catch(() => null);
   equal("…the diagram follows the switch", (await themeNow()).node, ATOM.dark.node);
   await shot("theme-dark");

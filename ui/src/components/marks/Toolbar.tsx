@@ -5,7 +5,7 @@
 // stays until you pick another, by click or by its key (lib/toolKeys.ts),
 // and each tooltip shows that key.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
-// It's the HUD's dark tool dock (../hud/ToolDock.tsx): the tools and the
+// It's the HUD's tool dock (../hud/ToolDock.tsx): the tools and the
 // colours are Radix toggle groups (one pressed, arrow keys move), each with
 // a tooltip; the icons and labels are every dock's (../hud/tools.tsx). A
 // view adds its own controls after the marks (`children`).

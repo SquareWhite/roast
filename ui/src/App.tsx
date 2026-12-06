@@ -874,7 +874,7 @@ export function App() {
       aria-label={`Threads, ${openShown} open`}
       aria-expanded={wide && pinned ? !panelHidden : threadsOpen}
       onClick={wide && !pinned ? undefined : () => (wide ? setPanelHidden((h) => !h) : setThreadsOpen(true))}
-      className={cn(dockItem, "px-2.5 tabular-nums", panelShown && "bg-white/15 text-white")}
+      className={cn(dockItem, "px-2.5 tabular-nums", panelShown && "bg-dock-on text-dock-on-foreground")}
     >
       <MessageSquare />
       <span data-threads-count>{openShown}</span>

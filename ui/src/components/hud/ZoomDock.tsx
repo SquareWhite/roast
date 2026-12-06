@@ -1,4 +1,4 @@
-// The zoom dock: −, the zoom level, +, and presets (Fit, 1:1), as a dark
+// The zoom dock: −, the zoom level, +, and presets (Fit, 1:1), as a
 // pill at the bottom right of the stage. Props only: the view that zooms
 // keeps its own scale and does the maths. Written for roast from the
 // approved mockups; the controls follow Plannotator's
@@ -97,7 +97,7 @@ function ZoomFold(props: ZoomDockProps) {
       <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
         <Tip label={`Zoom · ${zoomKeysLabel("out")} ${zoomKeysLabel("in")} ${zoomKeysLabel("reset")}`} side="top" hidden={open}>
           <PopoverPrimitive.Trigger asChild>
-            <button ref={triggerRef} type="button" data-zoom-fold="" data-zoom-preset-now={props.preset ?? undefined} aria-label={`Zoom: ${percent(props.zoom)}`} className={cn(dockItem, "min-w-13 px-2 tabular-nums", open && "bg-white/10")}>
+            <button ref={triggerRef} type="button" data-zoom-fold="" data-zoom-preset-now={props.preset ?? undefined} aria-label={`Zoom: ${percent(props.zoom)}`} className={cn(dockItem, "min-w-13 px-2 tabular-nums", open && "bg-dock-hover")}>
               {percent(props.zoom)}
             </button>
           </PopoverPrimitive.Trigger>

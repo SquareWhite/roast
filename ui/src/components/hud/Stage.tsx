@@ -17,7 +17,8 @@
 // measures them and picks a level (labels go, the colours fold, the zoom
 // dock folds into the tool dock, two rows on a phone) so the tool dock is
 // one row, clear of the zoom dock and of a side panel that reaches down to
-// it, centred over the stage. The bottom-left and bottom-right pieces rise
+// it, centred over the visible stage (between an open side panel on the left
+// and the pinned panel on the right), as the status pill over it is. The bottom-left and bottom-right pieces rise
 // above the tool dock when they'd still meet it. `--dock-room` says how far
 // up from the bottom the dock's top is. Outside a stage a slot renders in
 // place; a dialog with docks of its own (the figure) uses `LocalHud`.
@@ -25,7 +26,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils.ts";
-import { bandLeft, dockFit, dockLeft, dockNeed, MAX_DOCK_LEVEL, nextLevel } from "../../lib/dockFit.ts";
+import { BAND_MIN, bandLeft, dockFit, dockLeft, dockNeed, MAX_DOCK_LEVEL, nextLevel, stageMiddle } from "../../lib/dockFit.ts";
 import { registerStage } from "../../lib/stage.ts";
 import { DockFitProvider, type DockFitValue } from "./DockFit.tsx";
 
@@ -79,6 +80,7 @@ export function Stage({ mode, insetRight = 0, padForInset = mode === "scroll", o
   const frameRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLDivElement>(null);
   const [slots, slotRef] = useSlots();
 
   useLayoutEffect(() => {
@@ -86,7 +88,7 @@ export function Stage({ mode, insetRight = 0, padForInset = mode === "scroll", o
     return () => registerStage(null, null);
   }, []);
 
-  const fit = useHudLayout(frameRef, slots);
+  const fit = useHudLayout(frameRef, slots, statusRef);
 
   const style = { "--threads-inset": `${insetRight}px`, "--stage-h": STAGE_HEIGHT } as CSSProperties;
   return (
@@ -113,6 +115,7 @@ export function Stage({ mode, insetRight = 0, padForInset = mode === "scroll", o
         ))}
         {status && (
           <div
+            ref={statusRef}
             data-hud-status
             className="absolute right-[calc(12px+var(--threads-inset))] left-3 flex justify-center"
             style={{ bottom: `calc(var(--dock-room, 76px) + ${LIFT_GAP}px)` }}
@@ -175,7 +178,9 @@ const px = (el: Element, name: string) => parseFloat(getComputedStyle(el).getPro
  * - the level: each level's width is measured as it shows and remembered
  *   until the docks' content changes; too wide, the next level; room for
  *   the one before, back to it;
- * - the tool dock: centred in the band, left of the zoom dock;
+ * - the tool dock: centred on the visible stage (between the open side
+ *   panels, top left, and the pinned panel), kept in the band and left of
+ *   the zoom dock; the status pill centred on the same middle;
  * - `--dock-room` on the frame (from its bottom to the dock's top), and the
  *   bottom-left and bottom-right slots lifted above the dock when what's in
  *   them would still meet it.
@@ -183,7 +188,7 @@ const px = (el: Element, name: string) => parseFloat(getComputedStyle(el).getPro
  * Measured again whenever the frame, a dock, a corner or a panel changes
  * size or content, the pinned panel's inset changes, or the level does.
  */
-function useHudLayout(frameRef: RefObject<HTMLDivElement | null>, slots: Slots): DockFitValue {
+function useHudLayout(frameRef: RefObject<HTMLDivElement | null>, slots: Slots, statusRef?: RefObject<HTMLDivElement | null>): DockFitValue {
   const [level, setLevel] = useState(0);
   const [zoomSlot, setZoomSlot] = useState<HTMLElement | null>(null);
   const levelRef = useRef(level);
@@ -211,6 +216,21 @@ function useHudLayout(frameRef: RefObject<HTMLDivElement | null>, slots: Slots):
       .map((r) => ({ right: r.right - fb.left, bottom: r.bottom - fb.top }));
     const left = bandLeft(BAND_MARGIN, right, panels, fb.height - room.current);
     const band = Math.max(0, right - left);
+    // The visible stage's middle: right of the open side panels (however far down they reach), left of the pinned panel.
+    // A panel in a gutter the view keeps on both sides (a PDF's Pages) leaves the middle where it is.
+    const open = Array.from(slots["top-left"]?.querySelectorAll('[data-floating-panel][data-state="open"]:not([data-panel-gutter])') ?? [])
+      .map((el) => el.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((r) => ({ right: r.right - fb.left }));
+    const middle = stageMiddle(fb.width - inset, open);
+    const status = statusRef?.current;
+    if (status) {
+      // Centred on the same middle, as wide as fits round it; too narrow for that, the CSS default (the band).
+      const half = Math.min(middle - BAND_MARGIN, right - middle);
+      const place = 2 * half >= BAND_MIN ? { left: `${Math.round(middle - half)}px`, right: `${Math.round(fb.width - middle - half)}px` } : { left: "", right: "" };
+      if (status.style.left !== place.left) status.style.left = place.left;
+      if (status.style.right !== place.right) status.style.right = place.right;
+    }
 
     if (shown) {
       const zoom = slots["bottom-right"]?.querySelector<HTMLElement>("[data-zoom-dock]");
@@ -229,7 +249,7 @@ function useHudLayout(frameRef: RefObject<HTMLDivElement | null>, slots: Slots):
         setLevel(next);
         return; // measured again once the docks show the new level
       }
-      const place = { left: `${Math.round(left)}px`, right: `${Math.round(fb.width - right)}px`, justifyContent: "flex-start", paddingLeft: `${Math.round(dockLeft(band, d, z))}px` };
+      const place = { left: `${Math.round(left)}px`, right: `${Math.round(fb.width - right)}px`, justifyContent: "flex-start", paddingLeft: `${Math.round(dockLeft(band, d, z, middle - left))}px` };
       for (const [k, v] of Object.entries(place) as [keyof typeof place, string][]) if (center.style[k] !== v) center.style[k] = v;
     }
 
@@ -251,7 +271,7 @@ function useHudLayout(frameRef: RefObject<HTMLDivElement | null>, slots: Slots):
       const bottom = meets ? `${room.current + LIFT_GAP}px` : "";
       if (slot.style.bottom !== bottom) slot.style.bottom = bottom;
     }
-  }, [frameRef, slots]);
+  }, [frameRef, slots, statusRef]);
 
   // A new level shows: measure it before it's painted.
   useLayoutEffect(() => {

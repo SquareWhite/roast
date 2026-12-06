@@ -1,4 +1,4 @@
-// The tool dock: a dark pill at the bottom of the stage with a view's tools
+// The tool dock: a pill (light or dark, as the theme) at the bottom of the stage with a view's tools
 // and its own controls (page or file steps, a view switch). Written for
 // roast from the approved mockups; its buttons are shadcn/ui-style (Radix
 // Toggle Group for a set of tools, Radix Tooltip for every label), as the
@@ -26,7 +26,7 @@ export const dockSurface = "pointer-events-auto rounded-[14px] bg-dock text-dock
 
 /** A dock button: 36 px, rounded 10, a faint fill on hover, the accent when pressed or on. */
 export const dockItem =
-  "inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-0 text-[13px] text-dock-foreground outline-none select-none transition-[background-color,color,transform,box-shadow] duration-150 ease-out active:scale-95 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40 aria-disabled:opacity-40 data-[state=on]:bg-dock-active data-[state=on]:text-dock-active-foreground aria-pressed:bg-dock-active aria-pressed:text-dock-active-foreground [&_svg]:size-[18px] [&_svg]:shrink-0 [&_svg]:stroke-[1.75]";
+  "inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-0 text-[13px] text-dock-foreground outline-none select-none transition-[background-color,color,transform,box-shadow] duration-150 ease-out active:scale-95 hover:bg-dock-hover focus-visible:ring-2 focus-visible:ring-dock-ring disabled:pointer-events-none disabled:opacity-40 aria-disabled:opacity-40 data-[state=on]:bg-dock-active data-[state=on]:text-dock-active-foreground aria-pressed:bg-dock-active aria-pressed:text-dock-active-foreground [&_svg]:size-[18px] [&_svg]:shrink-0 [&_svg]:stroke-[1.75]";
 
 export interface ToolDockProps extends ComponentProps<"div"> {
   /** Its name for a screen reader ("Marking tools"). */
@@ -46,7 +46,7 @@ const DockEndContext = createContext<ReactNode>(null);
 export const DockEnd = DockEndContext.Provider;
 
 /**
- * The dark pill. Its children: DockTools, DockButton, DockSeparator, DockText, or anything dock-styled; then DockEnd's group.
+ * The pill. Its children: DockTools, DockButton, DockSeparator, DockText, or anything dock-styled; then DockEnd's group.
  * One row that never wraps: the stage fits it (lib/dockFit.ts, Stage.tsx), so its parts give things up instead. At the last
  * level it's tidy rows, centred: `lead` (if any), the view's own parts, then a folded zoom dock and DockEnd's group; never
  * wider than its slot (a row too long for a phone wraps, as a last resort). The rows are always there (`display: contents`
@@ -85,7 +85,7 @@ export function ToolDock({ label, className, children, end = true, lead, ...prop
 
 /** A thin rule between groups in the dock. */
 export function DockSeparator({ className }: { className?: string }) {
-  return <span aria-hidden="true" data-dock-sep className={cn("mx-1 h-5 w-px shrink-0 bg-white/18", className)} />;
+  return <span aria-hidden="true" data-dock-sep className={cn("mx-1 h-5 w-px shrink-0 bg-dock-rule", className)} />;
 }
 
 /** Plain text in the dock: a page count, a zoom level. */
@@ -201,7 +201,7 @@ export function DockSegments<T extends string>({ value, onChange, options, label
             data-view={now.value}
             data-segments-flip=""
             aria-label={`${label}: ${now.label}, switch to ${other.label}`}
-            className={cn(dockItem, "bg-white/15 px-2.5 text-white")}
+            className={cn(dockItem, "bg-dock-on px-2.5 text-dock-on-foreground")}
             onClick={() => onChange(other.value)}
           >
             {now.label}
@@ -220,7 +220,7 @@ export function DockSegments<T extends string>({ value, onChange, options, label
       {...props}
     >
       {options.map((o) => (
-        <ToggleGroupPrimitive.Item key={o.value} value={o.value} data-view={o.value} className={cn(dockItem, "px-2.5 data-[state=on]:bg-white/15 data-[state=on]:text-white")}>
+        <ToggleGroupPrimitive.Item key={o.value} value={o.value} data-view={o.value} className={cn(dockItem, "px-2.5 data-[state=on]:bg-dock-on data-[state=on]:text-dock-on-foreground")}>
           {o.label}
         </ToggleGroupPrimitive.Item>
       ))}
@@ -238,7 +238,7 @@ export interface DockSwatchesProps {
 }
 
 const swatchDot =
-  "size-4 rounded-full ring-offset-2 ring-offset-dock-solid transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-white/80 group-aria-checked/swatch:scale-110 group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-white/80";
+  "size-4 rounded-full ring-offset-2 ring-offset-dock-solid transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-dock-swatch-ring group-aria-checked/swatch:scale-110 group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-dock-swatch-ring";
 
 /** The swatches themselves: one picked (a ring round it). */
 function SwatchGroup({ value, onChange, colors, name = (c) => c, tipSide = "top", onPicked }: DockSwatchesProps & { onPicked?: () => void }) {
@@ -259,7 +259,7 @@ function SwatchGroup({ value, onChange, colors, name = (c) => c, tipSide = "top"
           <ToggleGroupPrimitive.Item
             value={c}
             aria-label={`Colour: ${name(c)}`}
-            className={cn(dockItem, "group/swatch w-8 data-[state=on]:bg-transparent aria-checked:bg-transparent hover:bg-white/10")}
+            className={cn(dockItem, "group/swatch w-8 data-[state=on]:bg-transparent aria-checked:bg-transparent hover:bg-dock-hover")}
           >
             <span className={swatchDot} style={{ backgroundColor: c }} />
           </ToggleGroupPrimitive.Item>
@@ -269,7 +269,7 @@ function SwatchGroup({ value, onChange, colors, name = (c) => c, tipSide = "top"
   );
 }
 
-/** A small dark dock that opens from a dock button (the folded colours, a folded zoom dock). */
+/** A small dock that opens from a dock button (the folded colours, a folded zoom dock). */
 export const dockPop =
   "z-50 flex items-center gap-0.5 p-[5px] outline-none origin-(--radix-popover-content-transform-origin) data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.97] data-[state=open]:slide-in-from-bottom-1 data-[state=open]:duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-100";
 
@@ -306,8 +306,8 @@ export function DockSwatches(props: DockSwatchesProps) {
     <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <Tip label={`Colour: ${name(value)}`} side={tipSide} hidden={open}>
         <PopoverPrimitive.Trigger asChild>
-          <button ref={triggerRef} type="button" data-swatch-fold="" aria-label={`Colour: ${name(value)}, pick another`} className={cn(dockItem, "w-8", open && "bg-white/10")}>
-            <span className="size-4 rounded-full ring-2 ring-white/80 ring-offset-2 ring-offset-dock-solid" style={{ backgroundColor: value }} />
+          <button ref={triggerRef} type="button" data-swatch-fold="" aria-label={`Colour: ${name(value)}, pick another`} className={cn(dockItem, "w-8", open && "bg-dock-hover")}>
+            <span className="size-4 rounded-full ring-2 ring-dock-swatch-ring ring-offset-2 ring-offset-dock-solid" style={{ backgroundColor: value }} />
           </button>
         </PopoverPrimitive.Trigger>
       </Tip>

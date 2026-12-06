@@ -74,12 +74,13 @@ export function nextLevel(level: number, need: ReadonlyMap<number, number>, room
 
 /**
  * Where the tool dock's left edge goes in the band (0 = the band's left):
- * centred, moved left just enough to keep clear of a zoom dock at the band's
- * right end, never past the band's left.
+ * centred on `centre` (band pixels; the band's middle by default, else the
+ * visible stage's: see `stageMiddle`), moved left just enough to keep clear
+ * of a zoom dock at the band's right end, never past either end of the band.
  */
-export function dockLeft(band: number, dock: number, zoom: number | null): number {
-  const centred = (band - dock) / 2;
-  const most = zoom && zoom > 0 ? band - zoom - DOCK_GAP - dock : centred;
+export function dockLeft(band: number, dock: number, zoom: number | null, centre = band / 2): number {
+  const centred = centre - dock / 2;
+  const most = zoom && zoom > 0 ? band - zoom - DOCK_GAP - dock : band - dock;
   return Math.max(0, Math.min(centred, most));
 }
 
@@ -99,4 +100,17 @@ export function bandLeft(margin: number, right: number, panels: readonly { right
     if (right - past >= BAND_MIN) left = Math.max(left, past);
   }
   return left;
+}
+
+/**
+ * The middle of the visible stage (frame pixels): the part between the open
+ * side panels on the left (Contents, Pages, Files; their right edges, however
+ * far down they reach) and `right` (the frame's right less the pinned
+ * Threads panel), where the view centres its column. A panel that would leave
+ * less than `BAND_MIN` beside it is an overlay (a phone) and doesn't count.
+ */
+export function stageMiddle(right: number, panels: readonly { right: number }[]): number {
+  let left = 0;
+  for (const p of panels) if (right - p.right >= BAND_MIN) left = Math.max(left, p.right);
+  return (left + right) / 2;
 }
