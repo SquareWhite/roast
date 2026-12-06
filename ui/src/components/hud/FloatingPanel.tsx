@@ -32,7 +32,7 @@ export interface FloatingPanelProps {
   children: ReactNode;
 }
 
-export function FloatingPanel({ title, icon, open: controlled, defaultOpen = true, onOpenChange, side = "left", className, style, edge, maxHeight = "calc(var(--stage-h, 100dvh) - 120px)", children }: FloatingPanelProps) {
+export function FloatingPanel({ title, icon, open: controlled, defaultOpen = true, onOpenChange, side = "left", className, style, edge, maxHeight = "calc(var(--stage-h, 100dvh) - var(--dock-room, 76px) - 48px)", children }: FloatingPanelProps) {
   const [own, setOwn] = useState(defaultOpen);
   const open = controlled ?? own;
   const set = (next: boolean) => {

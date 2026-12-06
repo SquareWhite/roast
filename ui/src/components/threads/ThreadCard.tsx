@@ -434,7 +434,7 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
         }}
         className={cn(
           "group/card relative bg-card transition-[border-color,box-shadow,opacity] duration-200 ease-out",
-          inline ? "rounded-xl border p-3 shadow-[0_6px_18px_rgb(35_32_28/0.08)]" : inPopover ? "rounded-lg p-3" : "cursor-pointer rounded-xl border px-3 py-2.5",
+          inline ? "rounded-xl border p-3 shadow-[0_6px_18px_rgb(40_44_52/0.08)]" : inPopover ? "rounded-lg p-3" : "cursor-pointer rounded-xl border px-3 py-2.5",
           inline && (focused ? "border-highlight shadow-[0_0_0_3px_var(--highlight-glow)]" : "border-border"),
           !inPopover && (focused ? "border-highlight shadow-[0_0_0_3px_var(--highlight-glow)]" : "border-border hover:border-foreground/20"),
           resolved && !expanded && "bg-card/70 opacity-80 hover:opacity-100",

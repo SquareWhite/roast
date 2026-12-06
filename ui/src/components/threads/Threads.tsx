@@ -1,7 +1,7 @@
 // The Threads component: every thread of the review in one list, with tabs
 // (Open, Drafts, Resolved, All), grouped by file (a diff), by page path (a
 // web review) or by page (a PDF). The same component drops down from the
-// header's Threads button, sits pinned as a floating side panel on the
+// dock's Threads button, sits pinned as a floating side panel on the
 // right, or fills the narrow screen's sheet (ThreadsMenu.tsx picks which).
 //
 // Written for roast from the approved mockups. The grouped list (a heading
@@ -41,7 +41,7 @@ export interface ThreadsProps {
   offline: boolean;
   /** The review's round, in the header. */
   round?: number;
-  /** "menu": the header's dropdown. "panel": pinned on the right. "sheet": the narrow screen's (its own header names it). */
+  /** "menu": the dock's dropdown. "panel": pinned on the right. "sheet": the narrow screen's (its own header names it). */
   variant: "menu" | "panel" | "sheet";
   tab: ThreadsTab;
   onTabChange: (tab: ThreadsTab) => void;
@@ -54,6 +54,8 @@ export interface ThreadsProps {
   onOpenFigure?: (id: string) => void;
   /** An HTML file: its own path on the frame server (a thread on it says "rendered"). */
   pagePath?: string;
+  /** What the review is (the file, a diff's label, an app's address; an image's size): a line under the header. */
+  about?: ReactNode;
 }
 
 /** "whole file", "whole review", "whole app". */
@@ -76,7 +78,7 @@ function SectionHeading({ icon, tone, children }: { icon: ReactNode; tone: "agen
 }
 
 export function Threads(props: ThreadsProps) {
-  const { kind, threads, spans, pending, focusId, onPick, actions, offline, round, variant, tab, onTabChange, pinned = false, onPinnedChange, writeWhole = 0, onOpenFigure, pagePath } = props;
+  const { kind, threads, spans, pending, focusId, onPick, actions, offline, round, variant, tab, onTabChange, pinned = false, onPinnedChange, writeWhole = 0, onOpenFigure, pagePath, about } = props;
   const [writing, setWriting] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
   /** Threads just cleared: they fade out, then go. */
@@ -108,8 +110,13 @@ export function Threads(props: ThreadsProps) {
     <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onPick} actions={actions} offline={offline} onOpenFigure={onOpenFigure} leaving={leaving.has(t.id)} pagePath={pagePath} />
   );
 
+  const aboutLine = about && (
+    <div data-threads-about className={cn("flex min-w-0 items-center gap-2 text-xs text-muted-foreground", variant === "sheet" ? "px-4 pt-2" : "-mt-1.5 px-4 pb-2")}>
+      {about}
+    </div>
+  );
   const header = (
-    <div className={cn("flex shrink-0 items-center gap-2 border-b border-border/80", variant === "sheet" ? "px-3 py-1.5" : "py-2.5 pr-3 pl-4")}>
+    <div className={cn("flex shrink-0 items-center gap-2", (!aboutLine || variant === "sheet") && "border-b border-border/80", variant === "sheet" ? "px-3 py-1.5" : "py-2.5 pr-3 pl-4")}>
       {variant !== "sheet" && (
         <>
           <h2 className="text-[15px] font-semibold text-foreground">Threads</h2>
@@ -274,7 +281,9 @@ export function Threads(props: ThreadsProps) {
 
   return (
     <div data-threads={variant} className={cn("flex min-h-0 flex-col", variant !== "menu" && "h-full")}>
+      {variant === "sheet" && aboutLine}
       {(variant !== "sheet" || clearable.length > 0) && header}
+      {variant !== "sheet" && aboutLine && <div className="border-b border-border/80">{aboutLine}</div>}
       {tabs}
       <div data-threads-list className={cn("min-h-0 overflow-y-auto overscroll-contain [scrollbar-width:thin]", variant === "menu" ? "max-h-[min(70dvh,640px)]" : "flex-1")}>
         {body}

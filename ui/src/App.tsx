@@ -1,14 +1,15 @@
-// The roast tab: the header on top, and under it the stage: the file, full
-// screen and edge to edge, with its controls floating over it as a HUD
-// (docs/ui-layout.md). The threads live in one Threads component: a menu
-// from the header's Threads button, a floating side panel when pinned (wide
-// screens), a sheet on a narrow one. Unpinned, a thread shows in a popover by
+// The roast tab: the stage, the file full screen and edge to edge (no
+// header: the browser's tab shows the 🔥 and the file's name), with its
+// controls floating over it as a HUD (docs/ui-layout.md). Every view's tool
+// dock ends with the review's own group: Threads and Submit. The threads
+// live in one Threads component: a menu from the dock's Threads button, a
+// floating side panel when pinned (wide screens), a sheet on a narrow one. Unpinned, a thread shows in a popover by
 // its passage. The stage never scrolls by itself: only picking a thread in
 // the list (or N / Shift+N) moves it. A figure in a markdown doc opens
 // enlarged (FigureLightbox) to mark an area on it. When this tab's Submit
 // finishes the review, FinishedScreen takes the page and the tab closes itself.
 
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock, MessageSquare, MessageSquarePlus, PlugZap, X } from "lucide-react";
 import type { Anchor, Thread } from "../../src/shared/types.ts";
 import { submitButton } from "./lib/submit.ts";
@@ -16,7 +17,7 @@ import { pageTitle } from "./lib/pageTitle.ts";
 import { anchorFor, locate, trimSpan, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type PopoverPlace, type RectPick } from "./lib/popover.ts";
-import { onStageMoved, scrollStageBy, stageBox, stageContent, stageOffset, toStage } from "./lib/stage.ts";
+import { dockRoom, onStageMoved, scrollStageBy, stageBox, stageContent, stageOffset, toStage } from "./lib/stage.ts";
 import { ordered, stepOpen, tabCounts, type ThreadsTab } from "./lib/threadsModel.ts";
 import { usePinned } from "./lib/threadsPin.ts";
 import { isImeCompositionKey } from "./lib/submitKey.ts";
@@ -28,18 +29,19 @@ import { showsInline } from "./lib/diffModel.ts";
 import { CutNote, NewThreadForm, SelectionButtons } from "./components/NewThread.tsx";
 import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
-import { DockButton, DockSegments, DockSeparator, HudSlot, Stage, ToolDock } from "./components/hud/index.ts";
+import { ThemeButton } from "./components/ThemeButton.tsx";
+import { DockButton, DockEnd, DockSegments, DockSeparator, HudSlot, Stage, ToolDock, dockItem } from "./components/hud/index.ts";
+import { Tip } from "./components/ui/tooltip.tsx";
+import { useFavicon } from "./lib/favicon.ts";
 import { isTypingTarget } from "./lib/toolKeys.ts";
 import { ThreadCard, threadCounts, Working, type ThreadActions } from "./components/threads/ThreadCard.tsx";
-import { Threads, wholeLabel } from "./components/threads/Threads.tsx";
+import { Threads } from "./components/threads/Threads.tsx";
 import { PINNED_INSET, ThreadsDropdown, ThreadsPinned } from "./components/threads/ThreadsMenu.tsx";
 import { ThreadsSheet } from "./components/threads/ThreadsSheet.tsx";
 import { ThreadsUiContext, useThreadsUi, type ThreadsUi } from "./components/threads/ThreadsUi.tsx";
-import { Badge } from "./components/ui/badge.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible.tsx";
 import { AnchoredPopover } from "./components/ui/popover.tsx";
-import { Separator } from "./components/ui/separator.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
 import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
@@ -94,7 +96,6 @@ export function App() {
     document.title = title;
   }, [title]);
   const docRef = useRef<HTMLDivElement>(null);
-  const headerRef = useRef<HTMLElement>(null);
   /** The PDF, image or web page view's thread locator. */
   const locateRef = useRef<Locate | null>(null);
   /** The web page view's: shows a thread picked in the list (opening its page first when it's on another). */
@@ -104,7 +105,7 @@ export function App() {
   const wide = useMedia(WIDE_QUERY);
   /** The Threads component pinned as a side panel (remembered); it can only pin on a wide screen. */
   const [pinned, setPinned] = usePinned();
-  /** The pinned panel, put away for now with the header's Threads button (not remembered). */
+  /** The pinned panel, put away for now with the dock's Threads button (not remembered). */
   const [panelHidden, setPanelHidden] = useState(false);
   /** The panel shows a thread you pick on the page; otherwise a popover by its passage does. */
   const sidebar = wide && pinned && !panelHidden;
@@ -123,7 +124,7 @@ export function App() {
   /** Text views: the dock's tool (Cut in code only), and a markdown doc shown rendered or as its source. */
   const [textTool, setTextTool] = useState<TextTool>("text");
   const [docView, setDocView] = useState<DocView>("rendered");
-  /** An image review: the picture's own size, for the header's badge. */
+  /** An image review: the picture's own size, for the Threads header and the Threads button's tooltip. */
   const [imageSize, setImageSize] = useState<{ w: number; h: number } | null>(null);
   /** Text views: the threads shown as margin cards now (TextStage); a click on their passage opens the card, not a popover. */
   const marginIds = useRef<ReadonlySet<string>>(new Set());
@@ -303,8 +304,8 @@ export function App() {
     const box = l ? pickRect(l.rects, "first") : null;
     if (!box) return false;
     const b = stageBox();
-    // 72 px at the bottom: the tool dock floats there.
-    if (box.top < b.top + 16 || box.bottom > b.bottom - 72) scrollStageBy(box.top - b.top - (b.bottom - b.top) / 3, smooth);
+    // The tool dock floats at the bottom: keep clear of it.
+    if (box.top < b.top + 16 || box.bottom > b.bottom - dockRoom() - 8) scrollStageBy(box.top - b.top - (b.bottom - b.top) / 3, smooth);
     return true;
   };
 
@@ -637,6 +638,7 @@ export function App() {
         writeWhole={writeWhole}
         onOpenFigure={markdown ? openFigureOf : undefined}
         pagePath={r.loaded.frame?.path}
+        about={about}
       />
     );
   // The popovers keep their last content while they animate out.
@@ -648,33 +650,77 @@ export function App() {
   // tab closes itself, or says you can close it. A new round brings the review back.
   const finishPhase = useFinishClose(r.outcome === "finished");
 
-  // The header's height (it grows with the status line): the stage takes the rest (`--header-h`, for a view's sticky parts).
-  const [headerH, setHeaderH] = useState(53);
-  useEffect(() => {
-    const el = headerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const measure = () => setHeaderH(Math.round(el.getBoundingClientRect().height));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [finishPhase]);
+  // The tab's icon: the 🔥, with a dot while drafts wait for Submit.
+  const drafts = threads.reduce((n, th) => n + th.messages.filter((m) => m.status === "draft").length, 0);
+  useFavicon(drafts > 0 && !finished);
 
   if (finishPhase) return <FinishedScreen phase={finishPhase} file={r.loaded?.displayPath} />;
 
-  // Submit's height (the default size, 32 px), so the header's two buttons line up.
+  /** What the review is, for the Threads header: the file, a diff's label or the app's address, and an image's size. */
+  const about = r.loaded && (
+    <>
+      <span className="min-w-0 truncate font-mono" title={reviewName(r.loaded)}>
+        {reviewName(r.loaded)}
+      </span>
+      {r.loaded.kind === "image" && imageSize && (
+        <span data-image-size className="shrink-0 font-mono tabular-nums">
+          {imageSize.w} × {imageSize.h}
+        </span>
+      )}
+    </>
+  );
+  // The Open tab's count: open threads the agent has seen (a thread that's all drafts is under Drafts).
+  const openShown = tabCounts(threads).open;
+  const threadsTip = `Threads · ${openShown} open${state ? ` · round ${state.round}` : ""}${r.loaded?.kind === "image" && imageSize ? ` · ${imageSize.w} × ${imageSize.h}` : ""}`;
+  /** The pinned panel is on screen: the Threads button shows pressed. */
+  const panelShown = wide && pinned && !panelHidden;
   const threadsButton = (
-    <Button
-      variant="outline"
+    <button
+      type="button"
       data-threads-toggle
+      aria-label={`Threads, ${openShown} open`}
       aria-expanded={wide && pinned ? !panelHidden : threadsOpen}
       onClick={wide && !pinned ? undefined : () => (wide ? setPanelHidden((h) => !h) : setThreadsOpen(true))}
-      className={cn("px-2.5 text-[12.5px]", wide && pinned && !panelHidden && "bg-accent")}
+      className={cn(dockItem, "px-2.5 tabular-nums", panelShown && "bg-white/15 text-white")}
     >
-      <MessageSquare className="size-3.5" />
-      Threads <span className="text-muted-foreground tabular-nums">({tabCounts(threads).open} open)</span>
-    </Button>
+      <MessageSquare />
+      <span data-threads-count>{openShown}</span>
+    </button>
   );
+  /** What a whole-file comment is on, in the dock's words. */
+  const whole = kind === "markdown" ? "doc" : kind === "image" ? "image" : kind === "diff" ? "change" : kind === "url" ? "app" : "file";
+  /**
+   * The end of every view's tool dock: Comment (a comment on the whole file:
+   * its box opens in the Threads list), then the review's own group: the
+   * theme (System, Light, Dark), Threads and Submit, one height (36 px). They keep together, at the right end of
+   * the dock's last row when it wraps.
+   */
+  const dockEnd = r.loaded && (
+    <span data-dock-end className="ml-auto flex shrink-0 items-center gap-0.5">
+      <DockSeparator />
+      <Tip label={`Comment on the whole ${whole}`}>
+        <button type="button" aria-label={`Comment on the whole ${whole}`} data-dock-comment onClick={threadsUi.writeWhole} className={cn(dockItem, "px-2.5")}>
+          <MessageSquarePlus />
+          Comment
+        </button>
+      </Tip>
+      <DockSeparator />
+      <span data-dock-actions className="flex shrink-0 items-center gap-0.5">
+        <ThemeButton />
+      {wide && !pinned ? (
+        <ThreadsDropdown open={threadsOpen} onOpenChange={setThreadsOpen} trigger={threadsButton} tip={threadsTip}>
+          {threadsList("menu")}
+        </ThreadsDropdown>
+      ) : (
+        <Tip label={threadsTip}>{threadsButton}</Tip>
+      )}
+      <SubmitButton label={submit.label} disabled={submit.disabled} hint={submit.hint} onSubmit={r.submit} className="ml-1 h-9 rounded-[10px]" tipSide="top" />
+      </span>
+    </span>
+  );
+
+  /** The agent is working, changes wait in the queue, a notice: a pill over the dock (the header's status line, before). */
+  const status = <StatusPill r={r} finished={finished} />;
 
   const htmlToggle = kind === "html" ? <HtmlViewToggle view={htmlView} onChange={setHtmlView} /> : undefined;
   /** Markdown, code and an HTML file's source: TextStage lays them out (a diff keeps its own layout). */
@@ -720,45 +766,21 @@ export function App() {
 
   return (
     <ThreadsUiContext.Provider value={threadsUi}>
-    <div className="flex h-dvh flex-col overflow-hidden" style={{ "--header-h": `${headerH}px` } as CSSProperties}>
-      <header ref={headerRef} className="relative z-30 shrink-0 border-b border-border bg-background">
-        <div className="flex h-13 items-center gap-2.5 px-4 sm:gap-3 sm:px-5">
-          <span className="shrink-0 font-serif text-[1.15rem] leading-none font-semibold tracking-tight text-primary"><span aria-hidden="true" className="mr-1 font-sans">🔥</span>roast</span>
-          <Separator orientation="vertical" className="!h-4" />
-          <span className="min-w-0 truncate font-mono text-[12.5px] text-soft-foreground" title={r.loaded?.displayPath}>
-            {r.loaded?.displayPath ?? ""}
-          </span>
-          {r.loaded?.kind === "image" && imageSize && (
-            <Badge variant="outline" data-image-size className="hidden shrink-0 font-mono tabular-nums sm:inline-flex">
-              {imageSize.w} × {imageSize.h}
-            </Badge>
-          )}
-          {state && (
-            <Badge variant="secondary" className="hidden tabular-nums sm:inline-flex">
-              round {state.round}
-            </Badge>
-          )}
-          <div className="ml-auto flex shrink-0 items-center gap-2">
-            {r.loaded &&
-              (wide && !pinned ? (
-                <ThreadsDropdown open={threadsOpen} onOpenChange={setThreadsOpen} trigger={threadsButton}>
-                  {threadsList("menu")}
-                </ThreadsDropdown>
-              ) : (
-                threadsButton
-              ))}
-            <SubmitButton label={submit.label} disabled={submit.disabled} hint={submit.hint} onSubmit={r.submit} />
-          </div>
-        </div>
-        <StatusBar r={r} finished={finished} />
-      </header>
+    <div className="flex h-dvh flex-col overflow-hidden">
 
       {!r.loaded ? (
         <div className="min-h-0 flex-1 overflow-auto">
           <Placeholder waiting={r.online === false} />
+          {status && <div className="fixed inset-x-3 bottom-5 flex justify-center">{status}</div>}
         </div>
       ) : (
-        <Stage mode={fills ? "fill" : "scroll"} insetRight={sidebar ? PINNED_INSET : 0} overlay={sidebar && <ThreadsPinned top={web ? PAGE_TOP_CLEAR : undefined}>{threadsList("panel")}</ThreadsPinned>}>
+        <DockEnd value={dockEnd}>
+        <Stage
+          mode={fills ? "fill" : "scroll"}
+          insetRight={sidebar ? PINNED_INSET : 0}
+          overlay={sidebar && <ThreadsPinned top={web ? PAGE_TOP_CLEAR : undefined}>{threadsList("panel")}</ThreadsPinned>}
+          status={status}
+        >
           {fills ? (
             <PagedFileView
               lead={htmlToggle}
@@ -824,7 +846,6 @@ export function App() {
               pinned={sidebar}
               onCards={onCards}
               noting={noting}
-              wholeLabel={markdown ? "whole doc" : wholeLabel(r.loaded.kind)}
               dockExtra={htmlToggle}
             >
               {article}
@@ -832,7 +853,7 @@ export function App() {
           ) : (
             <div className="mx-auto max-w-[1040px] px-4 pt-8 pb-28 sm:px-6">
               <HudSlot at="bottom-center">
-                <ReviewDock wholeLabel={wholeLabel(r.loaded.kind)}>{htmlToggle}</ReviewDock>
+                <ReviewDock>{htmlToggle}</ReviewDock>
               </HudSlot>
               {article}
             </div>
@@ -912,6 +933,7 @@ export function App() {
             </AnchoredPopover>
           )}
         </Stage>
+        </DockEnd>
       )}
 
       {shownFigure.value && r.loaded && (
@@ -946,10 +968,10 @@ export function App() {
 
 /**
  * The text views' dock (markdown, code, a diff, an HTML file's source) until
- * each gets its own: the previous and next open thread, a comment on the
- * whole file, and what the view adds (an HTML file's Rendered/Source switch).
+ * each gets its own: the previous and next open thread, and what the view
+ * adds (an HTML file's Rendered/Source switch). App's group ends it.
  */
-function ReviewDock({ wholeLabel: whole, children }: { wholeLabel: string; children?: ReactNode }) {
+function ReviewDock({ children }: { children?: ReactNode }) {
   const ui = useThreadsUi();
   return (
     <ToolDock label="Review">
@@ -958,10 +980,6 @@ function ReviewDock({ wholeLabel: whole, children }: { wholeLabel: string; child
       </DockButton>
       <DockButton label="Next open thread" keys="N" onClick={() => ui.step(1)} disabled={ui.openCount === 0}>
         <ChevronDown />
-      </DockButton>
-      <DockSeparator />
-      <DockButton label={`Comment on the ${whole}`} onClick={ui.writeWhole}>
-        <MessageSquarePlus />
       </DockButton>
       {children && <DockSeparator />}
       {children}
@@ -1016,7 +1034,8 @@ function Placeholder({ waiting }: { waiting: boolean }) {
   );
 }
 
-function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished: boolean }) {
+/** What's going on with the review, in a light pill over the tool dock; nothing when all is quiet. */
+function StatusPill({ r, finished }: { r: ReturnType<typeof useReview>; finished: boolean }) {
   const [showQueue, setShowQueue] = useState(false);
   const offline = r.online === false;
   // Changes go out in a blink while the agent waits: say they're queued only
@@ -1044,8 +1063,13 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
   if (!message && queued === 0 && r.notices.length === 0) return null;
 
   return (
-    <Collapsible open={showQueue && queued > 0} onOpenChange={setShowQueue} className="roast-arrive border-t border-border bg-muted/70">
-      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-xs sm:px-5" role="status">
+    <Collapsible
+      open={showQueue && queued > 0}
+      onOpenChange={setShowQueue}
+      data-status-pill
+      className="roast-arrive pointer-events-auto max-w-full rounded-xl border border-border/70 bg-hud text-foreground shadow-hud backdrop-blur-md"
+    >
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1 px-3.5 py-1 text-xs" role="status">
         {message &&
           (tone === "done" ? (
             <span className="flex items-center gap-1.5 font-medium text-ok-foreground">
@@ -1077,7 +1101,7 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
         ))}
       </div>
       <CollapsibleContent open={showQueue && queued > 0}>
-        <ol className="list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[11.5px] text-soft-foreground sm:px-5 sm:pl-12">
+        <ol className="list-decimal space-y-0.5 px-3.5 pb-2 pl-9 text-[11.5px] text-soft-foreground">
           {r.queueLines.map((l, i) => (
             <li key={i}>{l}</li>
           ))}
@@ -1085,4 +1109,9 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
       </CollapsibleContent>
     </Collapsible>
   );
+}
+
+/** The review's name, as the old header showed it: the file's path, the diff's line ("feature/login: changes since main"), or the app's address. */
+function reviewName(loaded: NonNullable<ReturnType<typeof useReview>["loaded"]>): string {
+  return loaded.displayPath;
 }

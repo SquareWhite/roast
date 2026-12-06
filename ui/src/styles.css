@@ -2,94 +2,199 @@
 @import "tw-animate-css";
 
 /*
- * roast's theme, as shadcn/ui CSS variables (https://ui.shadcn.com, MIT):
- * warm paper neutrals, one rust accent (`--primary`), the agent's blue.
- * shadcn's `--accent` is the quiet hover fill, not the brand colour.
- * Light and dark follow the system (prefers-color-scheme).
+ * roast's themes: Atom One Light and Atom One Dark, as shadcn/ui CSS
+ * variables (https://ui.shadcn.com, MIT). The palettes are Atom's
+ * (github.com/atom/one-light-syntax and one-dark-syntax, MIT), by way of
+ * Plannotator's packages/ui/themes/one-light.css and one-dark-pro.css
+ * (MIT OR Apache-2.0) and highlight.js's atom-one-light.css and
+ * atom-one-dark.css (BSD-3-Clause). The surfaces and borders are derived
+ * from them. Where Atom's colour reads under WCAG AA (4.5:1) on roast's
+ * surfaces, it is darkened (light) or lightened (dark) along its own hue:
+ * the blue, green, red, cyan and gold of One Light, the comment grey of
+ * both. shadcn's `--accent` is the quiet hover fill, not the brand colour;
+ * the brand colour is `--primary`, Atom's blue.
+ *
+ * Light or dark: `data-theme="light" | "dark"` on <html> (the dock's theme
+ * button, lib/theme.ts), else the system's (prefers-color-scheme). Every
+ * dark rule goes through the `dark` variant below, so it covers both.
  */
-:root {
-  --radius: 0.625rem;
-  --background: #faf8f5;
-  --foreground: #23201c;
-  --card: #ffffff;
-  --card-foreground: #23201c;
-  --popover: #ffffff;
-  --popover-foreground: #23201c;
-  --primary: #96461a;
-  --primary-foreground: #ffffff;
-  --secondary: #f1ece5;
-  --secondary-foreground: #3b352f;
-  --muted: #f3efe9;
-  --muted-foreground: #6f675d;
-  --soft-foreground: #554e46;
-  --accent: #f1ece5;
-  --accent-foreground: #23201c;
-  --destructive: #a1452b;
-  --border: #e6e0d8;
-  --input: #dcd5cb;
-  --ring: #b0612c;
-  --link: #96461a;
-  /* A passage with a thread, and the glow round its focused card. */
-  --highlight: #d97706;
-  --highlight-glow: rgb(217 119 6 / 0.2);
-  --agent: #2f6f8f;
-  --agent-foreground: #ffffff;
-  --agent-soft: rgb(47 111 143 / 0.2);
-  --draft: #fbefd6;
-  --draft-foreground: #85560a;
-  --ok: #e4f1e6;
-  --ok-foreground: #2f6b3a;
-  --code: #f3f0eb;
-  /* The HUD (components/hud): the dark tool dock, and the light floating panels and pills. */
-  --dock: rgb(35 32 28 / 0.92);
-  --dock-foreground: #ebe6df;
-  --dock-active: #b35a22;
-  --hud: rgb(255 255 255 / 0.94);
-  --hud-shadow: 0 8px 24px rgb(35 32 28 / 0.12);
-  --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
-  --menu-shadow: 0 24px 60px rgb(35 32 28 / 0.22), 0 2px 6px rgb(35 32 28 / 0.08);
-  color-scheme: light;
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #161513;
-    --foreground: #ebe6df;
-    --card: #1f1d1a;
-    --card-foreground: #ebe6df;
-    --popover: #23211e;
-    --popover-foreground: #ebe6df;
-    --primary: #b35a22;
-    --primary-foreground: #ffffff;
-    --secondary: #2a2723;
-    --secondary-foreground: #ddd6cc;
-    --muted: #1c1a17;
-    --muted-foreground: #968e83;
-    --soft-foreground: #b8b0a5;
-    --accent: #2a2723;
-    --accent-foreground: #ebe6df;
-    --destructive: #e0866d;
-    --border: #35312c;
-    --input: #403b35;
-    --ring: #d07a3c;
-    --link: #d98a52;
-    --highlight: #f59e0b;
-    --highlight-glow: rgb(245 158 11 / 0.22);
-    --agent: #7fbad6;
-    --agent-foreground: #10202a;
-    --agent-soft: rgb(127 186 214 / 0.2);
-    --draft: #3a2e14;
-    --draft-foreground: #f2c66d;
-    --ok: #1f3324;
-    --ok-foreground: #8fd19e;
-    --code: #24221f;
-    --dock: rgb(42 39 35 / 0.94);
-    --dock-foreground: #ebe6df;
-    --dock-active: #b35a22;
-    --hud: rgb(35 33 30 / 0.94);
+:root {
+  --radius: 0.625rem;
+  /* Atom One Light: base #fafafa, mono-1 #383a42, mono-2 #696c77, mono-3 #a0a1a7. */
+  --background: #fafafa;
+  --foreground: #383a42;
+  --card: #ffffff;
+  --card-foreground: #383a42;
+  --popover: #ffffff;
+  --popover-foreground: #383a42;
+  /* Atom's blue #4078f2, darkened to carry white text. */
+  --primary: #3869d4;
+  --primary-foreground: #ffffff;
+  --secondary: #eaeaeb;
+  --secondary-foreground: #383a42;
+  --muted: #f2f2f3;
+  --muted-foreground: #696c77;
+  --soft-foreground: #4f525d;
+  --accent: #eaeaeb;
+  --accent-foreground: #383a42;
+  /* Atom's red #e45649, darkened. */
+  --destructive: #bd473d;
+  --destructive-foreground: #ffffff;
+  --border: #dbdbdc;
+  --input: #cfd0d4;
+  --ring: #4078f2;
+  --link: #3869d4;
+  /* A passage with a thread: Atom's gold (#c18401, darkened for its text and badges), and the glow round its focused card. */
+  --highlight: #946501;
+  --highlight-foreground: #ffffff;
+  --highlight-glow: rgb(193 132 1 / 0.22);
+  /* The agent: Atom's purple. */
+  --agent: #a626a4;
+  --agent-foreground: #ffffff;
+  --agent-soft: rgb(166 38 164 / 0.16);
+  --draft: #f7efde;
+  --draft-foreground: #8a5d01;
+  --ok: #eaf4ea;
+  --ok-foreground: #3a753a;
+  --code: #f2f2f3;
+  /* The HUD (components/hud): the dark tool dock (Atom One Dark in both themes), and the light floating panels and pills. */
+  --dock: rgb(40 44 52 / 0.95);
+  --dock-solid: #282c34;
+  --dock-foreground: #d7dae0;
+  --dock-active: #3869d4;
+  --dock-active-foreground: #ffffff;
+  --hud: rgb(255 255 255 / 0.94);
+  --hud-shadow: 0 8px 24px rgb(56 58 66 / 0.12);
+  --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.22);
+  --menu-shadow: 0 24px 60px rgb(56 58 66 / 0.2), 0 2px 6px rgb(56 58 66 / 0.08);
+  --popover-shadow: 0 12px 32px -8px rgb(56 58 66 / 0.22), 0 2px 6px rgb(56 58 66 / 0.08);
+  /* Syntax (highlight.js's atom-one-light classes, AA on the code surfaces). */
+  --tok-comment: #696c77;
+  --tok-keyword: #a626a4;
+  --tok-name: #bd473d;
+  --tok-literal: #0176a8;
+  --tok-string: #3e7c3d;
+  --tok-number: #946501;
+  --tok-title: #3869d4;
+  --tok-builtin: #946501;
+  --ln-ink: #696c77;
+  --mark-bg: rgb(193 132 1 / 0.12);
+  /* The PDF view's backdrop (components/pdf/PdfView.tsx). */
+  --pdf-backdrop: #e5e5e6;
+  /* The diff view (DiffView.tsx, diff.css). */
+  --diff-add-bg: #eaf4ea;
+  --diff-add-ln: #d6ead6;
+  --diff-add-ink: #3a753a;
+  --diff-add-word: #c2e0c2;
+  --diff-del-bg: #fcecea;
+  --diff-del-ln: #f8d9d5;
+  --diff-del-ink: #b2423a;
+  --diff-del-word: #f4c5bf;
+  --diff-hunk-bg: #eef3fd;
+  --diff-hunk-line: #dfe8fb;
+  --diff-hunk-ink: #4f5b75;
+  --diff-filler-bg: #f2f2f3;
+  --diff-filler-line: rgb(56 58 66 / 0.05);
+  --diff-cards-bg: #f5f5f6;
+  --diff-thread: rgb(193 132 1 / 0.2);
+  --diff-focus: rgb(193 132 1 / 0.42);
+  --diff-pending: rgb(64 120 242 / 0.2);
+  --diff-resolved: rgb(105 108 119 / 0.12);
+  --diff-resolved-line: rgb(105 108 119 / 0.55);
+  --diff-cut: rgb(228 86 73 / 0.1);
+  --diff-cut-line: rgb(189 71 61 / 0.85);
+  --diff-cut-resolved-line: rgb(189 71 61 / 0.3);
+  color-scheme: light;
+
+  @variant dark {
+    /* Atom One Dark: base #282c34, mono-1 #abb2bf, mono-3 #5c6370; panels #21252b. */
+    --background: #282c34;
+    --foreground: #abb2bf;
+    --card: #21252b;
+    --card-foreground: #abb2bf;
+    --popover: #2c313a;
+    --popover-foreground: #abb2bf;
+    --primary: #61afef;
+    --primary-foreground: #282c34;
+    --secondary: #2c313a;
+    --secondary-foreground: #abb2bf;
+    --muted: #2c313a;
+    /* Atom's comment grey #5c6370, lightened to AA. */
+    --muted-foreground: #9398a1;
+    --soft-foreground: #b6bcc6;
+    --accent: #333842;
+    --accent-foreground: #d7dae0;
+    --destructive: #e37881;
+    --destructive-foreground: #282c34;
+    --border: #3e4452;
+    --input: #4b5263;
+    --ring: #528bff;
+    --link: #61afef;
+    --highlight: #e5c07b;
+    --highlight-foreground: #282c34;
+    --highlight-glow: rgb(229 192 123 / 0.22);
+    --agent: #c678dd;
+    --agent-foreground: #282c34;
+    --agent-soft: rgb(198 120 221 / 0.2);
+    --draft: #44423f;
+    --draft-foreground: #e5c07b;
+    --ok: #38413e;
+    --ok-foreground: #98c379;
+    --code: #21252b;
+    --dock: rgb(33 37 43 / 0.96);
+    --dock-solid: #21252b;
+    --dock-foreground: #d7dae0;
+    --dock-active: #61afef;
+    --dock-active-foreground: #21252b;
+    --hud: rgb(44 49 58 / 0.95);
     --hud-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
-    --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.06);
+    --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.07);
     --menu-shadow: 0 24px 60px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.3);
+    --popover-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.3);
+    --tok-comment: #9398a1;
+    --tok-keyword: #c678dd;
+    --tok-name: #e06c75;
+    --tok-literal: #56b6c2;
+    --tok-string: #98c379;
+    --tok-number: #d19a66;
+    --tok-title: #61afef;
+    --tok-builtin: #e5c07b;
+    --ln-ink: #8b919c;
+    --mark-bg: rgb(229 192 123 / 0.12);
+    --pdf-backdrop: #1e2127;
+    --diff-add-bg: rgb(152 195 121 / 0.12);
+    --diff-add-ln: rgb(152 195 121 / 0.2);
+    --diff-add-ink: #98c379;
+    --diff-add-word: rgb(152 195 121 / 0.32);
+    --diff-del-bg: rgb(224 108 117 / 0.12);
+    --diff-del-ln: rgb(224 108 117 / 0.2);
+    --diff-del-ink: #e37881;
+    --diff-del-word: rgb(224 108 117 / 0.32);
+    --diff-hunk-bg: rgb(97 175 239 / 0.08);
+    --diff-hunk-line: rgb(97 175 239 / 0.14);
+    --diff-hunk-ink: #9fb4cc;
+    --diff-filler-bg: #23272e;
+    --diff-filler-line: rgb(171 178 191 / 0.06);
+    --diff-cards-bg: #252930;
+    --diff-thread: rgb(229 192 123 / 0.18);
+    --diff-focus: rgb(229 192 123 / 0.38);
+    --diff-pending: rgb(97 175 239 / 0.26);
+    --diff-resolved: rgb(171 178 191 / 0.1);
+    --diff-resolved-line: rgb(171 178 191 / 0.45);
+    --diff-cut: rgb(224 108 117 / 0.14);
+    --diff-cut-line: rgb(227 120 129 / 0.9);
+    --diff-cut-resolved-line: rgb(227 120 129 / 0.35);
     color-scheme: dark;
   }
 }
@@ -118,10 +223,12 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-foreground);
   --color-highlight-glow: var(--highlight-glow);
   --color-agent: var(--agent);
   --color-agent-foreground: var(--agent-foreground);
@@ -131,12 +238,16 @@
   --color-ok-foreground: var(--ok-foreground);
   --color-code: var(--code);
   --color-dock: var(--dock);
+  --color-dock-solid: var(--dock-solid);
   --color-dock-foreground: var(--dock-foreground);
   --color-dock-active: var(--dock-active);
+  --color-dock-active-foreground: var(--dock-active-foreground);
   --color-hud: var(--hud);
+  --color-pdf-backdrop: var(--pdf-backdrop);
   --shadow-hud: var(--hud-shadow);
   --shadow-dock: var(--dock-shadow);
   --shadow-menu: var(--menu-shadow);
+  --shadow-popover: var(--popover-shadow);
 }
 
 @layer base {
@@ -150,8 +261,16 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
+  /* The selection: Atom's blue, apart from a thread's gold. */
   ::selection {
-    background: rgb(59 130 246 / 0.22);
+    background: rgb(64 120 242 / 0.2);
+  }
+  :root {
+    @variant dark {
+      & ::selection {
+        background: rgb(97 175 239 / 0.28);
+      }
+    }
   }
 }
 
@@ -347,70 +466,71 @@
   }
 }
 
-/* Highlights (CSS Custom Highlight API). Colours are literal: older engines don't resolve variables here. */
+/* Highlights (CSS Custom Highlight API). Colours are literal: older engines don't resolve variables here.
+   A thread is Atom's gold, the passage being commented on its blue (as the selection), a cut its red. */
 ::highlight(roast-thread) {
-  background-color: rgb(245 158 11 / 0.2);
+  background-color: rgb(193 132 1 / 0.2);
 }
 ::highlight(roast-focus) {
-  background-color: rgb(245 158 11 / 0.48);
+  background-color: rgb(193 132 1 / 0.42);
 }
 ::highlight(roast-pending) {
-  background-color: rgb(59 130 246 / 0.22);
+  background-color: rgb(64 120 242 / 0.2);
 }
 /* Resolved threads: faint and grey, still there to click and reopen. */
 ::highlight(roast-resolved) {
-  background-color: rgb(120 113 104 / 0.12);
-  text-decoration: underline dotted rgb(120 113 104 / 0.55);
+  background-color: rgb(105 108 119 / 0.12);
+  text-decoration: underline dotted rgb(105 108 119 / 0.55);
   text-underline-offset: 3px;
 }
 /* Cuts (lib/cut.ts): struck through in red, as Plannotator draws a deletion
    (packages/ui/theme.css `.annotation-highlight.deletion`, MIT OR Apache-2.0).
    Resolved ones keep a faint strike. */
 ::highlight(roast-cut) {
-  background-color: rgb(220 38 38 / 0.1);
+  background-color: rgb(228 86 73 / 0.1);
   text-decoration-line: line-through;
-  text-decoration-color: rgb(185 28 28 / 0.85);
+  text-decoration-color: rgb(189 71 61 / 0.85);
   text-decoration-thickness: 2px;
 }
 ::highlight(roast-cut-focus) {
-  background-color: rgb(220 38 38 / 0.24);
+  background-color: rgb(228 86 73 / 0.24);
   text-decoration-line: line-through;
-  text-decoration-color: rgb(185 28 28 / 0.95);
+  text-decoration-color: rgb(189 71 61 / 0.95);
   text-decoration-thickness: 2px;
 }
 ::highlight(roast-cut-resolved) {
-  background-color: rgb(120 113 104 / 0.08);
+  background-color: rgb(105 108 119 / 0.08);
   text-decoration-line: line-through;
-  text-decoration-color: rgb(185 28 28 / 0.3);
+  text-decoration-color: rgb(189 71 61 / 0.3);
   text-decoration-thickness: 1.5px;
 }
-@media (prefers-color-scheme: dark) {
-  ::highlight(roast-cut) {
-    background-color: rgb(248 113 113 / 0.12);
-    text-decoration-color: rgb(248 113 113 / 0.9);
-  }
-  ::highlight(roast-cut-focus) {
-    background-color: rgb(248 113 113 / 0.26);
-    text-decoration-color: rgb(248 113 113 / 0.95);
-  }
-  ::highlight(roast-cut-resolved) {
-    background-color: rgb(200 190 178 / 0.08);
-    text-decoration-color: rgb(248 113 113 / 0.35);
-  }
-}
-@media (prefers-color-scheme: dark) {
-  ::highlight(roast-thread) {
-    background-color: rgb(245 158 11 / 0.18);
-  }
-  ::highlight(roast-focus) {
-    background-color: rgb(245 158 11 / 0.4);
-  }
-  ::highlight(roast-pending) {
-    background-color: rgb(96 165 250 / 0.28);
-  }
-  ::highlight(roast-resolved) {
-    background-color: rgb(200 190 178 / 0.1);
-    text-decoration: underline dotted rgb(200 190 178 / 0.45);
+:root {
+  @variant dark {
+    & ::highlight(roast-thread) {
+      background-color: rgb(229 192 123 / 0.2);
+    }
+    & ::highlight(roast-focus) {
+      background-color: rgb(229 192 123 / 0.4);
+    }
+    & ::highlight(roast-pending) {
+      background-color: rgb(97 175 239 / 0.28);
+    }
+    & ::highlight(roast-resolved) {
+      background-color: rgb(171 178 191 / 0.1);
+      text-decoration: underline dotted rgb(171 178 191 / 0.45);
+    }
+    & ::highlight(roast-cut) {
+      background-color: rgb(224 108 117 / 0.14);
+      text-decoration-color: rgb(227 120 129 / 0.9);
+    }
+    & ::highlight(roast-cut-focus) {
+      background-color: rgb(224 108 117 / 0.28);
+      text-decoration-color: rgb(227 120 129 / 0.95);
+    }
+    & ::highlight(roast-cut-resolved) {
+      background-color: rgb(171 178 191 / 0.08);
+      text-decoration-color: rgb(227 120 129 / 0.35);
+    }
   }
 }
 
@@ -776,33 +896,6 @@
 
 /* ---- code and plain-text files (CodeView.tsx) ---- */
 
-:root {
-  --tok-keyword: #a0412d;
-  --tok-string: #2f6b3a;
-  --tok-number: #1f5f8b;
-  --tok-title: #7a3e9d;
-  --tok-builtin: #96461a;
-  --tok-tag: #2f6b3a;
-  --tok-attr: #1f5f8b;
-  --tok-meta: #6b5d2a;
-  --ln-ink: #b3aa9e;
-  --mark-bg: rgb(217 119 6 / 0.12);
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --tok-keyword: #f0a08a;
-    --tok-string: #9fd3a8;
-    --tok-number: #8cc4e0;
-    --tok-title: #d3b0f0;
-    --tok-builtin: #f2c66d;
-    --tok-tag: #9fd3a8;
-    --tok-attr: #8cc4e0;
-    --tok-meta: #d8c98a;
-    --ln-ink: #5f584f;
-    --mark-bg: rgb(245 158 11 / 0.12);
-  }
-}
-
 .doc.doc-code {
   max-width: none;
 }
@@ -860,72 +953,69 @@
   display: none;
 }
 
-/* Syntax colours (highlight.js classes): code files and markdown fences. */
+/* Syntax colours (highlight.js classes): code files and markdown fences.
+   The class-to-colour map is highlight.js's atom-one-light.css and
+   atom-one-dark.css (BSD-3-Clause, Copyright (c) 2006 Ivan Sagalaev; the
+   styles by Daniel Gamage after Atom's One Light and One Dark syntax
+   themes, MIT); the colours are the tokens above. */
 :is(.code-view, .doc-code pre) .hljs-comment,
 :is(.code-view, .doc-code pre) .hljs-quote {
-  color: var(--muted-foreground);
+  color: var(--tok-comment);
   font-style: italic;
 }
-:is(.code-view, .doc-code pre) .hljs-keyword,
 :is(.code-view, .doc-code pre) .hljs-doctag,
-:is(.code-view, .doc-code pre) .hljs-template-tag,
-:is(.code-view, .doc-code pre) .hljs-selector-tag,
-:is(.code-view, .doc-code pre) .hljs-type {
+:is(.code-view, .doc-code pre) .hljs-keyword,
+:is(.code-view, .doc-code pre) .hljs-formula {
   color: var(--tok-keyword);
+}
+:is(.code-view, .doc-code pre) .hljs-section,
+:is(.code-view, .doc-code pre) .hljs-name,
+:is(.code-view, .doc-code pre) .hljs-selector-tag,
+:is(.code-view, .doc-code pre) .hljs-deletion,
+:is(.code-view, .doc-code pre) .hljs-subst {
+  color: var(--tok-name);
+}
+:is(.code-view, .doc-code pre) .hljs-literal {
+  color: var(--tok-literal);
 }
 :is(.code-view, .doc-code pre) .hljs-string,
 :is(.code-view, .doc-code pre) .hljs-regexp,
-:is(.code-view, .doc-code pre) .hljs-char,
+:is(.code-view, .doc-code pre) .hljs-addition,
+:is(.code-view, .doc-code pre) .hljs-attribute,
 :is(.code-view, .doc-code pre) .hljs-meta .hljs-string {
   color: var(--tok-string);
 }
-:is(.code-view, .doc-code pre) .hljs-number,
-:is(.code-view, .doc-code pre) .hljs-literal,
-:is(.code-view, .doc-code pre) .hljs-symbol,
-:is(.code-view, .doc-code pre) .hljs-variable.language_,
-:is(.code-view, .doc-code pre) .hljs-operator {
+:is(.code-view, .doc-code pre) .hljs-attr,
+:is(.code-view, .doc-code pre) .hljs-variable,
+:is(.code-view, .doc-code pre) .hljs-template-variable,
+:is(.code-view, .doc-code pre) .hljs-type,
+:is(.code-view, .doc-code pre) .hljs-selector-class,
+:is(.code-view, .doc-code pre) .hljs-selector-attr,
+:is(.code-view, .doc-code pre) .hljs-selector-pseudo,
+:is(.code-view, .doc-code pre) .hljs-number {
   color: var(--tok-number);
 }
-:is(.code-view, .doc-code pre) .hljs-title,
-:is(.code-view, .doc-code pre) .hljs-section,
+:is(.code-view, .doc-code pre) .hljs-symbol,
+:is(.code-view, .doc-code pre) .hljs-bullet,
+:is(.code-view, .doc-code pre) .hljs-link,
+:is(.code-view, .doc-code pre) .hljs-meta,
 :is(.code-view, .doc-code pre) .hljs-selector-id,
-:is(.code-view, .doc-code pre) .hljs-selector-class {
+:is(.code-view, .doc-code pre) .hljs-title {
   color: var(--tok-title);
 }
 :is(.code-view, .doc-code pre) .hljs-built_in,
-:is(.code-view, .doc-code pre) .hljs-template-variable {
+:is(.code-view, .doc-code pre) .hljs-title.class_,
+:is(.code-view, .doc-code pre) .hljs-class .hljs-title {
   color: var(--tok-builtin);
-}
-:is(.code-view, .doc-code pre) .hljs-name,
-:is(.code-view, .doc-code pre) .hljs-bullet {
-  color: var(--tok-tag);
-}
-:is(.code-view, .doc-code pre) .hljs-attr,
-:is(.code-view, .doc-code pre) .hljs-attribute,
-:is(.code-view, .doc-code pre) .hljs-property,
-:is(.code-view, .doc-code pre) .hljs-selector-attr,
-:is(.code-view, .doc-code pre) .hljs-selector-pseudo {
-  color: var(--tok-attr);
-}
-:is(.code-view, .doc-code pre) .hljs-meta,
-:is(.code-view, .doc-code pre) .hljs-meta .hljs-keyword {
-  color: var(--tok-meta);
-}
-:is(.code-view, .doc-code pre) .hljs-params {
-  color: inherit;
-}
-:is(.code-view, .doc-code pre) .hljs-section,
-:is(.code-view, .doc-code pre) .hljs-strong {
-  font-weight: 650;
 }
 :is(.code-view, .doc-code pre) .hljs-emphasis {
   font-style: italic;
 }
-:is(.code-view, .doc-code pre) .hljs-addition {
-  color: var(--ok-foreground);
+:is(.code-view, .doc-code pre) .hljs-strong {
+  font-weight: 650;
 }
-:is(.code-view, .doc-code pre) .hljs-deletion {
-  color: var(--destructive);
+:is(.code-view, .doc-code pre) .hljs-link {
+  text-decoration: underline;
 }
 
 /* ---- PDF pages and images (components/pdf/PdfPage.tsx, components/image/ImageView.tsx) ---- */
@@ -944,25 +1034,25 @@
 
 /* Marked areas: open ones outlined, resolved ones faint grey, the focused one ringed. */
 .roast-region {
-  outline: 1.5px dashed rgb(217 119 6 / 0.75);
+  outline: 1.5px dashed color-mix(in srgb, var(--highlight) 80%, transparent);
   outline-offset: 1px;
 }
 .roast-region-resolved {
-  outline: 1.5px dashed rgb(143 135 125 / 0.5);
+  outline: 1.5px dashed color-mix(in srgb, var(--muted-foreground) 55%, transparent);
   outline-offset: 1px;
 }
 .roast-region-focus {
-  outline: 2.5px solid #d97706;
+  outline: 2.5px solid var(--highlight);
   outline-offset: 1px;
   animation: roast-region-pulse 650ms ease-out;
 }
 /* A marked area just focused: a ring spreads out once. */
 @keyframes roast-region-pulse {
   from {
-    box-shadow: 0 0 0 0 rgb(245 158 11 / 0.55);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--highlight) 55%, transparent);
   }
   to {
-    box-shadow: 0 0 0 10px rgb(245 158 11 / 0);
+    box-shadow: 0 0 0 10px transparent;
   }
 }
 
@@ -1015,7 +1105,7 @@
   cursor: default;
 }
 .roast-page .textLayer ::selection {
-  background: rgb(59 130 246 / 0.3);
+  background: rgb(64 120 242 / 0.3);
   color: transparent;
 }
 .roast-page .textLayer br::selection {
@@ -1057,11 +1147,11 @@ article.doc [data-figure-kind]:focus-visible {
 }
 /* A figure with threads: outlined like a marked area, ringed when its thread is focused. */
 article.doc [data-figure-state="open"] {
-  outline: 1.5px dashed rgb(217 119 6 / 0.7);
+  outline: 1.5px dashed color-mix(in srgb, var(--highlight) 75%, transparent);
   outline-offset: 4px;
 }
 article.doc [data-figure-state="resolved"] {
-  outline: 1.5px dashed rgb(143 135 125 / 0.45);
+  outline: 1.5px dashed color-mix(in srgb, var(--muted-foreground) 50%, transparent);
   outline-offset: 4px;
 }
 article.doc [data-figure-state="focus"] {
@@ -1081,7 +1171,7 @@ article.doc [data-figure-threads]::after {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--highlight);
-  color: #fff;
+  color: var(--highlight-foreground);
   font: 600 11px/20px var(--font-sans);
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -1090,6 +1180,7 @@ article.doc [data-figure-threads]::after {
 }
 article.doc [data-figure-state="resolved"]::after {
   background: var(--muted-foreground);
+  color: var(--background);
 }
 
 /* ---- text views on the stage (components/text/TextStage.tsx) ---- */
@@ -1101,18 +1192,4 @@ article.doc [data-figure-state="resolved"]::after {
 /* Cut (X, code): a selection shows what goes, in the cut's red. */
 article.doc[data-text-tool="cut"] ::selection {
   background-color: color-mix(in srgb, var(--destructive) 22%, transparent);
-}
-
-/* ---- PDF view (components/pdf/PdfView.tsx): the warm grey the pages sit on ---- */
-
-:root {
-  --pdf-backdrop: #e7e2db;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --pdf-backdrop: #2a2723;
-  }
-}
-@theme inline {
-  --color-pdf-backdrop: var(--pdf-backdrop);
 }

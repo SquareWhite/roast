@@ -14,7 +14,7 @@
 //     </ToolDock>
 //   </HudSlot>
 
-import type { ComponentProps, ReactNode } from "react";
+import { createContext, useContext, type ComponentProps, type ReactNode } from "react";
 import { ToggleGroup as ToggleGroupPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils.ts";
 import { Kbd } from "../ui/kbd.tsx";
@@ -25,24 +25,36 @@ export const dockSurface = "pointer-events-auto rounded-[14px] bg-dock text-dock
 
 /** A dock button: 36 px, rounded 10, a faint fill on hover, the accent when pressed or on. */
 export const dockItem =
-  "inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-0 text-[13px] text-dock-foreground outline-none select-none transition-[background-color,color,transform,box-shadow] duration-150 ease-out active:scale-95 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40 aria-disabled:opacity-40 data-[state=on]:bg-dock-active data-[state=on]:text-white aria-pressed:bg-dock-active aria-pressed:text-white [&_svg]:size-[18px] [&_svg]:shrink-0 [&_svg]:stroke-[1.75]";
+  "inline-flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-[10px] px-0 text-[13px] text-dock-foreground outline-none select-none transition-[background-color,color,transform,box-shadow] duration-150 ease-out active:scale-95 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/50 disabled:pointer-events-none disabled:opacity-40 aria-disabled:opacity-40 data-[state=on]:bg-dock-active data-[state=on]:text-dock-active-foreground aria-pressed:bg-dock-active aria-pressed:text-dock-active-foreground [&_svg]:size-[18px] [&_svg]:shrink-0 [&_svg]:stroke-[1.75]";
 
 export interface ToolDockProps extends ComponentProps<"div"> {
   /** Its name for a screen reader ("Marking tools"). */
   label: string;
+  /** Ends with the review's own group (DockEnd: theme, Threads, Submit). A zoom dock doesn't. */
+  end?: boolean;
 }
 
-/** The dark pill. Its children: DockTools, DockButton, DockSeparator, DockText, or anything dock-styled. Wraps on a narrow screen. */
-export function ToolDock({ label, className, children, ...props }: ToolDockProps) {
+/**
+ * What every view's tool dock ends with: App's right-hand group (the theme,
+ * Threads and Submit). Provided round the stage, so a dock in a dialog (the
+ * figure lightbox) has none.
+ */
+const DockEndContext = createContext<ReactNode>(null);
+export const DockEnd = DockEndContext.Provider;
+
+/** The dark pill. Its children: DockTools, DockButton, DockSeparator, DockText, or anything dock-styled; then DockEnd's group. Wraps on a narrow screen. */
+export function ToolDock({ label, className, children, end = true, ...props }: ToolDockProps) {
+  const tail = useContext(DockEndContext);
   return (
     <div
       role="toolbar"
       aria-label={label}
       data-tool-dock
-      className={cn(dockSurface, "roast-hud-in flex max-w-[calc(100vw-24px)] flex-wrap items-center justify-center gap-0.5 p-[5px]", className)}
+      className={cn(dockSurface, "roast-hud-in flex max-w-[min(100%,calc(100vw-24px))] flex-wrap items-center justify-center gap-0.5 p-[5px]", className)}
       {...props}
     >
       {children}
+      {end && tail}
     </div>
   );
 }
@@ -130,7 +142,7 @@ export function DockTools<T extends string>({ value, onChange, tools, label = "T
     <ToggleGroupPrimitive.Root type="single" value={value} onValueChange={(v) => v && onChange(v as T)} aria-label={label} className="flex items-center gap-0.5">
       {tools.map((t) => (
         <Tip key={t.id} label={tipWithKey(t.label, t.keys)} side={tipSide}>
-          <ToggleGroupPrimitive.Item value={t.id} aria-label={t.label} aria-keyshortcuts={t.keys} className={cn(dockItem, "w-9 aria-checked:bg-dock-active aria-checked:text-white")}>
+          <ToggleGroupPrimitive.Item value={t.id} aria-label={t.label} aria-keyshortcuts={t.keys} className={cn(dockItem, "w-9 aria-checked:bg-dock-active aria-checked:text-dock-active-foreground")}>
             {t.icon}
           </ToggleGroupPrimitive.Item>
         </Tip>
@@ -189,7 +201,7 @@ export function DockSwatches({ value, onChange, colors, name = (c) => c, tipSide
             className={cn(dockItem, "group/swatch w-8 data-[state=on]:bg-transparent aria-checked:bg-transparent hover:bg-white/10")}
           >
             <span
-              className="size-4 rounded-full ring-offset-2 ring-offset-[#2a2622] transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-white/80 group-aria-checked/swatch:scale-110 group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-white/80"
+              className="size-4 rounded-full ring-offset-2 ring-offset-dock-solid transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-white/80 group-aria-checked/swatch:scale-110 group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-white/80"
               style={{ backgroundColor: c }}
             />
           </ToggleGroupPrimitive.Item>

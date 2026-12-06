@@ -6,6 +6,13 @@
     <meta name="color-scheme" content="light dark" />
     <title>roast</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Ctext y=%27.9em%27 font-size=%2790%27%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
+    <script>
+      // The theme chosen with the dock's button (lib/theme.ts, same key), before the first paint: no flash.
+      try {
+        var t = localStorage.getItem("roast-theme");
+        if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

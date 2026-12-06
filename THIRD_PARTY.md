@@ -45,7 +45,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/lib/inlineHtml.ts` | `packages/ui/utils/inlineHtmlTags.ts` (`matchInlineHtml`: inline tags drawn, unwrapped or dropped; same-name nesting) and `DROPPED_HTML_BLOCK_TAGS`/`isHtmlTagSpelling` from `packages/core/markdown-structure.ts`; adds `<br>`, `<img>`, `<a href>` and more inline tags |
 | `ui/src/lib/htmlBlock.ts` (dropped tags) | `packages/core/markdown-structure.ts` (`DROPPED_HTML_BLOCK_TAGS`) |
 | `ui/src/lib/sanitize.ts` | `packages/ui/utils/sanitizeHtml.ts` (the DOMPurify allowlist, a private instance), cut down: no markdown pass, no author colours, no media |
-| `ui/src/lib/mermaid.ts` | `packages/ui/utils/mermaid.ts` (lazy runtime, `MERMAID_CONFIG`: strict security, the label pass, `secure` keys) and `packages/ui/utils/diagram-render.ts` (render, leftover clean-up, the svg re-sanitised into a detached fragment), cut down: Mermaid's own light and dark themes |
+| `ui/src/lib/mermaid.ts` | `packages/ui/utils/mermaid.ts` (lazy runtime, `MERMAID_CONFIG`: strict security, the label pass, `secure` keys) and `packages/ui/utils/diagram-render.ts` (render, leftover clean-up, the svg re-sanitised into a detached fragment), cut down: Mermaid's `base` theme with roast's Atom One colours |
 | `ui/src/lib/closeTab.ts` | `packages/ui/hooks/useAutoClose.ts` (`tryClose`: `window.close()`, then check `window.closed` to tell a refused close), cut down: no countdown setting, no native-window bridge |
 | `ui/src/components/FinishedScreen.tsx` | `packages/ui/components/CompletionOverlay.tsx` (the full-page done screen: check badge, title, close-tab line), cut down and restyled |
 | `ui/src/lib/cut.ts`, `ui/src/components/NewThread.tsx`, the `roast-cut` highlights in `ui/src/styles.css` | Plannotator's deletions: `AnnotationType.DELETION` in `packages/ui/types.ts`, the Delete button beside Comment in `packages/ui/components/AnnotationToolbar.tsx`, and the red strikethrough of `.annotation-highlight.deletion` in `packages/ui/theme.css`; roast adds an optional note |
@@ -59,6 +59,8 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/lib/contents.ts` | `packages/ui/utils/headingScrollSpy.ts` (`currentBinding`: the last heading above the activation line by binary search, the last heading at the document's end, the 80 px line and snap tolerance) and `packages/ui/utils/annotationHelpers.ts` (`buildTocHierarchy`, `getAnnotationCountBySection`), cut down: a section runs to the next listed heading; counts are open threads |
 | `ui/src/components/hud/ResizeHandle.tsx` | `packages/ui/hooks/useResizablePanel.ts` (the drag on window listeners, one width per frame, committed on release, double-click to reset) and `packages/ui/components/ResizeHandle.tsx` (a thin track on hover, a wider grab zone), cut down: no snap-shut, imperative apply, tooltip or collapse button; the arrow keys and separator role are roast's |
 | `ui/src/components/text/Contents.tsx` | `packages/ui/components/TableOfContents.tsx` (a flat list, depth by indent, a count beside each heading, a click scrolls to it), in roast's HUD FloatingPanel |
+| `ui/src/styles.css` (the Atom One Light and Atom One Dark palettes) | `packages/ui/themes/one-light.css` and `one-dark-pro.css` (the colours as shadcn/ui tokens; One Light's muted text darkened to AA); roast derives its own surfaces, borders and states from them and darkens or lightens the colours that read under AA |
+| `ui/src/components/ThemeButton.tsx` (the sun and moon) | `packages/ui/components/ModeToggle.tsx` (a sun for light, a moon for dark), as lucide icons on a dock button that cycles System, Light and Dark instead of a menu; the choice's storage and the no-flash script are roast's |
 
 ## Bundled libraries
 
@@ -67,7 +69,7 @@ The tab bundles these into `dist/ui/assets/` (and so `plugin/lib/ui/`). `ui/publ
 | Library | Licence | Used for |
 | --- | --- | --- |
 | [pdf.js](https://github.com/mozilla/pdf.js) (`pdfjs-dist`), Copyright Mozilla Foundation | Apache-2.0 | Rendering PDF pages and their text layer, loaded only for PDF reviews. The text layer styles in `ui/src/styles.css` are adapted from its `web/pdf_viewer.css`. |
-| [highlight.js](https://github.com/highlightjs/highlight.js), Copyright (c) 2006 Ivan Sagalaev | BSD-3-Clause | Syntax highlighting in code files and markdown fences (licence text below) |
+| [highlight.js](https://github.com/highlightjs/highlight.js), Copyright (c) 2006 Ivan Sagalaev | BSD-3-Clause | Syntax highlighting in code files and markdown fences (licence text below). The syntax colours in `ui/src/styles.css` follow its `atom-one-light.css` and `atom-one-dark.css` styles (by Daniel Gamage): which class gets which colour |
 | [shadcn/ui](https://github.com/shadcn-ui/ui), Copyright (c) 2023 shadcn | MIT | The component sources in `ui/src/components/ui/` (Button, Badge, Tooltip, Sheet, Alert Dialog, Collapsible, Toggle Group, Separator, Textarea, Kbd, Skeleton) and `cn()` in `ui/src/lib/utils.ts`, copied in and adapted, as shadcn/ui intends |
 | [Radix Primitives](https://github.com/radix-ui/primitives) (`radix-ui`), Copyright (c) 2022 WorkOS | MIT | The behaviour under those components: focus, dismissal, keyboard, ARIA. Brings Floating UI (MIT), react-remove-scroll and aria-hidden (MIT), tslib (0BSD) |
 | [class-variance-authority](https://github.com/joe-bell/cva), Copyright 2022 Joe Bell | Apache-2.0 | Component variants |
@@ -113,3 +115,7 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Atom One Light and Atom One Dark
+
+roast's two themes take their colours from Atom's [One Light](https://github.com/atom/one-light-syntax) and [One Dark](https://github.com/atom/one-dark-syntax) syntax and UI themes, Copyright (c) 2016 GitHub Inc., MIT licence, by way of Plannotator's theme files and highlight.js's Atom One styles (above). No Atom code is copied: `ui/src/styles.css` names the colours and says which ones roast darkens or lightens to reach WCAG AA.

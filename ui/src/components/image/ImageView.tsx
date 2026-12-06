@@ -31,14 +31,14 @@
 //   └─ HUD: tool dock, zoom dock, minimap or hint (the stage's slots, or local ones in a dialog)
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ImageOff, MessageSquarePlus } from "lucide-react";
+import { ImageOff } from "lucide-react";
 import type { StateResponse } from "../../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
 import { useLinger } from "../../lib/linger.ts";
 import { useMedia } from "../../lib/popover.ts";
 import { boundsToRect, containsPoint } from "../../lib/rect.ts";
-import { stageMoved } from "../../lib/stage.ts";
+import { dockRoom, stageMoved } from "../../lib/stage.ts";
 import { isImeCompositionKey } from "../../lib/submitKey.ts";
 import { IMAGE_TOOLS, isTypingTarget, toolKey, type ImageTool } from "../../lib/toolKeys.ts";
 import {
@@ -66,10 +66,9 @@ import {
   type View,
 } from "../../lib/zoom.ts";
 import { CommentBox } from "../CommentBox.tsx";
-import { DockButton, HudSlot, ZoomDock, type HudArea, type ZoomPreset } from "../hud/index.ts";
+import { DockButton, HudSlot, ToolDock, ZoomDock, type HudArea, type ZoomPreset } from "../hud/index.ts";
 import type { FigureImage } from "../../lib/figureDom.ts";
 import type { Locate } from "../../lib/locate.ts";
-import { useThreadsUi } from "../threads/ThreadsUi.tsx";
 import { AnchoredPopover } from "../ui/popover.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 import { compactMarks, isMarksHint, makePicture, type MarksHint } from "../marks/area.ts";
@@ -176,7 +175,6 @@ interface GestureLike extends Event {
 }
 
 export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onMoveMarks, offline, figure, onBusy, hud = "stage", onSize }: ImageViewProps) {
-  const ui = useThreadsUi();
   const phone = useMedia(PHONE_QUERY);
   const local = hud === "local";
   const rootRef = useRef<HTMLDivElement>(null);
@@ -593,7 +591,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key === " ") {
         // Space on a button presses it (not on this view's docks: a tool just picked keeps the focus); anywhere else it holds the hand.
-        if (target instanceof Element && target.closest('button,[role="button"],[role="radio"],a[href]') && !target.closest("[data-tool-dock]")) return;
+        if (target instanceof Element && target.closest('button,[role="button"],[role="radio"],a[href]') && (!target.closest("[data-tool-dock]") || target.closest("[data-dock-actions]"))) return;
         e.preventDefault();
         setSpace(true);
         return;
@@ -929,15 +927,17 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     }
   }, [box, view, pic, shown, focusId, marks, hidden]);
 
-  // The zoom dock rises above the tool dock when the two would meet (a phone,
-  // where the tool dock takes two rows; a narrow stage): by how much its
-  // slot's bottom (where it sits unlifted) runs past the tool dock's top. As
-  // the PDF view does it.
+  // In a dialog (the figure, `hud="local"`), the zoom dock rises above the
+  // tool dock when the two would meet (a phone, where the tool dock takes two
+  // rows; a narrow figure): by how much its slot's bottom (where it sits
+  // unlifted) runs past the tool dock's top. On the stage, Stage.tsx lifts
+  // the corners itself.
   const zoomWrapRef = useRef<HTMLDivElement>(null);
   const [lift, setLift] = useState(0);
   useLayoutEffect(() => {
+    if (!local) return;
     const wrap = zoomWrapRef.current;
-    const toolsEl = local ? rootRef.current?.querySelector('[role="toolbar"][aria-label="Marking tools"]') : document.querySelector('[data-hud-slot="bottom-center"] [role="toolbar"]');
+    const toolsEl = rootRef.current?.querySelector('[role="toolbar"][aria-label="Marking tools"]');
     const tools = toolsEl?.getBoundingClientRect();
     const zoomDock = wrap?.firstElementChild?.getBoundingClientRect();
     const slotBox = wrap?.parentElement?.getBoundingClientRect();
@@ -968,11 +968,6 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       onHide={() => setHidden((h) => !h)}
       hint="Pan with V, or pick a tool (R, A, O, P) and draw on the image to comment on an area"
     >
-      {!figure && (
-        <DockButton label="Comment on the whole image" onClick={ui.writeWhole}>
-          <MessageSquarePlus />
-        </DockButton>
-      )}
     </Toolbar>
   );
 
@@ -983,6 +978,12 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
           <ImageOff className="size-4.5" />
         </span>
         <p className="max-w-[48ch] text-sm text-destructive">{error}</p>
+        {/* No tools without a picture; on the stage, Threads and Submit stay in reach. */}
+        {!local && (
+          <HudSlot at="bottom-center">
+            <ToolDock label="Review" />
+          </HudSlot>
+        )}
       </div>
     );
   }
@@ -999,7 +1000,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     const left = Math.max(8, Math.min(view.x + b.x0 * pageW, box.width - Math.min(BOX_W, box.width - 16) - 8));
     const top = view.y + b.y0 * pageW;
     const bottom = view.y + b.y1 * pageW;
-    const floor = box.height - (phone ? 72 : 80);
+    const floor = box.height - (local ? (phone ? 72 : 80) : dockRoom() + 4);
     if (bottom + 10 + BOX_PX <= floor) return { left, top: Math.max(8, bottom + 10), above: false };
     if (top - 10 - BOX_PX >= 8) return { left, top: Math.min(floor, top - 10), above: true };
     return { left, top: Math.max(8, floor - BOX_PX), above: false };
@@ -1038,7 +1039,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
               ref={pageRef}
               data-page="1"
               data-tool={tool}
-              className="roast-page absolute top-0 left-0 shadow-[0_1px_2px_rgb(35_32_28/0.08),0_18px_48px_rgb(35_32_28/0.16)]"
+              className="roast-page absolute top-0 left-0 shadow-[0_1px_2px_rgb(40_44_52/0.08),0_18px_48px_rgb(40_44_52/0.16)]"
               style={{ width: pic.w * view.scale, height: pic.h * view.scale, transform: `translate(${view.x}px, ${view.y}px)`, background: pic.background ?? "#ffffff" }}
             >
               <img

@@ -5,9 +5,10 @@
 // into a detached fragment, then a scrub).
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 //
-// roast changes: no theme tokens (Mermaid's own `default` and `dark` themes,
-// picked by the system's light or dark mode), no Graphviz, no math, no hit
-// areas, no host slots; renders run one at a time.
+// roast changes: no theme tokens read off the page; Mermaid's `base` theme
+// with `themeVariables` from roast's two palettes (Atom One Light and Atom One
+// Dark, as styles.css), picked by the theme on screen (lib/theme.ts); no
+// Graphviz, no math, no hit areas, no host slots; renders run one at a time.
 //
 // This module never imports `mermaid` statically: `import("mermaid")` below is
 // the only reference, so the runtime is a separate chunk that a doc with no
@@ -23,6 +24,65 @@ const LABEL_FORBIDDEN_ATTRS = ["action", "formaction", "ping", "target", "usemap
 /** Mermaid's own secure keys, plus the ones that would let a diagram write CSS (`themeCSS`) or swap the label pass. */
 const SECURE = ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "dompurifyConfig", "themeCSS", "fontFamily", "altFontFamily"];
 
+/**
+ * A diagram in roast's colours: Atom One Light or Atom One Dark (styles.css).
+ * Nodes on a tint of Atom's blue, clusters and notes on its grey and gold,
+ * lines in the muted ink; every text on its fill at WCAG AA. Written for roast.
+ */
+export function mermaidThemeVariables(dark: boolean): Record<string, string | boolean> {
+  const p = dark
+    ? { bg: "#21252b", fg: "#abb2bf", muted: "#9398a1", node: "#2c3a4d", border: "#61afef", second: "#3a3046", secondBorder: "#c678dd", third: "#2c313a", note: "#44423f", noteBorder: "#e5c07b", line: "#8b919c", label: "#282c34", red: "#e06c75", green: "#98c379" }
+    : { bg: "#ffffff", fg: "#383a42", muted: "#696c77", node: "#eaf0fd", border: "#4078f2", second: "#f6e9f6", secondBorder: "#a626a4", third: "#f2f2f3", note: "#f7efde", noteBorder: "#c18401", line: "#696c77", label: "#fafafa", red: "#bd473d", green: "#3a753a" };
+  return {
+    darkMode: dark,
+    background: p.bg,
+    fontSize: "14px",
+    primaryColor: p.node,
+    primaryTextColor: p.fg,
+    primaryBorderColor: p.border,
+    secondaryColor: p.second,
+    secondaryTextColor: p.fg,
+    secondaryBorderColor: p.secondBorder,
+    tertiaryColor: p.third,
+    tertiaryTextColor: p.fg,
+    tertiaryBorderColor: p.line,
+    mainBkg: p.node,
+    nodeBorder: p.border,
+    nodeTextColor: p.fg,
+    textColor: p.fg,
+    titleColor: p.fg,
+    lineColor: p.line,
+    defaultLinkColor: p.line,
+    edgeLabelBackground: p.label,
+    clusterBkg: p.third,
+    clusterBorder: p.line,
+    noteBkgColor: p.note,
+    noteTextColor: p.fg,
+    noteBorderColor: p.noteBorder,
+    actorBkg: p.node,
+    actorBorder: p.border,
+    actorTextColor: p.fg,
+    actorLineColor: p.line,
+    signalColor: p.fg,
+    signalTextColor: p.fg,
+    labelBoxBkgColor: p.third,
+    labelBoxBorderColor: p.line,
+    labelTextColor: p.fg,
+    loopTextColor: p.fg,
+    activationBkgColor: p.third,
+    activationBorderColor: p.line,
+    sequenceNumberColor: p.label,
+    labelColor: p.fg,
+    altBackground: p.third,
+    errorBkgColor: p.bg,
+    errorTextColor: p.red,
+    git0: p.border,
+    git1: p.secondBorder,
+    git2: p.green,
+    git3: p.noteBorder,
+  };
+}
+
 export function mermaidConfig(dark: boolean): MermaidConfig {
   return {
     startOnLoad: false,
@@ -31,7 +91,8 @@ export function mermaidConfig(dark: boolean): MermaidConfig {
     secure: SECURE,
     // The block shows a failure itself (the source, with a note).
     suppressErrorRendering: true,
-    theme: dark ? "dark" : "default",
+    theme: "base",
+    themeVariables: mermaidThemeVariables(dark),
     flowchart: { htmlLabels: true, curve: "basis", wrappingWidth: 140 },
     state: { wrappingWidth: 140 },
   };

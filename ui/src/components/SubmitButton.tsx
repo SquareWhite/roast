@@ -18,13 +18,17 @@ interface Props {
   disabled: boolean;
   hint: string;
   onSubmit: () => void;
+  /** Its size and shape where it sits (the dock's: 36 px, rounded 10). */
+  className?: string;
+  /** Where the hint goes: above in the dock at the bottom. */
+  tipSide?: "top" | "bottom";
 }
 
 const LONG_PRESS_MS = 450;
 const TOUCH_SHOW_MS = 2500;
 const PRESSED_MS = 600;
 
-export function SubmitButton({ label, disabled, hint, onSubmit }: Props) {
+export function SubmitButton({ label, disabled, hint, onSubmit, className, tipSide = "bottom" }: Props) {
   const hintId = useId();
   const [shown, setShown] = useState(false);
   const [pressed, setPressed] = useState(false);
@@ -88,7 +92,7 @@ export function SubmitButton({ label, disabled, hint, onSubmit }: Props) {
               pressTimer.current = window.setTimeout(() => setPressed(false), PRESSED_MS);
               onSubmit();
             }}
-            className={cn("px-3.5 font-semibold", pressed && "roast-pressed")}
+            className={cn("px-3.5 font-semibold", className, pressed && "roast-pressed")}
           >
             {label}
           </Button>
@@ -97,7 +101,7 @@ export function SubmitButton({ label, disabled, hint, onSubmit }: Props) {
           </span>
         </span>
       </TooltipTrigger>
-      <TooltipContent side="bottom" align="end">
+      <TooltipContent side={tipSide} align="end">
         {hint}
       </TooltipContent>
     </Tooltip>

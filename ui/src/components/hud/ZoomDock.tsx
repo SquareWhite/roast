@@ -47,7 +47,7 @@ export interface ZoomDockProps {
 
 export function ZoomDock({ zoom, onZoomIn, onZoomOut, canZoomIn = true, canZoomOut = true, presets = DEFAULT_PRESETS, preset = null, onPreset, className }: ZoomDockProps) {
   return (
-    <ToolDock label="Zoom" className={cn("flex-nowrap", className)} data-zoom-dock>
+    <ToolDock label="Zoom" end={false} className={cn("flex-nowrap", className)} data-zoom-dock>
       <DockButton label="Zoom out" onClick={onZoomOut} disabled={!canZoomOut}>
         <Minus />
       </DockButton>

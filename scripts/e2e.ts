@@ -14,6 +14,8 @@
 //                                       `diff` (a `roast diff` review and the diff view),
 //                                       `pdf` (a PDF review, and the PDF stage: zoom, pages, pins),
 //                                       `image` (an image review; its canvas: zoom, pan, minimap)
+//                                       `shell` (no header: every view's dock and its Threads and Submit),
+//                                       `theme` (the theme button: System, Light, Dark; Atom One colours)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -451,7 +453,8 @@ async function clickAt(x: number, y: number): Promise<void> {
 const FIND_BUTTON = `(scope, label) => {
   const root = scope ? scope() : document;
   if (!root) return null;
-  const all = [...root.querySelectorAll("button")];
+  // The dock's Comment (the whole file) is never the selection's Comment: tests click it by [data-dock-comment].
+  const all = [...root.querySelectorAll("button")].filter((el) => !el.hasAttribute("data-dock-comment"));
   const b = all.find((el) => el.textContent.trim() === label) ?? all.find((el) => el.textContent.trim().startsWith(label));
   if (!b) return null;
   b.scrollIntoView({ block: "center" });
@@ -705,6 +708,8 @@ async function main(): Promise<void> {
       await liveApp();
     }
     if (only.includes("web") || only.includes("webdock")) await webDock();
+    if (only.includes("shell")) await shellDocks();
+    if (only.includes("theme")) await themeSwitch();
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -765,7 +770,7 @@ async function main(): Promise<void> {
   equal("deleting a thread's only draft deletes the thread", stored().threads.length, 4);
   equal("the tab shows four Draft badges", (await cards()).map((c) => c.drafts), [1, 1, 1, 1]);
   equal("Submit reads just Submit with drafts waiting", await submitButton(), { label: "Submit", disabled: false });
-  check("the hint isn't on the bar", !(await js<string>(`document.querySelector("header").innerText`)).includes("Sends 4 drafts"));
+  check("the hint isn't on the dock", !(await js<string>(`document.querySelector("[data-dock-actions]").innerText`)).includes("Sends 4 drafts"));
   equal("hovering Submit shows the hint in a tooltip", await hoverSubmit(), { shown: true, text: "Sends 4 drafts: the agent replies and edits the file" });
   equal("the tooltip hides again", (await submitTip()).shown, false);
 
@@ -1087,6 +1092,8 @@ ${NEXT_ROUND}`,
   await liveApp();
   await webDock();
   await closesItself();
+  await shellDocks();
+  await themeSwitch();
 
   step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
@@ -1791,7 +1798,8 @@ async function diffView(): Promise<void> {
   await waitFor("unified on a phone", async () => (await layoutNow()) === "unified");
   check("no Split / Unified switch on a phone", await js<boolean>(`!document.querySelector("[data-diff-layout]")`));
   check("no Files panel until asked", await js<boolean>(`!document.querySelector('[data-floating-panel="Files"]')`));
-  check("the dock fits the screen", await js<boolean>(`(() => { const d = document.querySelector("[data-diff-dock]").getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.height <= 48; })()`));
+  // Two rows at most: the diff's own controls, then the review's group (Comment, theme, Threads, Submit).
+  check("the dock fits the screen", await js<boolean>(`(() => { const d = document.querySelector("[data-diff-dock]").getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.height <= 96; })()`));
   check("nothing scrolls sideways", await js<boolean>(`document.documentElement.scrollWidth <= innerWidth && document.querySelector("[data-stage]").scrollWidth <= innerWidth`));
   await clickLabelled("Files", '[data-diff-dock] button[aria-label="Files"]');
   await waitFor("the Files panel", () => js<boolean>(`!!document.querySelector('[data-floating-panel="Files"][data-state="open"]')`));
@@ -2021,7 +2029,7 @@ async function diffShort(): Promise<void> {
   await setViewport(390, 844);
   await waitFor("a phone wraps", async () => (await wrapNow()) === "on");
   check("nothing scrolls sideways on a phone", await js<boolean>(`document.documentElement.scrollWidth <= innerWidth && document.querySelector("[data-stage]").scrollWidth <= innerWidth`));
-  check("the phone's dock fits the screen", await js<boolean>(`(() => { const d = document.querySelector("[data-diff-dock]").getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.height <= 48; })()`));
+  check("the phone's dock fits the screen", await js<boolean>(`(() => { const d = document.querySelector("[data-diff-dock]").getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.height <= 96; })()`));
   await setViewport(1440, 900);
   await waitFor("no wrap again on a wide screen", async () => (await wrapNow()) === "off");
 
@@ -2406,9 +2414,9 @@ const clickSel = async (selector: string) => {
 };
 
 /**
- * The Threads component: the header, the pinned panel and its tabs, the
+ * The Threads component: the dock's Threads button, the pinned panel and its tabs, the
  * drafts strip and the folded resolved row, N / Shift+N, unpinning (kept
- * over a reload) to the header's menu, Clear resolved from the menu, and a
+ * over a reload) to the dock's menu, Clear resolved from the menu, and a
  * phone-width screen.
  */
 async function threadsComponent(): Promise<void> {
@@ -2421,12 +2429,17 @@ async function threadsComponent(): Promise<void> {
   if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitText("the menu doc", "Tram Notes");
 
-  // The header: roast, the file, the round, Threads (open count), Submit; the stage under it, the body never scrolls.
-  const head = await js<{ text: string; stage: boolean; bodyScrolls: boolean }>(
-    `({ text: document.querySelector("header > div").innerText.replace(/\\s+/g, " ").trim(), stage: !!document.querySelector("[data-stage] article.doc"), bodyScrolls: document.documentElement.scrollHeight > innerHeight + 1 })`,
+  // No header: the tab's title is the file; the dock ends with Threads (the open count) and Submit; the Threads
+  // header says the round and the file; the stage is the whole viewport, the body never scrolls.
+  const head = await js<{ title: string; group: string; threads: string; about: string; stage: boolean; top: number; bodyScrolls: boolean }>(
+    `({ title: document.title, group: document.querySelector("[data-dock-actions]").innerText.replace(/\\s+/g, " ").trim(), threads: document.querySelector("[data-threads-toggle]").getAttribute("aria-label"),
+       about: document.querySelector("[data-threads-pinned] [data-threads-about]")?.innerText ?? "", stage: !!document.querySelector("[data-stage] article.doc"),
+       top: document.querySelector("[data-stage-frame]").getBoundingClientRect().top, bodyScrolls: document.documentElement.scrollHeight > innerHeight + 1 })`,
   );
-  check("the header: roast, the file, the round, Threads with the open count, Submit", head.text.startsWith("🔥roast menu.md round 2 Threads (2 open) Submit"), head.text);
-  check("the doc is on the stage, and the page itself doesn't scroll", head.stage && !head.bodyScrolls, head);
+  equal("the tab's title is the file", head.title, "menu.md");
+  check("the dock ends with Threads (2 open) and Submit", head.group.endsWith("2 Submit") && head.threads === "Threads, 2 open", head);
+  check("the Threads header says the round and the file", (await js<string>(`document.querySelector("[data-threads-pinned]").innerText`)).includes("round 2") && head.about === "menu.md", head);
+  check("the doc is on the stage from the top, and the page itself doesn't scroll", head.stage && head.top === 0 && !head.bodyScrolls, head);
 
   // Pinned by default, on the Open tab: the open threads, a drafts strip, a folded resolved row.
   await waitFor("the pinned panel", () => js<boolean>(`!!document.querySelector("[data-threads-pinned] [data-threads-list]")`));
@@ -2473,7 +2486,7 @@ async function threadsComponent(): Promise<void> {
   await waitFor("to the first", async () => (await focused()) === "c_0b06");
   equal("N wraps round", await focused(), "c_0b06");
 
-  // Unpin: the panel goes, the choice is kept over a reload, and the header's button opens the menu.
+  // Unpin: the panel goes, the choice is kept over a reload, and the dock's button opens the menu.
   await clickSel("[data-threads-pin]");
   await waitFor("unpinned", () => js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
   equal("the choice is kept per viewer", await js<string | null>(`localStorage.getItem("roast-threads-pinned")`), "0");
@@ -2528,15 +2541,15 @@ async function threadsComponent(): Promise<void> {
   await waitFor("pinned again", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]") && !document.querySelector("[data-threads-menu]")`));
   equal("kept", await js<string | null>(`localStorage.getItem("roast-threads-pinned")`), "1");
 
-  // A phone: one header line, nothing wider than the screen, the dock on screen, the sheet with the tabs.
+  // A phone: no header, nothing wider than the screen, the dock on screen with Threads and Submit, the sheet with the tabs.
   await setViewport(390, 844);
   await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
-  const phone = await js<{ overflow: boolean; header: number; dock: { left: number; right: number; bottom: number } | null }>(`(() => {
+  const phone = await js<{ overflow: boolean; header: boolean; dock: { left: number; right: number; bottom: number } | null; group: boolean }>(`(() => {
     const d = document.querySelector("[data-tool-dock]")?.getBoundingClientRect();
-    return { overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, header: document.querySelector("header > div").getBoundingClientRect().height,
-      dock: d ? { left: d.left, right: d.right, bottom: d.bottom } : null };
+    return { overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, header: !!document.querySelector("header"),
+      dock: d ? { left: d.left, right: d.right, bottom: d.bottom } : null, group: !!document.querySelector("[data-tool-dock] [data-dock-actions] [data-submit]") };
   })()`);
-  check("390 px: one header line, nothing sticks out, the dock fits", !phone.overflow && phone.header < 60 && !!phone.dock && phone.dock.left >= 0 && phone.dock.right <= 390 && phone.dock.bottom <= 844, phone);
+  check("390 px: no header, nothing sticks out, the dock fits with Submit", !phone.overflow && !phone.header && phone.group && !!phone.dock && phone.dock.left >= 0 && phone.dock.right <= 390 && phone.dock.bottom <= 844, phone);
   await clickSel("[data-threads-toggle]");
   await waitFor("the sheet with its tabs", () => js<boolean>(`!!document.querySelector('[data-drawer] [data-threads-tab="open"]')`));
   check("the sheet has no pin button", await js<boolean>(`!document.querySelector("[data-drawer] [data-threads-pin]")`));
@@ -2634,9 +2647,9 @@ async function markdownLinks(): Promise<void> {
   const after = await where();
   check("a contents link scrolls the page", after.y > start.y, after);
   const gap = await js<number>(
-    `document.getElementById("risks--fallbacks").getBoundingClientRect().top - document.querySelector("header").getBoundingClientRect().bottom`,
+    `document.getElementById("risks--fallbacks").getBoundingClientRect().top - document.querySelector("[data-stage]").getBoundingClientRect().top`,
   );
-  check("the heading lands just below the sticky header", gap >= 0 && gap < 40, gap);
+  check("the heading lands just below the stage's top", gap >= 0 && gap < 40, gap);
   equal("the server path stays, the hash names the heading", [after.path, after.hash], [start.path, "#risks--fallbacks"]);
   check("no reload", (await js<number>(`performance.timeOrigin`)) === page);
 
@@ -3200,7 +3213,7 @@ async function markdownTables(): Promise<void> {
   const after = await width(0);
   check("dragging the first column's handle widens it by the drag", Math.abs(after - before - 150) <= 3, { before, after });
   check("the drag selects nothing", await js<boolean>(`window.getSelection().isCollapsed`));
-  check("and opens no comment box", !(await js<boolean>(`[...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Comment")`)));
+  check("and opens no comment box", !(await js<boolean>(`[...document.querySelectorAll("button:not([data-dock-comment])")].some((b) => b.textContent.trim() === "Comment")`)));
   check("the table switches to fixed layout", await js<boolean>(`document.querySelector("article.doc table").style.tableLayout === "fixed"`));
 
   await cdp.send("Page.reload", {});
@@ -3526,7 +3539,7 @@ const pagedThreads = (file: string): PagedThread[] => storedOf(file).threads;
 /** Drags across a page from one point to another, given as fractions of the page. */
 async function dragOnPage(n: number, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
   await js(`document.querySelector('[data-page="${n}"]').scrollIntoView({ block: "center" })`);
-  // The drag in the middle of the stage, clear of the header and of the tool dock at its bottom.
+  // The drag in the middle of the stage, clear of the tool dock at its bottom.
   await js(
     `(() => { const r = document.querySelector('[data-page="${n}"]').getBoundingClientRect(); const s = document.querySelector("[data-stage]"); const b = s.getBoundingClientRect(); const mid = r.top + r.height * ${(from[1] + to[1]) / 2}; s.scrollBy(0, mid - (b.top + b.height / 2)); })()`,
   );
@@ -3595,8 +3608,8 @@ async function sameKeys(kind: string, dock: string, want: [string, string][], op
   await waitFor(`${kind}: Escape goes back to ${want[0]![0]}`, async () => (await toolsIn(dock)).checked === want[0]![0]);
 }
 
-/** The header's Threads and Submit buttons: the same height, radius and middle line. */
-async function sameHeaderButtons(where: string): Promise<void> {
+/** The dock's Threads and Submit buttons: the same height, radius and middle line. */
+async function sameDockButtons(where: string): Promise<void> {
   const b = await js<{ threads: number[]; submit: number[]; radius: string[] }>(`(() => {
     const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.height, r.top + r.height / 2]; };
     const radius = (s) => getComputedStyle(document.querySelector(s)).borderRadius;
@@ -3986,13 +3999,13 @@ async function pdfStage(): Promise<void> {
   );
   await settle();
 
-  // Five white pages in one column, on the warm grey backdrop, the stage's full width.
+  // Five white pages in one column, on Atom One's grey backdrop, the stage's full width.
   equal("five pages", await js<number>(`document.querySelectorAll(".roast-page").length`), 5);
   const look = await js<{ backdrop: string; page: string; fills: boolean; mode: string }>(
     `(() => { const v = document.querySelector("[data-pdf-view]"); const s = document.querySelector("[data-stage]"); return { backdrop: getComputedStyle(v).backgroundColor, page: getComputedStyle(document.querySelector(".roast-page")).backgroundColor, fills: v.getBoundingClientRect().width >= s.clientWidth - 1, mode: s.dataset.stageMode }; })()`,
   );
   const dark = await js<boolean>(`matchMedia("(prefers-color-scheme: dark)").matches`);
-  equal("the backdrop and the pages", [look.backdrop, look.page], [dark ? "rgb(42, 39, 35)" : "rgb(231, 226, 219)", "rgb(255, 255, 255)"]);
+  equal("the backdrop and the pages", [look.backdrop, look.page], [dark ? "rgb(30, 33, 39)" : "rgb(229, 229, 230)", "rgb(255, 255, 255)"]);
   check("the backdrop spans the stage, which scrolls", look.fills && look.mode === "scroll", look);
 
   // Width: the default, the page as wide as the stage less the panels (the thumbnails' room on each side).
@@ -4218,7 +4231,7 @@ async function bringTo(name: string, needle: string, y: number): Promise<{ x: nu
 /** A button by its text, inside `scope` (a selector), without scrolling anything. */
 const buttonIn = (scope: string, label: string) =>
   js<{ x: number; y: number } | null>(
-    `(() => { const s = document.querySelector(${JSON.stringify(scope)}); const b = s && [...s.querySelectorAll("button")].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)})); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
+    `(() => { const s = document.querySelector(${JSON.stringify(scope)}); const b = s && [...s.querySelectorAll("button:not([data-dock-comment])")].find((el) => el.textContent.trim().startsWith(${JSON.stringify(label)})); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`,
   );
 
 async function pressKey(key: string, code = key): Promise<void> {
@@ -4248,20 +4261,21 @@ async function narrowScreen(): Promise<void> {
   check("its card opens in the sidebar", (await cardFor(Q.spacing))?.collapsed === false, await cardFor(Q.spacing));
   await settle();
   equal("wide: the page doesn't scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
-  await sameHeaderButtons("wide");
+  await sameDockButtons("wide");
 
   await setViewport(390, 844);
   await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]") && !!document.querySelector("[data-threads-toggle]")`));
-  await sameHeaderButtons("390 px");
-  const bar = await js<{ toggle: number; submit: number; height: number; overflow: boolean; label: string }>(`(() => {
+  await sameDockButtons("390 px");
+  const bar = await js<{ toggle: number; submit: number; header: boolean; overflow: boolean; label: string; count: string }>(`(() => {
     const top = (s) => document.querySelector(s).getBoundingClientRect().top;
-    return { toggle: top("[data-threads-toggle]"), submit: top("[data-submit]"), height: document.querySelector("header > div").getBoundingClientRect().height,
-      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, label: document.querySelector("[data-threads-toggle]").textContent };
+    return { toggle: top("[data-threads-toggle]"), submit: top("[data-submit]"), header: !!document.querySelector("header"),
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, label: document.querySelector("[data-threads-toggle]").getAttribute("aria-label"),
+      count: document.querySelector("[data-threads-count]").textContent };
   })()`);
-  check("the top bar is one line, nothing sticks out", Math.abs(bar.toggle - bar.submit) < 4 && bar.height < 60 && !bar.overflow, bar);
+  check("no header; Threads and Submit side by side in the dock, nothing sticks out", Math.abs(bar.toggle - bar.submit) < 4 && !bar.header && !bar.overflow, bar);
   // Open: the agent has seen it (a thread that is all drafts is under Drafts).
   const openNow = stored().threads.filter((t) => t.state === "open" && !t.messages.every((m) => m.status === "draft")).length;
-  equal("the Threads button counts the open threads", bar.label, `Threads (${openNow} open)`);
+  equal("the Threads button counts the open threads", [bar.label, bar.count], [`Threads, ${openNow} open`, String(openNow)]);
   equal("no threads list under the doc", (await cards()).length, 0);
   const tip = await hoverSubmit();
   check("the Submit tooltip fits on a phone", tip.shown && tip.text.length > 0 && !(await js<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth`)), tip);
@@ -4296,8 +4310,8 @@ async function narrowScreen(): Promise<void> {
   await waitFor("the popover closed", async () => (await popover()) === null);
   await clickAt(at.x, at.y);
   await waitFor("the popover again", async () => (await popover()) !== null);
-  const outside = (await centreOf("header span"))!; // "roast", in the top bar
-  await clickAt(outside.x, outside.y);
+  await clickAt(6, 6); // the stage's top-left corner, clear of the doc
+
   await waitFor("a click outside closes it", async () => (await popover()) === null);
 
   // A new comment: the box over the selection, then the thread stays by the passage.
@@ -4365,8 +4379,8 @@ async function imageReview(): Promise<void> {
   await waitFor("the image", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete`));
   check("no text tool on an image; it opens on the hand", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Pan"][aria-checked="true"]')`));
   check("the image's hint", await js<boolean>(`document.querySelector('[aria-label="Marking tools"]').textContent.includes("pick a tool (R, A, O, P) and draw on the image")`));
-  await waitFor("the image's size in the header", () => js<boolean>(`!!document.querySelector("header [data-image-size]")`));
-  equal("the header shows the image's size by its name", await js<string>(`document.querySelector("header [data-image-size]").textContent`), "200 × 100");
+  await waitFor("the image's size in the Threads header", () => js<boolean>(`!!document.querySelector("[data-threads-about] [data-image-size]")`));
+  equal("the Threads header shows the image's size by its name", await js<string>(`document.querySelector("[data-threads-about]").innerText.replace(/\\s+/g, " ")`), "chart.png 200 × 100");
   await sameKeys("image", '[aria-label="Marking tools"]', [["Pan", "V"], ["Area", "R"], ["Arrow", "A"], ["Circle", "O"], ["Pen", "P"]], { hide: true });
   check(
     "the image's dock has the colours and Undo (off with no mark under way), as the PDF's",
@@ -4555,7 +4569,7 @@ async function imageCanvas(): Promise<void> {
     "the dock: Pan, Area, Arrow, Circle, Pen, the colours, Undo, Hide marks, the whole image",
     await js<boolean>(`["Pan", "Area", "Arrow", "Circle", "Pen", "Colour: Red", "Colour: Blue", "Undo", "Hide marks", "Comment on the whole image"].every((l) => !!document.querySelector('[aria-label="Marking tools"] [aria-label="' + l + '"]'))`),
   );
-  equal("the header shows the image's size", await js<string>(`document.querySelector("header [data-image-size]")?.textContent ?? ""`), `${W} × ${H}`);
+  equal("the Threads header shows the image's size", await js<string>(`document.querySelector("[data-threads-about] [data-image-size]")?.textContent ?? ""`), `${W} × ${H}`);
   check("a soft shadow under the image, on a dot grid", await js<boolean>(`getComputedStyle(document.querySelector('[data-image-view] [data-page="1"]')).boxShadow !== "none" && getComputedStyle(document.querySelector("[data-image-view]")).backgroundImage.includes("radial-gradient")`));
   check(
     "the hint: scroll pans, ⌘ + scroll or pinch zooms, hold ⌘ or Space to drag",
@@ -4635,7 +4649,7 @@ async function imageCanvas(): Promise<void> {
   // Pan: Space + drag in any tool, and the hand. Nothing loses the image.
   await pressKey("r", "KeyR");
   await waitFor("the area tool", async () => (await pressedTool()) === "Area");
-  free = freeBox(await imageNow()); // the status line under the header may have come or gone
+  free = freeBox(await imageNow()); // the status pill over the dock may have come or gone
   const mid = { x: (free.l + free.r) / 2, y: (free.t + free.b) / 2 };
   s = await imageRests();
   let p = s.page;
@@ -5365,7 +5379,7 @@ async function webPage(): Promise<void> {
   const scrollDown = `(() => { const v = document.querySelector("[data-stage-content]"); const s = document.createElement("div"); s.dataset.e2eSpacer = ""; s.style.height = "3000px"; v.append(s); document.querySelector("[data-stage]").scrollTo(0, 1500); })()`;
   const toggleAt = (view: string) =>
     js<{ scrolled: number; top: number; bottom: number; header: number; onTop: boolean; x: number; y: number }>(
-      `(() => { const head = document.querySelector("header").getBoundingClientRect(); const b = document.querySelector('[data-html-view] [data-view="${view}"]').getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: document.querySelector("[data-stage]").scrollTop, top: b.top, bottom: b.bottom, header: head.bottom, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
+      `(() => { const head = document.querySelector("[data-stage-frame]").getBoundingClientRect(); const b = document.querySelector('[data-html-view] [data-view="${view}"]').getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: document.querySelector("[data-stage]").scrollTop, top: b.top, bottom: b.bottom, header: head.top, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
     );
   const inDock = (t: Awaited<ReturnType<typeof toggleAt>>, h: number) => t.top > t.header && t.bottom <= h && t.onTop;
   for (const [w, h] of [[1400, 1000], [390, 800]] as const) {
@@ -5827,7 +5841,7 @@ async function webDock(): Promise<void> {
   const run = await startRoast([`${target}/`], "url");
   await setViewport(1400, 1000);
   await cdp.send("Page.navigate", { url: `http://localhost:${reviewPort}/` });
-  await waitFor("the tab", () => js<boolean>(`!!document.querySelector("header")`));
+  await waitFor("the tab", () => js<boolean>(`!!document.querySelector("[data-stage-frame], [role=status]")`));
   await js(`localStorage.removeItem("roast-threads-pinned")`); // pinned, the default (an earlier step may have unpinned it)
   await cdp.send("Page.reload", {});
   await waitFor("the app in its frame, bridge up", async () => (await framePath()) === "/");
@@ -6017,6 +6031,241 @@ async function closesItself(): Promise<void> {
   await fetch(`${devtools}/json/close/${helper.id}`);
 }
 
+// ---------------------------------------------------------------- the shell: no header, the dock's own group
+
+/** The dock's right-hand group and what's round it, measured in the tab. */
+interface DockLayout {
+  headers: number;
+  frame: { top: number; height: number; vh: number };
+  dock: { left: number; right: number; top: number; bottom: number } | null;
+  group: { right: number; last: boolean; parts: string[] } | null;
+  hits: Record<string, boolean>;
+  overlaps: string[];
+  overflow: boolean;
+}
+
+/**
+ * Where the dock and its right-hand group sit now: no roast header (a
+ * `<header>` outside the stage's content and the figure dialog), the stage
+ * from y = 0 over the whole viewport, the group the dock's last child with
+ * Threads and Submit in that order, each one on top where
+ * it is (nothing covers it), and nothing else in the HUD over the dock.
+ */
+const dockLayout = () =>
+  js<DockLayout>(`(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+    const frame = document.querySelector("[data-stage-frame]").getBoundingClientRect();
+    const dockEl = document.querySelector('[data-hud-slot="bottom-center"] [data-tool-dock]');
+    const group = dockEl?.querySelector("[data-dock-actions]");
+    const end = dockEl?.querySelector("[data-dock-end]");
+    const parts = end ? [...end.querySelectorAll("[data-dock-comment], [data-theme-toggle], [data-threads-toggle], [data-submit]")].map((b) => b.hasAttribute("data-submit") ? "submit" : b.hasAttribute("data-threads-toggle") ? "threads" : b.hasAttribute("data-dock-comment") ? "comment" : "theme") : [];
+    const hits = {};
+    for (const [name, sel] of [["comment", "[data-dock-comment]"], ["theme", "[data-theme-toggle]"], ["threads", "[data-threads-toggle]"], ["submit", "[data-submit]"]]) {
+      const el = end?.querySelector(sel);
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      hits[name] = !!hit && (hit === el || el.contains(hit)) && r.right <= innerWidth && r.bottom <= innerHeight && r.left >= 0;
+    }
+    const d = dockEl && box(dockEl);
+    const meets = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const others = [
+      ...[...document.querySelectorAll('[data-hud-slot]:not([data-hud-slot="bottom-center"]) > *')].map((el) => ["slot " + el.closest("[data-hud-slot]").dataset.hudSlot, el]),
+      ...[...document.querySelectorAll("[data-threads-pinned], [data-floating-panel], [data-hud-status] > *")].map((el) => [el.dataset.floatingPanel ?? (el.hasAttribute("data-threads-pinned") ? "pinned threads" : "status"), el]),
+    ];
+    const overlaps = d ? others.filter(([, el]) => { const b = box(el); return b.right > b.left && meets(b, d); }).map(([name]) => name) : [];
+    return {
+      headers: [...document.querySelectorAll("header")].filter((h) => !h.closest("[data-stage-content], [data-figure-lightbox]")).length,
+      frame: { top: frame.top, height: frame.height, vh: innerHeight },
+      dock: d ?? null,
+      group: group ? { right: box(group).right, last: dockEl.lastElementChild === end && end.lastElementChild === group, parts } : null,
+      hits,
+      overlaps,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  })()`);
+
+/** The parts the group must have, in order. Set to include the theme button once it's in. */
+const DOCK_GROUP = ["comment", "theme", "threads", "submit"];
+
+async function checkDock(kind: string, width: number): Promise<void> {
+  const l = await dockLayout();
+  const where = `${kind} at ${width} px`;
+  equal(`${where}: no roast header`, l.headers, 0);
+  check(`${where}: the stage starts at the top and fills the viewport`, Math.abs(l.frame.top) < 0.5 && Math.abs(l.frame.height - l.frame.vh) < 1, l.frame);
+  check(`${where}: the dock is on screen`, !!l.dock && l.dock.left >= 0 && l.dock.right <= width + 0.5 && l.dock.bottom <= l.frame.vh, l.dock);
+  check(`${where}: the dock ends with Comment, then theme, Threads and Submit`, !!l.group && l.group.last && JSON.stringify(l.group.parts) === JSON.stringify(DOCK_GROUP), l.group);
+  check(`${where}: the group sits at the dock's right end`, !!l.group && !!l.dock && l.dock.right - l.group.right <= 8, { group: l.group, dock: l.dock });
+  check(`${where}: Comment, theme, Threads and Submit can be clicked`, DOCK_GROUP.every((p) => l.hits[p] === true), l.hits);
+  equal(`${where}: nothing in the HUD covers the dock`, l.overlaps, []);
+  check(`${where}: nothing wider than the screen`, !l.overflow);
+}
+
+/**
+ * Every kind's dock at 1440 and 390 px: no header, the stage at y = 0, the
+ * right-hand group (theme, Threads, Submit) at the dock's right end, nothing
+ * over the dock, and a web page's top left to the page.
+ */
+async function shellDocks(): Promise<void> {
+  step("17. No header: every view's dock ends with Comment, theme, Threads and Submit; nothing covers it; a web page's top is the page's");
+  const files: [string, string | Buffer, string][] = [
+    ["shell.md", `# Shell Notes\n\nA plain doc for the lantern crew.\n\n## Route\n\nFrom the depot to the canal.\n\n## Lights\n\nOne lantern every two metres.\n\n\`\`\`ts\nconst lanterns = 120; // one row\n\`\`\`\n`, "article.doc"],
+    ["shell.ts", CODE, "article.doc .code-view"],
+    ["shell.html", `<!doctype html><html><head><title>Crew page</title><style>nav{height:56px;background:#222;color:#fff}</style></head><body style="margin:0"><nav>Crew nav</nav><main><h1>Crew</h1><p>The crew meets at seven.</p></main></body></html>`, "[data-web-view] iframe, iframe"],
+    ["shell.pdf", makePdf(REPORT_V1), ".roast-page canvas"],
+    ["shell.png", makePng(320, 200, (x) => (x < 160 ? [210, 30, 30] : [30, 60, 210])), ".roast-page img"],
+  ];
+  for (const [file, body] of files) fs.writeFileSync(path.join(workDir, file), body);
+  for (const [file, , ready] of files) {
+    const run = await startRoast([], file);
+    await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+    await waitFor(`the ${file} review`, () => js<boolean>(`!!document.querySelector(${JSON.stringify(ready)}) && !!document.querySelector("[data-dock-actions]")`));
+    for (const [w, h] of [
+      [1440, 900],
+      [390, 844],
+    ] as const) {
+      await setViewport(w, h);
+      await sleep(400);
+      await checkDock(file, w);
+      if (file === "shell.html") {
+        // The page's own top bar is the page's: nothing of roast's over its first 56 px.
+        const top = await js<{ name: string; top: number }[]>(`(() => [...document.querySelectorAll("[data-hud-slot] > *, [data-threads-pinned], [data-floating-panel], [data-hud-status] > *")]
+          .map((el) => ({ name: el.dataset.hudSlot ?? el.getAttribute("aria-label") ?? el.tagName, r: el.getBoundingClientRect() }))
+          .filter((x) => x.r.width > 0 && x.r.top < 56).map((x) => ({ name: x.name, top: x.r.top })))()`);
+        equal(`shell.html at ${w} px: nothing of roast's over the page's top bar`, top, []);
+        if (w === 1440) check("the pinned panel starts below the page's top bar", await js<boolean>(`(document.querySelector("[data-threads-pinned]")?.getBoundingClientRect().top ?? 999) >= 72`));
+      }
+      await shot(`shell-${file.replace(/\W/g, "-")}-${w}`);
+    }
+    await setViewport(1400, 1000);
+    if (file === "shell.png") {
+      // A comment on the whole image, without drawing: the dock's Comment opens the box in the Threads list.
+      reviewFile = file;
+      await sleep(300);
+      equal("the dock's Comment names the whole image", await js<string>(`document.querySelector("[data-dock-comment]").getAttribute("aria-label") + " · " + document.querySelector("[data-dock-comment]").innerText.trim()`), "Comment on the whole image · Comment");
+      await clickSel("[data-dock-comment]");
+      await waitFor("the whole-image box, focused", () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest("[data-threads]")`));
+      await type("The whole chart needs a title.");
+      await pressEnter();
+      await waitFor("the whole-image thread stored", () => stored().threads.some((x) => x.messages[0]?.text === "The whole chart needs a title."));
+      const whole = stored().threads.find((x) => x.messages[0]?.text === "The whole chart needs a title.")!;
+      equal("…with no anchor and no marks: the whole image", whole.anchor, null);
+      await waitFor("…in the Threads list", () => js<boolean>(`[...document.querySelectorAll('[data-threads] article[id^="thread-"]')].some((c) => c.innerText.includes("The whole chart needs a title."))`));
+      await clickSel("[data-submit]");
+      const out = await ended(run, "Submit of the whole-image comment");
+      check("the agent reads it as a whole-file comment", out.stdout.includes(`[${whole.id}] whole file`) && out.stdout.includes("The whole chart needs a title."), out.stdout);
+      reviewFile = "doc.md";
+    } else await stop(run.child);
+  }
+}
+
+// ---------------------------------------------------------------- the theme switch
+
+/** What the tab shows now: the button's choice, data-theme, the ground, a keyword's colour, the PDF backdrop, a diagram's node fill. */
+const themeNow = () =>
+  js<{ choice: string; label: string; attr: string | null; bg: string; keyword: string; backdrop: string; saved: string | null; node: string }>(`(() => {
+    const b = document.querySelector("[data-theme-toggle]");
+    let saved = null;
+    try { saved = localStorage.getItem("roast-theme"); } catch {}
+    const node = document.querySelector(".doc-figure-diagram svg .node rect, .doc-figure-diagram svg .node path, .doc-figure-diagram svg .node polygon");
+    return {
+      choice: b?.dataset.themeChoice ?? "",
+      label: b?.getAttribute("aria-label") ?? "",
+      attr: document.documentElement.getAttribute("data-theme"),
+      bg: getComputedStyle(document.body).backgroundColor,
+      keyword: getComputedStyle(document.querySelector("article.doc .doc-code pre .hljs-keyword")).color,
+      backdrop: getComputedStyle(document.documentElement).getPropertyValue("--pdf-backdrop").trim(),
+      saved,
+      node: node ? getComputedStyle(node).fill : "",
+    };
+  })()`);
+
+const ATOM = {
+  light: { bg: "rgb(250, 250, 250)", keyword: "rgb(166, 38, 164)", backdrop: "#e5e5e6", node: "rgb(234, 240, 253)" },
+  dark: { bg: "rgb(40, 44, 52)", keyword: "rgb(198, 120, 221)", backdrop: "#1e2127", node: "rgb(44, 58, 77)" },
+};
+
+async function systemScheme(value: "light" | "dark"): Promise<void> {
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
+  await sleep(200);
+}
+
+/**
+ * The dock's theme button: System → Light → Dark → System, Atom One's
+ * colours on the page, in the code and in a diagram as it goes, kept over a
+ * reload and applied before the app runs (no flash).
+ */
+async function themeSwitch(): Promise<void> {
+  step("18. The theme button: System → Light → Dark, Atom One Light and Dark everywhere, kept over a reload with no flash");
+  const file = "theme.md";
+  fs.writeFileSync(
+    path.join(workDir, file),
+    `# Theme Notes\n\nThe lantern crew's colours.\n\n\`\`\`ts\nexport const lanterns = 120; // one row\n\`\`\`\n\n\`\`\`mermaid\nflowchart LR\n  Depot --> Canal\n\`\`\`\n`,
+  );
+  const run = await startRoast([], file);
+  await setViewport(1440, 900);
+  await systemScheme("light");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitFor("the theme doc", () => js<boolean>(`!!document.querySelector("article.doc .hljs-keyword") && !!document.querySelector("[data-theme-toggle]")`));
+  await js(`localStorage.removeItem("roast-theme")`);
+  await cdp.send("Page.reload", {});
+  await waitFor("the theme doc again", () => js<boolean>(`!!document.querySelector("article.doc .hljs-keyword") && !!document.querySelector(".doc-figure-diagram svg")`));
+
+  let now = await themeNow();
+  equal("System: the button says so, no data-theme", [now.choice, now.label, now.attr, now.saved], ["system", "Theme: System", null, null]);
+  equal("System, light: Atom One Light", [now.bg, now.keyword, now.backdrop], [ATOM.light.bg, ATOM.light.keyword, ATOM.light.backdrop]);
+  await waitFor("the diagram in Atom One Light", async () => (await themeNow()).node === ATOM.light.node).catch(() => null);
+  equal("…its diagram too", (await themeNow()).node, ATOM.light.node);
+  await systemScheme("dark");
+  now = await themeNow();
+  equal("System follows the system: Atom One Dark", [now.bg, now.keyword, now.backdrop], [ATOM.dark.bg, ATOM.dark.keyword, ATOM.dark.backdrop]);
+  await waitFor("the diagram follows", async () => (await themeNow()).node === ATOM.dark.node).catch(() => null);
+  equal("…its diagram draws again in the dark", (await themeNow()).node, ATOM.dark.node);
+  await shot("theme-system-dark");
+
+  // Light, with the system still dark.
+  await clickSel("[data-theme-toggle]");
+  await waitFor("Light", async () => (await themeNow()).choice === "light");
+  now = await themeNow();
+  equal("Light: data-theme, kept", [now.label, now.attr, now.saved], ["Theme: Light", "light", "light"]);
+  equal("Light over a dark system: Atom One Light", [now.bg, now.keyword, now.backdrop], [ATOM.light.bg, ATOM.light.keyword, ATOM.light.backdrop]);
+  await waitFor("the diagram in light", async () => (await themeNow()).node === ATOM.light.node).catch(() => null);
+  equal("…the diagram follows the switch", (await themeNow()).node, ATOM.light.node);
+  await shot("theme-light");
+
+  // Dark, with the system light.
+  await systemScheme("light");
+  await clickSel("[data-theme-toggle]");
+  await waitFor("Dark", async () => (await themeNow()).choice === "dark");
+  now = await themeNow();
+  equal("Dark: data-theme, kept", [now.label, now.attr, now.saved], ["Theme: Dark", "dark", "dark"]);
+  equal("Dark over a light system: Atom One Dark", [now.bg, now.keyword, now.backdrop], [ATOM.dark.bg, ATOM.dark.keyword, ATOM.dark.backdrop]);
+  await waitFor("the diagram in dark", async () => (await themeNow()).node === ATOM.dark.node).catch(() => null);
+  equal("…the diagram follows the switch", (await themeNow()).node, ATOM.dark.node);
+  await shot("theme-dark");
+
+  // A reload: the choice is on <html> before the app's script runs (no light flash).
+  const { identifier } = await cdp.send<{ identifier: string }>("Page.addScriptToEvaluateOnNewDocument", {
+    source: `document.addEventListener("readystatechange", () => { if (document.readyState === "interactive" && !window.__roastFirst) window.__roastFirst = { theme: document.documentElement.getAttribute("data-theme"), app: !!document.getElementById("root")?.firstChild }; });`,
+  });
+  await cdp.send("Page.reload", {});
+  await waitFor("the doc after the reload", () => js<boolean>(`!!document.querySelector("[data-theme-toggle]") && !!document.querySelector("article.doc .hljs-keyword")`));
+  equal("before the app ran, <html> was already dark", await js<unknown>(`window.__roastFirst`), { theme: "dark", app: false });
+  now = await themeNow();
+  equal("kept over a reload", [now.choice, now.attr, now.bg], ["dark", "dark", ATOM.dark.bg]);
+  await cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+
+  // Back to System: nothing kept, the system's light again.
+  await clickSel("[data-theme-toggle]");
+  await waitFor("System", async () => (await themeNow()).choice === "system");
+  now = await themeNow();
+  equal("System again: no data-theme, nothing kept", [now.label, now.attr, now.saved, now.bg], ["Theme: System", null, null, ATOM.light.bg]);
+
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+  await setViewport(1400, 1000);
+  await stop(run.child);
+}
+
 let exitCode = 0;
 try {
   await main();
@@ -6024,7 +6273,7 @@ try {
   failures.push(`aborted: ${(err as Error).message}`);
   process.stdout.write(`\n  ABORT ${(err as Error).stack ?? err}\n`);
   try {
-    process.stdout.write(`  header: ${JSON.stringify(await js<string>(`document.querySelector("header")?.innerText`))}\n`);
+    process.stdout.write(`  dock: ${JSON.stringify(await js<string>(`document.querySelector("[data-tool-dock]")?.innerText`))}\n`);
     await shot("abort");
   } catch {
     // no page

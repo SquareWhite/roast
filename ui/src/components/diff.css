@@ -1,58 +1,7 @@
 /* The diff view (DiffView.tsx). Fonts, wrapping and syntax colours come from
    `.code-view` in styles.css; this file adds the diff's file headers, rows,
-   gutters, the split layout, word highlights and the thread cards. Colours
-   from the approved mockup (Diff.dc.html). */
-
-.diff-review {
-  --diff-add-bg: #e8f3e9;
-  --diff-add-ln: #d2e9d6;
-  --diff-add-ink: #2f6b3a;
-  --diff-add-word: #b8dec0;
-  --diff-del-bg: #fbeae5;
-  --diff-del-ln: #f5d8cf;
-  --diff-del-ink: #a1452b;
-  --diff-del-word: #f5c9bc;
-  --diff-hunk-bg: #f1f4f8;
-  --diff-hunk-line: #e6ebf0;
-  --diff-hunk-ink: #5b6b7b;
-  --diff-filler-bg: #f6f3ef;
-  --diff-filler-line: rgb(35 32 28 / 0.05);
-  --diff-cards-bg: #fbfaf8;
-  --diff-thread: rgb(245 158 11 / 0.2);
-  --diff-focus: rgb(245 158 11 / 0.45);
-  --diff-pending: rgb(59 130 246 / 0.2);
-  --diff-resolved: rgb(120 113 104 / 0.12);
-  --diff-resolved-line: rgb(120 113 104 / 0.55);
-  --diff-cut: rgb(220 38 38 / 0.1);
-  --diff-cut-line: rgb(185 28 28 / 0.85);
-  --diff-cut-resolved-line: rgb(185 28 28 / 0.3);
-}
-@media (prefers-color-scheme: dark) {
-  .diff-review {
-    --diff-add-bg: rgb(63 185 80 / 0.12);
-    --diff-add-ln: rgb(63 185 80 / 0.2);
-    --diff-add-ink: #8fd19e;
-    --diff-add-word: rgb(63 185 80 / 0.34);
-    --diff-del-bg: rgb(248 81 73 / 0.11);
-    --diff-del-ln: rgb(248 81 73 / 0.18);
-    --diff-del-ink: #f0a08a;
-    --diff-del-word: rgb(248 81 73 / 0.32);
-    --diff-hunk-bg: rgb(127 186 214 / 0.08);
-    --diff-hunk-line: rgb(127 186 214 / 0.14);
-    --diff-hunk-ink: #9fb3c4;
-    --diff-filler-bg: #1b1a17;
-    --diff-filler-line: rgb(235 230 223 / 0.06);
-    --diff-cards-bg: #1c1b18;
-    --diff-thread: rgb(245 158 11 / 0.18);
-    --diff-focus: rgb(245 158 11 / 0.38);
-    --diff-pending: rgb(96 165 250 / 0.26);
-    --diff-resolved: rgb(200 190 178 / 0.1);
-    --diff-resolved-line: rgb(200 190 178 / 0.45);
-    --diff-cut: rgb(248 113 113 / 0.12);
-    --diff-cut-line: rgb(248 113 113 / 0.9);
-    --diff-cut-resolved-line: rgb(248 113 113 / 0.35);
-  }
-}
+   gutters, the split layout, word highlights and the thread cards. Its
+   colours (`--diff-*`) are theme tokens in styles.css. */
 
 /* A file: a sticky header, then its rows, full width (no card round it, so
    the header sticks to the stage's top). */

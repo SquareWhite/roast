@@ -185,7 +185,7 @@ export const PdfPage = memo(function PdfPage({ page, scale, pdf, tool, threads, 
       ref={wrapRef}
       data-page={page.n}
       data-tool={tool}
-      className={`roast-page relative shrink-0 bg-white shadow-[0_2px_10px_rgb(35_32_28/0.12)] ${marking ? "cursor-crosshair" : "cursor-text"}`}
+      className={`roast-page relative shrink-0 bg-white shadow-[0_2px_10px_rgb(40_44_52/0.12)] ${marking ? "cursor-crosshair" : "cursor-text"}`}
       // A finger scrolls the stage while you select text; drawing a mark takes it all (pinch zoom is the view's).
       style={{ width: page.w, height: page.h, touchAction: marking ? "none" : "pan-x pan-y", ["--total-scale-factor" as string]: scale }}
       onPointerDown={onPointerDown}

@@ -17,7 +17,7 @@ The page's own scripts run, so text a script writes can be commented on like any
 
 ## The dock
 
-The page fills the space under roast's header, edge to edge. roast's controls sit in one dark dock at the bottom, so nothing covers the page's own top bar; the pinned Threads panel starts 72 px down, below a usual nav.
+The page fills the tab, edge to edge (roast has no header). roast's controls sit in one dark dock at the bottom, Threads and Submit at its right end, so nothing covers the page's own top bar; the pinned Threads panel starts 72 px down, below a usual nav.
 
 - **Back, forward, reload** and the page's path, on the dock's left. Back and forward move the frame's own history (the bridge drives it through the browser's Navigation API, which also says when there's nothing to go back to; a browser without it goes back through `history`). In `roast url`, click the path to type another page (`/settings`, `settings?tab=2`, or the app's own address typed whole); anything on another host, port or scheme is refused.
 - **Tools**: select text (T), area (R), arrow (A), pen (P): the same keys, labels and icons as every other view's dock (docs/ui-layout.md, Tool keys). The colours and undo show while you draw.

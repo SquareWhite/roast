@@ -153,7 +153,7 @@ export function MarginCards({ kind, threads: given, spans, located, frame, left,
             style={{ top }}
           >
             {focused ? (
-              <div className="roast-hud-in overflow-hidden rounded-xl border border-highlight bg-card shadow-[0_0_0_3px_var(--highlight-glow),0_8px_22px_rgb(35_32_28/0.1)]">
+              <div className="roast-hud-in overflow-hidden rounded-xl border border-highlight bg-card shadow-[0_0_0_3px_var(--highlight-glow),0_8px_22px_rgb(40_44_52/0.1)]">
                 <ThreadCard
                   variant="popover"
                   kind={kind}

@@ -15,7 +15,7 @@ import { useEffect, useRef, type ComponentProps } from "react";
 import { cn } from "@/lib/utils.ts";
 
 export const popoverSurface =
-  "rounded-lg border border-border bg-popover text-popover-foreground shadow-[0_12px_32px_-8px_rgb(40_30_20/0.22),0_2px_6px_rgb(40_30_20/0.08)] outline-none dark:shadow-[0_12px_32px_-8px_rgb(0_0_0/0.6),0_2px_6px_rgb(0_0_0/0.3)]";
+  "rounded-lg border border-border bg-popover text-popover-foreground shadow-popover outline-none";
 
 const motion =
   "animate-in fade-in-0 zoom-in-[0.97] duration-150 ease-out data-[side=bottom]:slide-in-from-top-1 data-[side=top]:slide-in-from-bottom-1 data-[state=closed]:pointer-events-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.97] data-[state=closed]:duration-100 data-[state=closed]:fill-mode-forwards";

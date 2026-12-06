@@ -11,9 +11,10 @@
 // A figure draws no text in a `[data-block]` element (labels come from CSS),
 // so the doc's text model stays exact.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { imageSource } from "../lib/imageSource.ts";
 import { renderMermaid, type MermaidResult } from "../lib/mermaid.ts";
+import { useDarkTheme } from "../lib/theme.ts";
 
 interface ImageFigureProps {
   src: string;
@@ -84,17 +85,6 @@ export function ImageFigure({ src, alt, title, width, height, startLine, endLine
   );
 }
 
-const darkQuery = () => window.matchMedia("(prefers-color-scheme: dark)");
-const subscribeDark = (fn: () => void) => {
-  const q = darkQuery();
-  q.addEventListener("change", fn);
-  return () => q.removeEventListener("change", fn);
-};
-/** True while the system is in dark mode; follows changes. */
-function usePrefersDark(): boolean {
-  return useSyncExternalStore(subscribeDark, () => darkQuery().matches);
-}
-
 interface MermaidBlockProps {
   source: string;
   startLine: number;
@@ -105,12 +95,13 @@ interface MermaidBlockProps {
 
 /**
  * A ```mermaid fence drawn as a diagram. The runtime loads on the first
- * diagram (a separate chunk); the theme follows light and dark. A render
+ * diagram (a separate chunk); the theme follows the tab's, live. A render
  * error shows the code with a short note. "Source" shows the code under the
  * diagram, where text selections comment on its lines like any fence.
  */
 export function MermaidBlock({ source, startLine, endLine, children }: MermaidBlockProps): ReactNode {
-  const dark = usePrefersDark();
+  // The tab's theme (the dock's button, or the system's): a switch draws the diagram again in its colours.
+  const dark = useDarkTheme();
   const [result, setResult] = useState<MermaidResult | null>(null);
   const [showSource, setShowSource] = useState(false);
   const holder = useRef<HTMLDivElement>(null);

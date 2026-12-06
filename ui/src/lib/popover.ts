@@ -37,7 +37,7 @@ const MIN_HEIGHT = 160;
 
 /**
  * Places a popover by `anchor` (viewport pixels) inside `bounds` (the visible
- * part of the viewport: under the sticky header, inside the side gutters).
+ * part of the viewport: the stage, inside its gutters).
  * `scrollX`/`scrollY` turn the result into page coordinates.
  */
 export function placePopover(anchor: Box, bounds: Box, scrollX: number, scrollY: number): PopoverPlace {

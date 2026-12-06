@@ -48,11 +48,11 @@ import {
 } from "../../lib/pdfView.ts";
 import { useMedia } from "../../lib/popover.ts";
 import { boundsToRect, containsPoint } from "../../lib/rect.ts";
-import { toStage } from "../../lib/stage.ts";
+import { dockRoom, toStage } from "../../lib/stage.ts";
 import { isTypingTarget, PDF_TOOLS, toolKey, type PdfTool } from "../../lib/toolKeys.ts";
 import { layerText, offsetOf, rangeFor, textInRect } from "../../lib/textLayer.ts";
 import { CommentBox } from "../CommentBox.tsx";
-import { DockButton, FloatingPanel, HudPill, HudSlot, ZoomDock, dockItem, hudButton, type ZoomPreset } from "../hud/index.ts";
+import { DockButton, FloatingPanel, HudPill, HudSlot, ToolDock, ZoomDock, dockItem, hudButton, type ZoomPreset } from "../hud/index.ts";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "../marks/history.ts";
 import { strokeAt } from "../marks/hit.ts";
 import { marksBounds } from "../marks/render.ts";
@@ -831,21 +831,8 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     if (!s || !el) return null;
     const b = s.getBoundingClientRect();
     const r = el.getBoundingClientRect();
-    return { top: b.top + 8 - r.top, bottom: b.top + s.clientHeight - (phone ? 140 : 84) - r.top };
+    return { top: b.top + 8 - r.top, bottom: b.top + s.clientHeight - dockRoom() - 8 - r.top };
   };
-
-  // The zoom dock rises above the tool dock when the two would meet (a narrow
-  // stage, the Threads panel pinned, a phone's dock on two rows): by how much
-  // its slot's bottom (where it sits unlifted) runs past the tool dock's top.
-  const [lift, setLift] = useState(0);
-  useLayoutEffect(() => {
-    const tools = document.querySelector('[data-hud-slot="bottom-center"] [role="toolbar"]')?.getBoundingClientRect();
-    const zoomDock = document.querySelector("[data-zoom-dock]")?.getBoundingClientRect();
-    const slot = document.querySelector('[data-hud-slot="bottom-right"]')?.getBoundingClientRect();
-    let next = 0;
-    if (tools && zoomDock && slot && tools.right + 8 > zoomDock.left && zoomDock.right + 8 > tools.left) next = Math.max(0, Math.ceil(slot.bottom - (tools.top - 10)));
-    if (Math.abs(next - lift) > 1) setLift(next);
-  });
 
   /** A page's margin pins: each thread at its anchor's top, stacked so none overlap. */
   const pagePins = (page: PageBox) => {
@@ -865,6 +852,10 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
           <FileText className="size-4.5" />
         </span>
         <p className="max-w-[48ch] text-sm text-destructive">{error}</p>
+        {/* No tools without pages; Threads and Submit stay in reach. */}
+        <HudSlot at="bottom-center">
+          <ToolDock label="Review" />
+        </HudSlot>
       </div>
     );
   }
@@ -904,7 +895,6 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
       {doc && (
         <>
           <HudSlot at="bottom-right">
-            <div style={{ marginBottom: lift }}>
             <ZoomDock
               zoom={zoom}
               onZoomIn={() => zoomTo(zoomStep(zoom, 1))}
@@ -915,7 +905,6 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
               preset={preset}
               onPreset={(id) => choosePreset(id as PdfPreset)}
             />
-            </div>
           </HudSlot>
           <HudSlot at="top-left">
             <FloatingPanel title="Pages" open={showThumbs} onOpenChange={setThumbsOpen} className="w-[112px]">
@@ -975,7 +964,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
                       data-state={t.state}
                       aria-label={`Thread ${no}${resolved ? ", resolved" : ""}`}
                       className={cn(
-                        "absolute z-[6] flex size-6 items-center justify-center rounded-full bg-highlight text-[12px] font-bold text-white tabular-nums shadow-[0_1px_3px_rgb(0_0_0/0.2)] outline-none transition-[opacity,box-shadow] hover:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/45",
+                        "absolute z-[6] flex size-6 items-center justify-center rounded-full bg-highlight text-[12px] font-bold text-highlight-foreground tabular-nums shadow-[0_1px_3px_rgb(0_0_0/0.2)] outline-none transition-[opacity,box-shadow] hover:opacity-100 focus-visible:ring-[3px] focus-visible:ring-ring/45",
                         resolved && t.id !== focusId && "opacity-45",
                         t.id === focusId && "ring-2 ring-highlight ring-offset-2 ring-offset-pdf-backdrop",
                       )}

@@ -87,7 +87,7 @@ function goToHeading(fragment: string): void {
   const id = resolveFragment(decoded, headings.map((h) => h.id));
   const target = id === null ? undefined : headings.find((h) => h.id === id);
   if (!target) return;
-  // The doc scrolls in the stage, under the header: the heading goes 12 px under the stage's top.
+  // The doc scrolls in the stage (the whole viewport): the heading goes 12 px under the stage's top.
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   scrollStageBy(target.getBoundingClientRect().top - stageBox().top - 12, !still);
   const url = new URL(window.location.href);

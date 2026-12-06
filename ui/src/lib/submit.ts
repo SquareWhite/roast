@@ -1,4 +1,4 @@
-// The Submit button in the tab's header. Pure, so tests can check it.
+// The Submit button at the right end of the tool dock. Pure, so tests can check it.
 //
 // The button always reads "Submit"; the hint beside it says what Submit will
 // do (send N drafts, or finish the review). After the review finishes, the

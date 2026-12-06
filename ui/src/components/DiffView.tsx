@@ -430,9 +430,6 @@ function DiffDock({ phone, current, count, onStep, layout, onLayout, wrap, onWra
       <DockButton label="Next open thread" keys="N" onClick={() => ui.step(1)} disabled={ui.openCount === 0}>
         <NextThreadIcon />
       </DockButton>
-      <DockButton label="Comment on the whole change" onClick={ui.writeWhole}>
-        <MessageSquarePlus />
-      </DockButton>
     </ToolDock>
   );
 }

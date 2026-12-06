@@ -167,6 +167,11 @@ test("mermaid runs strict, its theme follows the mode, and a diagram can't write
   const dark = mermaidConfig(true);
   assert.equal(light.securityLevel, "strict");
   assert.equal(light.startOnLoad, false);
-  assert.deepEqual([light.theme, dark.theme], ["default", "dark"]);
+  // Mermaid's base theme in roast's colours: Atom One Light and Atom One Dark.
+  assert.deepEqual([light.theme, dark.theme], ["base", "base"]);
+  assert.equal(light.themeVariables?.darkMode, false);
+  assert.equal(dark.themeVariables?.darkMode, true);
+  assert.deepEqual([light.themeVariables?.primaryBorderColor, dark.themeVariables?.primaryBorderColor], ["#4078f2", "#61afef"]);
+  assert.deepEqual([light.themeVariables?.textColor, dark.themeVariables?.textColor], ["#383a42", "#abb2bf"]);
   for (const key of ["securityLevel", "themeCSS", "dompurifyConfig", "fontFamily"]) assert.ok(light.secure?.includes(key), key);
 });

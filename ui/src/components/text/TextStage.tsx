@@ -22,7 +22,6 @@
 // in as `children`; this lays it out and floats the rest round it.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { MessageSquarePlus } from "lucide-react";
 import type { FileKind } from "../../../../src/shared/fileKinds.ts";
 import type { Thread } from "../../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
@@ -38,7 +37,6 @@ import { DockButton, DockSeparator, DockTools, HudSlot, ToolDock, type DockTool 
 import { dockTools } from "../hud/tools.tsx";
 import type { Located } from "../../lib/locate.ts";
 import type { ThreadActions } from "../threads/ThreadCard.tsx";
-import { useThreadsUi } from "../threads/ThreadsUi.tsx";
 import { Contents } from "./Contents.tsx";
 import { MarginCards, type MarginNoting } from "./MarginCards.tsx";
 
@@ -78,8 +76,6 @@ export interface TextStageProps {
   onCards: (ids: ReadonlySet<string> | null) => void;
   /** A cut just made, with cards on: its card asks for the note (App shows no popover then). */
   noting?: MarginNoting | null;
-  /** "Comment on the …". */
-  wholeLabel: string;
   /** After the dock's own controls (an HTML file's Rendered/Source switch). */
   dockExtra?: ReactNode;
   /** The article App draws the file in. */
@@ -203,7 +199,7 @@ export function TextStage(props: TextStageProps) {
       if (s && !s.isCollapsed) return;
       const target = e.target instanceof Element ? e.target : null;
       const stage = stageScroller();
-      if (!target || !stage?.contains(target)) return; // the HUD, the header, a menu: not the stage
+      if (!target || !stage?.contains(target)) return; // the HUD, a menu: not the stage
       if (target.closest(STAGE_KEEPS)) return;
       const card = document.querySelector<HTMLElement>("[data-margin-card][data-focused]");
       if (!card || [...card.querySelectorAll("textarea")].some((t) => t.value.trim() !== "")) return; // a reply being written
@@ -262,7 +258,7 @@ export function TextStage(props: TextStageProps) {
       )}
 
       <HudSlot at="bottom-center">
-        <TextDock tools={tools} tool={tool} onTool={onTool} wholeLabel={props.wholeLabel} source={onDocView ? source : undefined} onSource={onDocView && ((on) => onDocView(on ? "source" : "rendered"))}>
+        <TextDock tools={tools} tool={tool} onTool={onTool} source={onDocView ? source : undefined} onSource={onDocView && ((on) => onDocView(on ? "source" : "rendered"))}>
           {props.dockExtra}
         </TextDock>
       </HudSlot>
@@ -270,16 +266,12 @@ export function TextStage(props: TextStageProps) {
   );
 }
 
-/** The text views' dock: the tools, a comment on the whole file, a doc's Source switch. */
-function TextDock({ tools, tool, onTool, wholeLabel, source, onSource, children }: { tools: DockTool<TextTool>[]; tool: TextTool; onTool: (t: TextTool) => void; wholeLabel: string; source?: boolean; onSource?: (on: boolean) => void; children?: ReactNode }) {
-  const ui = useThreadsUi();
+/** The text views' dock: the tools, a doc's Source switch (then App's Comment, theme, Threads and Submit). */
+function TextDock({ tools, tool, onTool, source, onSource, children }: { tools: DockTool<TextTool>[]; tool: TextTool; onTool: (t: TextTool) => void; source?: boolean; onSource?: (on: boolean) => void; children?: ReactNode }) {
   return (
     <ToolDock label="Review tools" data-text-dock>
       <DockTools value={tool} onChange={onTool} tools={tools} label="Tool" />
-      <DockSeparator />
-      <DockButton label={`Comment on the ${wholeLabel}`} onClick={ui.writeWhole}>
-        <MessageSquarePlus />
-      </DockButton>
+      {onSource && <DockSeparator />}
       {onSource && (
         <DockButton label={source ? "Show the rendered doc" : "Show the markdown source"} text active={source} data-doc-source onClick={() => onSource(!source)}>
           Source

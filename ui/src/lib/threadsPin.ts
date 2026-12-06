@@ -1,5 +1,5 @@
 // Whether the Threads component is pinned as a side panel (wide screens), or
-// drops down from the header's Threads button. Remembered per viewer in
+// drops down from the dock's Threads button. Remembered per viewer in
 // localStorage (per port, as the tab's other settings); every storage call
 // is wrapped, so a private window or full storage just forgets it. Pinned
 // by default. Written for roast.

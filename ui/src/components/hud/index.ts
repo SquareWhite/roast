@@ -4,6 +4,7 @@
 export { HudSlot, Stage, STAGE_HEIGHT, type HudArea, type StageProps } from "./Stage.tsx";
 export {
   DockButton,
+  DockEnd,
   DockSegments,
   DockSeparator,
   DockSwatches,

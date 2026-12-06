@@ -66,13 +66,13 @@ const SETTLE_MS = 1200;
 const SETTLE_MAX_MS = 8000;
 
 const HIGHLIGHT_CSS = `
-::highlight(roast-thread) { background-color: rgb(245 158 11 / 0.3); }
-::highlight(roast-focus) { background-color: rgb(245 158 11 / 0.55); }
-::highlight(roast-pending) { background-color: rgb(59 130 246 / 0.3); }
-::highlight(roast-resolved) { background-color: rgb(120 113 104 / 0.14); text-decoration: underline dotted rgb(120 113 104 / 0.6); }
-::highlight(roast-cut) { background-color: rgb(220 38 38 / 0.12); text-decoration-line: line-through; text-decoration-color: rgb(185 28 28 / 0.9); text-decoration-thickness: 2px; }
-::highlight(roast-cut-focus) { background-color: rgb(220 38 38 / 0.26); text-decoration-line: line-through; text-decoration-color: rgb(185 28 28 / 1); text-decoration-thickness: 2px; }
-::highlight(roast-cut-resolved) { background-color: rgb(120 113 104 / 0.08); text-decoration-line: line-through; text-decoration-color: rgb(185 28 28 / 0.35); }
+::highlight(roast-thread) { background-color: rgb(229 192 123 / 0.4); }
+::highlight(roast-focus) { background-color: rgb(229 192 123 / 0.7); }
+::highlight(roast-pending) { background-color: rgb(64 120 242 / 0.3); }
+::highlight(roast-resolved) { background-color: rgb(105 108 119 / 0.14); text-decoration: underline dotted rgb(105 108 119 / 0.6); }
+::highlight(roast-cut) { background-color: rgb(228 86 73 / 0.14); text-decoration-line: line-through; text-decoration-color: rgb(189 71 61 / 0.9); text-decoration-thickness: 2px; }
+::highlight(roast-cut-focus) { background-color: rgb(228 86 73 / 0.28); text-decoration-line: line-through; text-decoration-color: rgb(189 71 61 / 1); text-decoration-thickness: 2px; }
+::highlight(roast-cut-resolved) { background-color: rgb(105 108 119 / 0.08); text-decoration-line: line-through; text-decoration-color: rgb(189 71 61 / 0.35); }
 `;
 
 if (window.parent !== window && parents.length > 0 && !win.__roastBridgeRunning) {
@@ -458,7 +458,7 @@ function start(): void {
       ctx.restore();
       ctx.setLineDash(focused ? [] : [5, 4]);
       ctx.lineWidth = focused ? 2.5 : 1.5;
-      ctx.strokeStyle = faint ? "rgb(143 135 125)" : "#d97706";
+      ctx.strokeStyle = faint ? "rgb(105 108 119)" : "#c18401";
       ctx.strokeRect(b.x - 1, b.y - 1, b.w + 2, b.h + 2);
       ctx.restore();
     }

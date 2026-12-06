@@ -1,5 +1,5 @@
-// The stage: the box under the header that shows the reviewed file, edge to
-// edge (components/hud/Stage.tsx). The page itself never scrolls: a kind
+// The stage: the box that shows the reviewed file, the whole viewport, edge
+// to edge (components/hud/Stage.tsx). The page itself never scrolls: a kind
 // that scrolls (markdown, code, a diff, PDF pages) scrolls inside the stage,
 // and a kind that fills it (a web page) doesn't scroll at all.
 //
@@ -59,6 +59,20 @@ export function stageBox(): ViewBox {
   if (!s) return { top: 0, left: 0, right: document.documentElement.clientWidth, bottom: window.innerHeight };
   const r = s.getBoundingClientRect();
   return { top: r.top, left: r.left, right: r.left + s.clientWidth, bottom: r.top + s.clientHeight };
+}
+
+/**
+ * How far up from the stage's bottom the tool dock's top is (CSS pixels): the
+ * room a comment box or a scrolled-to passage keeps clear at the bottom. The
+ * dock grows when it wraps (a phone), so this measures it. 76 without a dock.
+ */
+export function dockRoom(): number {
+  const frame = scroller?.parentElement;
+  const dock = frame?.querySelector('[data-hud-slot="bottom-center"] [data-tool-dock]');
+  if (!frame || !dock) return 76;
+  const d = dock.getBoundingClientRect();
+  if (d.height === 0) return 76;
+  return Math.max(0, Math.round(frame.getBoundingClientRect().bottom - d.top));
 }
 
 /** Scrolls the stage (the window, without one) by `dy` pixels. */
