@@ -4,7 +4,7 @@ import type { StateResponse } from "../src/shared/api.ts";
 import type { Anchor, Thread } from "../src/shared/types.ts";
 import { buildDocModel } from "../ui/src/lib/docModel.ts";
 import { reanchor } from "../ui/src/lib/anchor.ts";
-import { figureTitle, figureWhere, findFigures, isWholeFigureAnchor, nearestFigure, offsetAtLine, reanchorFigures, threadsOnFigures, wholeFigureAnchor } from "../ui/src/lib/figures.ts";
+import { figureSpot, figureTitle, figureWhere, findFigures, isFigureSpot, isWholeFigureAnchor, keptFigure, nearestFigure, offsetAtLine, reanchorFigures, threadsOnFigures, wholeFigureAnchor } from "../ui/src/lib/figures.ts";
 import { retargetQueued } from "../ui/src/lib/queue.ts";
 import { reattach } from "../ui/src/lib/reattach.ts";
 
@@ -151,4 +151,48 @@ test("a comment on the whole figure: no rect, its lines and figure; labelled, fo
   // Lines pushed down: it follows its figure, and still has no rect.
   const patches = reanchorFigures(["Intro", "", DOC].join("\n"), [thread("c_0001", whole)]);
   assert.deepEqual(patches, [{ id: "c_0001", anchor: { ...whole, startLine: 5, endLine: 5 } }]);
+});
+
+test("the open figure, kept across a reload: the same one, else (all drawn) the nearest of its kind, else none", () => {
+  const figures = findFigures(DOC);
+  // Kept: what it is and its lines, nothing of the page (no element, no alt text).
+  const spot = figureSpot({ ...figures[4]!, el: {}, alt: "Kiln layout" } as never);
+  assert.deepEqual(spot, { kind: "image", src: "diagrams/kiln.svg", startLine: 18, endLine: 18 });
+  assert.deepEqual(figureSpot({ kind: "diagram", src: "x", startLine: 5, endLine: 8 }), { kind: "diagram", startLine: 5, endLine: 8 });
+  // Read back from storage: a spot, or junk.
+  assert.equal(isFigureSpot(JSON.parse(JSON.stringify(spot)) as unknown), true);
+  assert.equal(isFigureSpot({ kind: "diagram", startLine: 5, endLine: 8 }), true);
+  for (const junk of [null, "figure", { kind: "image", startLine: 3, endLine: 3 }, { kind: "video", startLine: 1, endLine: 1 }, { kind: "diagram", startLine: 0, endLine: 2 }, { kind: "diagram", startLine: 5, endLine: 4 }]) {
+    assert.equal(isFigureSpot(junk), false, JSON.stringify(junk));
+  }
+  // The same figure, by kind, src and lines (two images share a src: the right one).
+  assert.equal(keptFigure(figures, spot, false), 4);
+  assert.equal(keptFigure(figures, { kind: "diagram", startLine: 5, endLine: 8 }, false), 1);
+  // Lines moved (the file changed): not yet while a diagram may still draw; then the nearest of its kind.
+  const moved = { kind: "image" as const, src: "shelf.png", startLine: 20, endLine: 20 };
+  assert.equal(keptFigure(figures, moved, false), -1);
+  assert.equal(keptFigure(figures, moved, true), 3);
+  // Gone: none, and the doc stays as it is.
+  assert.equal(keptFigure(figures, { kind: "image", src: "gone.png", startLine: 3, endLine: 3 }, true), -1);
+  assert.equal(keptFigure(findFigures("# No diagrams\n"), { kind: "diagram", startLine: 5, endLine: 8 }, true), -1);
+});
+
+test("the open figure is kept per file in the tab's sessionStorage, and cleared on close", async () => {
+  const data = new Map<string, string>();
+  const g = globalThis as Record<string, unknown>;
+  const had = { window: g.window, location: g.location };
+  g.window = { sessionStorage: { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => void data.set(k, v) } };
+  g.location = { host: "127.0.0.1:41234" };
+  try {
+    const { readView, saveView } = await import("../ui/src/lib/viewStore.ts");
+    const spot = figureSpot({ kind: "diagram", startLine: 5, endLine: 8 });
+    saveView("figure", spot, "/work/a.md");
+    assert.deepEqual(readView("figure", "/work/a.md"), spot);
+    assert.equal(readView("figure", "/work/b.md"), null, "another file's review opens its doc");
+    saveView("figure", null, "/work/a.md");
+    assert.equal(isFigureSpot(readView("figure", "/work/a.md")), false, "closed: a reload opens the doc");
+  } finally {
+    g.window = had.window;
+    g.location = had.location;
+  }
 });

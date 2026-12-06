@@ -213,6 +213,32 @@ export function figureWhere(anchor: Anchor): string {
   return `${lines} · ${what} · ${anchor.rect ? "marked area" : `whole ${anchor.figure?.kind === "image" ? "image" : "diagram"}`}`;
 }
 
+// ---- the open figure, kept across a reload of the tab (App.tsx, in viewStore.ts) ----
+
+/** What's kept of the figure open in the enlarged view: what it is and its lines, nothing of the page. */
+export function figureSpot(f: FigureSpot): FigureSpot {
+  return f.kind === "image" ? { kind: "image", src: f.src ?? "", startLine: f.startLine, endLine: f.endLine } : { kind: "diagram", startLine: f.startLine, endLine: f.endLine };
+}
+
+/** True when a value read back from storage is a figure spot. */
+export function isFigureSpot(v: unknown): v is FigureSpot {
+  if (!v || typeof v !== "object") return false;
+  const s = v as Record<string, unknown>;
+  const lines = Number.isInteger(s.startLine) && Number.isInteger(s.endLine) && (s.startLine as number) >= 1 && (s.endLine as number) >= (s.startLine as number);
+  return lines && (s.kind === "diagram" || (s.kind === "image" && typeof s.src === "string" && s.src !== ""));
+}
+
+/**
+ * The figure to open again after a reload: the one with the same kind, src
+ * and lines; once every figure has drawn (`settled`), else the nearest of its
+ * kind (`nearestFigure`, as a thread finds its figure). -1: none (yet).
+ */
+export function keptFigure(figures: readonly FigureSpot[], kept: FigureSpot, settled: boolean): number {
+  const exact = figures.findIndex((f) => f.kind === kept.kind && (f.kind === "diagram" || f.src === kept.src) && f.startLine === kept.startLine && f.endLine === kept.endLine);
+  if (exact >= 0 || !settled) return exact;
+  return nearestFigure(figures, wholeFigureAnchor(kept));
+}
+
 /** A figure's title in the enlarged view: "kiln.svg" or "Diagram". */
 export function figureTitle(f: FigureSpot): string {
   if (f.kind === "diagram") return "Diagram";

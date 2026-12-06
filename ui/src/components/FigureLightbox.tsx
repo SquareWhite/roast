@@ -8,8 +8,10 @@
 // canvas is the image review's (image/ImageView.tsx), given the figure: it
 // opens fitted to the screen (enlarged up to 3x), and zooms, pans and marks
 // as an image review does, its docks over the figure. The tool dock ends with
-// Comment (on the whole figure, no marks: its box opens atop the figure's
-// threads), and the header offers Clear resolved for this figure's threads.
+// Comment (on the whole figure, no marks), as does the list of the figure's
+// threads ("Comment on the whole image", the Threads panel's dashed row): the
+// box opens at the foot of that list, in the row's place. The header offers
+// Clear resolved for this figure's threads.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -24,6 +26,7 @@ import { CommentBox } from "./CommentBox.tsx";
 import { DockEnd, DockLabel, DockSeparator, dockItem } from "./hud/index.ts";
 import { ImageView } from "./image/ImageView.tsx";
 import { ClearResolved, ThreadCard, type ThreadActions } from "./threads/ThreadCard.tsx";
+import { CommentWholeButton } from "./threads/Threads.tsx";
 import { Kbd } from "./ui/kbd.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 import { Tip } from "./ui/tooltip.tsx";
@@ -159,7 +162,6 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
           {threads.filter((t) => t.state === "open").length} open · {threads.filter((t) => t.state !== "open").length} resolved
         </span>
       </div>
-      {writeBox}
       {sorted.length === 0 ? (
         !writing && <div className="flex flex-col items-center gap-2 rounded-lg px-4 py-6 text-center">
           <span className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -171,6 +173,11 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
         sorted.map((t) => (
           <ThreadCard key={t.id} kind="markdown" t={t} span={{ start: 0, end: 1 }} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} />
         ))
+      )}
+      {writeBox || (
+        <CommentWholeButton data-figure-list-comment onClick={() => setWriting(true)}>
+          Comment on the whole {noun}
+        </CommentWholeButton>
       )}
     </div>
   );

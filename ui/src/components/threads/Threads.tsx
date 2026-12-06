@@ -12,7 +12,7 @@
 // ../ui.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Check, ChevronRight, FileDiff, MessageSquarePlus, MessagesSquare, PanelRight, PencilLine, Unlink } from "lucide-react";
 import { isClearable } from "../../../../src/shared/api.ts";
 import type { FileKind } from "../../../../src/shared/fileKinds.ts";
@@ -61,6 +61,15 @@ export interface ThreadsProps {
 /** "whole file", "whole review", "whole app". */
 export function wholeLabel(kind: FileKind | undefined): string {
   return kind === "diff" ? "whole review" : kind === "url" ? "whole app" : "whole file";
+}
+
+/** The dashed "Comment on the whole file" row at the foot of a threads list (the figure viewer's list has one too). */
+export function CommentWholeButton({ className, children, ...props }: ComponentProps<"button">) {
+  return (
+    <Button variant="outline" className={cn("mt-1 h-9 w-full justify-start rounded-xl border-dashed bg-transparent px-3 font-normal shadow-none", className)} {...props}>
+      <MessageSquarePlus /> {children}
+    </Button>
+  );
 }
 
 /** What to do to make a first thread, by kind. */
@@ -272,9 +281,7 @@ export function Threads(props: ThreadsProps) {
           />
         </div>
       ) : (
-        <Button variant="outline" onClick={() => setWriting(true)} className="mt-1 h-9 w-full justify-start rounded-xl border-dashed bg-transparent px-3 font-normal shadow-none">
-          <MessageSquarePlus /> Comment on the {wholeLabel(kind)}
-        </Button>
+        <CommentWholeButton onClick={() => setWriting(true)}>Comment on the {wholeLabel(kind)}</CommentWholeButton>
       )}
     </div>
   );

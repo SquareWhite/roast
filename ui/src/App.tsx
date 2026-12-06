@@ -46,7 +46,8 @@ import { AnchoredPopover } from "./components/ui/popover.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
 import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
-import { isFigureAnchor, isWholeFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { figureSpot, isFigureAnchor, isFigureSpot, isWholeFigureAnchor, keptFigure, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { readView, saveView } from "./lib/viewStore.ts";
 import { buildCodeModel } from "./lib/codeModel.ts";
 import { MARKDOWN_SOURCE } from "./lib/highlight.ts";
 import { anchorFromSource, sourceSpan } from "./lib/sourceMap.ts";
@@ -63,6 +64,10 @@ import { loadTextZoom, onContentZoom, saveTextZoom, TEXT_ZOOM_DEFAULT, textZoomS
 
 // Loaded on first use: most docs have no figure to open.
 const FigureLightbox = lazy(() => import("./components/FigureLightbox.tsx").then((m) => ({ default: m.FigureLightbox })));
+/** The figure open in the lightbox, kept per file in sessionStorage (lib/viewStore.ts): a reload opens it again. */
+const FIGURE_VIEW = "figure";
+/** Longest wait after a reload for the kept figure's diagrams to draw before the nearest one (or none) will do. */
+const FIGURE_BACK_MS = 8000;
 
 interface PendingSelection {
   anchor: Anchor;
@@ -578,8 +583,56 @@ export function App() {
     setPop(null);
     setThreadsOpen(false);
     setFigure(f);
+    saveView(FIGURE_VIEW, figureSpot(f), r.file);
     return true;
   };
+  const closeFigure = () => {
+    setFigure(null);
+    saveView(FIGURE_VIEW, null, r.file);
+  };
+
+  // The figure open when the tab reloaded opens again (kept per file in viewStore.ts): the one with
+  // the same lines, else the nearest of its kind once every diagram has drawn. None: the doc, as it was.
+  const figureBackFor = useRef<string | null>(null);
+  const figureBackReady = markdown && !sourceModel && !!r.model && !!r.file;
+  useEffect(() => {
+    const root = docRef.current;
+    const file = r.file;
+    if (!root || !figureBackReady || !file || figureBackFor.current === file) return;
+    figureBackFor.current = file;
+    const kept = readView(FIGURE_VIEW, file);
+    if (!isFigureSpot(kept)) return;
+    let frame = 0;
+    const started = performance.now();
+    const tryOpen = () => {
+      frame = 0;
+      const figures = readFigures(root);
+      const late = performance.now() - started > FIGURE_BACK_MS;
+      const settled = late || !root.querySelector(".doc-figure-diagram[data-loading]");
+      const i = keptFigure(figures, kept, settled);
+      if (i >= 0 && openFigure(figures[i]!.el)) return stop();
+      if (settled) {
+        saveView(FIGURE_VIEW, null, file);
+        stop();
+      }
+    };
+    const later = () => {
+      if (!frame) frame = requestAnimationFrame(tryOpen);
+    };
+    // Diagrams draw late (the mermaid runtime loads first); the timer gives up on one that never does.
+    const mo = new MutationObserver(later);
+    mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-figure-kind", "data-loading"] });
+    const timer = window.setTimeout(later, FIGURE_BACK_MS + 50);
+    function stop() {
+      mo.disconnect();
+      window.clearTimeout(timer);
+      cancelAnimationFrame(frame);
+    }
+    tryOpen();
+    return stop;
+    // Once per file, when its rendered doc is there (a newer version of it, cached then fetched, doesn't start
+    // again: the watch carries on); `openFigure` only sets state.
+  }, [figureBackReady, r.file]);
 
   /** A figure thread picked in the list: its figure opens, with the thread focused. */
   const openFigureOf = (id: string) => {
@@ -1084,7 +1137,7 @@ export function App() {
           <FigureLightbox
             figure={shownFigure.value}
             open={shownFigure.open}
-            onClose={() => setFigure(null)}
+            onClose={closeFigure}
             loaded={r.loaded}
             threads={figureThreads}
             focusId={focusId}

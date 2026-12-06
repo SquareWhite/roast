@@ -5350,8 +5350,14 @@ async function figureWhole(): Promise<void> {
     await js<string>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"] [data-figure-comment]')?.getAttribute("aria-label") ?? ""`),
     "Comment on the whole image",
   );
+  equal(
+    "the figure's list ends with the same, as the Threads panel's dashed row (no threads yet)",
+    await js<string>(`document.querySelector("[data-figure-threads-list] [data-figure-list-comment]")?.textContent.trim() ?? ""`),
+    "Comment on the whole image",
+  );
   await clickSelector("[data-figure-lightbox] [data-figure-comment]");
   await waitFor("the box for the whole image", () => js<boolean>(`document.activeElement?.closest("[data-figure-write]") !== null && document.activeElement?.tagName === "TEXTAREA"`));
+  check("the box takes the list's row's place", await js<boolean>(`!document.querySelector("[data-figure-list-comment]") && !!document.querySelector("[data-figure-threads-list] [data-figure-write]")`));
   await type("The whole plan reads too dark.");
   await pressEnter();
   const whole = await waitFor("the whole-image thread stored", () => pagedThreads(file).find((t) => t.messages[0]?.text === "The whole plan reads too dark."));
@@ -5370,13 +5376,35 @@ async function figureWhole(): Promise<void> {
   await clickAt(card.x, card.y);
   await waitFor("the figure open again", () => js<boolean>(`!!document.querySelector('[data-figure-lightbox][data-state="open"] [data-page="1"] img[data-render]')?.complete`));
   await waitFor("…with the thread unfolded beside it", () => js<boolean>(`document.querySelector('[data-figure-threads-list] article[data-thread="${whole.id}"]')?.hasAttribute("data-expanded") ?? false`));
+  check("with threads, the list still ends with Comment on the whole image", await js<boolean>(`!!document.querySelector("[data-figure-threads-list] [data-figure-list-comment]")`));
+  await settle();
+
+  // A reload keeps the figure open; closed, a reload opens the doc.
+  await cdp.send("Page.reload");
+  await waitFor("the image open again after a reload", () => js<boolean>(`!!document.querySelector('[data-figure-lightbox][data-state="open"] [data-page="1"] img[data-render]')?.complete`));
+  equal("…the same figure", await js<string>(`document.querySelector("[data-figure-lightbox] h2")?.textContent ?? ""`), "kiln.png");
   await settle();
   await closeFigure();
+  await cdp.send("Page.reload");
+  await waitText("the doc after a reload", "A plan for the shared studio kiln");
+  await waitFor("the image drawn", () => js<boolean>(`!!document.querySelector('[data-figure-kind="image"]')`));
+  await settle();
+  check("closed before the reload: no figure open after it", await js<boolean>(`!document.querySelector("[data-figure-lightbox]")`));
 
   // The diagram: its Comment, then ⌘↵ in the box: the text goes as a draft, then the round.
   await openFigure("diagram");
   equal("the diagram's Comment says so", await js<string>(`document.querySelector("[data-figure-lightbox] [data-figure-comment]")?.getAttribute("aria-label") ?? ""`), "Comment on the whole diagram");
-  await clickSelector("[data-figure-lightbox] [data-figure-comment]");
+
+  // A reload with a diagram open: it opens again once mermaid has drawn it.
+  await cdp.send("Page.reload");
+  await waitFor("the diagram open again after a reload", () => js<boolean>(`!!document.querySelector('[data-figure-lightbox][data-state="open"] [data-page="1"] img[data-render]')?.complete`));
+  equal("…the diagram", await js<string>(`document.querySelector("[data-figure-lightbox] h2")?.textContent ?? ""`), "Diagram");
+  await settle();
+
+  // The list's row this time: the same box as the dock's Comment.
+  equal("the diagram's list row says so", await js<string>(`document.querySelector("[data-figure-list-comment]")?.textContent.trim() ?? ""`), "Comment on the whole diagram");
+  await clickSelector("[data-figure-list-comment]");
+  await waitFor("the box for the whole diagram", () => js<boolean>(`document.activeElement?.closest("[data-figure-write]") !== null && document.activeElement?.tagName === "TEXTAREA"`));
   await type("Split this into two diagrams.");
   await pressSubmitKeys();
   const out = await ended(run, "⌘↵ in the lightbox's comment box");
