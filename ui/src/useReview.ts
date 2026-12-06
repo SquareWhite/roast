@@ -10,6 +10,7 @@ import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
 import { POLL_MS, startHealthPoll, watchHealth, type HealthResult, type WorkerLike } from "./lib/healthPoll.ts";
 import { submitNow } from "./lib/submit.ts";
 import { tabStore } from "./lib/tabStore.ts";
+import { setViewFile } from "./lib/viewStore.ts";
 import type { PagePatch } from "./lib/web.ts";
 import {
   applyOps,
@@ -68,6 +69,8 @@ function healthSource(onResult: (r: HealthResult) => void) {
 export type Outcome = "submitted" | "finished" | null;
 
 export interface Review {
+  /** The reviewed file the tab shows (the absolute path `/api/health` reports), or null before any `roast` answered. */
+  file: string | null;
   loaded: StateResponse | null;
   model: DocModel | null;
   view: QueuedView | null;
@@ -110,6 +113,7 @@ export interface Review {
 export function useReview(): Review {
   /** The reviewed file (absolute path) the tab shows; its outbox and cache are the ones in use. */
   const pathRef = useRef<string | null>(tabs.current());
+  setViewFile(pathRef.current);
   const [loaded, setLoaded] = useState<StateResponse | null>(() => tabs.loadState(pathRef.current));
   const [online, setOnline] = useState<boolean | null>(null);
   const [queue, setQueueState] = useState<Op[]>(() => tabs.loadQueue(pathRef.current));
@@ -169,7 +173,8 @@ export function useReview(): Review {
     let s = await getState();
     const model = modelFor(s);
     const patches = (endedSession.current === s.session ? [] : await reattach(s, () => model)).filter((p) => {
-      const key = `${s.session}:${JSON.stringify(p)}`;
+      // Per version: live reload can bring the same patch back (a passage gone, back, gone again).
+      const key = `${s.session}:${s.version ?? ""}:${JSON.stringify(p)}`;
       if (sentPatches.current.has(key)) return false;
       sentPatches.current.add(key);
       return true;
@@ -206,6 +211,7 @@ export function useReview(): Review {
       // show that file, with its own outbox. The other file's queue waits in
       // storage for its own `roast`.
       pathRef.current = health.path;
+      setViewFile(health.path);
       tabs.setCurrent(health.path);
       const cached = tabs.loadState(health.path);
       loadedRef.current = cached;
@@ -343,6 +349,7 @@ export function useReview(): Review {
   const view = useMemo(() => (loaded ? applyOps(loaded.state, queue) : null), [loaded, queue]);
 
   return {
+    file: pathRef.current,
     loaded,
     model,
     view,

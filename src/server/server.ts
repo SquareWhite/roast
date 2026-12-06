@@ -89,6 +89,20 @@ export interface RoastServer {
   wake: Promise<WakeReason>;
   /** Stops accepting changes, e.g. on timeout. */
   stopChanges(): void;
+  /**
+   * Live reload: what's under review changed on disk (the caller checked it
+   * really did). `StateResponse.version` and `rev` go up, so the tab shows it.
+   * Nothing once the wait has ended.
+   */
+  contentChanged(): void;
+  /**
+   * Live reload of a diff review: the diff built again. `reattach` re-attaches
+   * the threads to it (as `roast diff` does when it starts); then the state is
+   * saved and `version` and `rev` go up. Nothing once the wait has ended.
+   */
+  updateDiff(next: DiffReviewOptions, reattach: (state: ReviewState) => void): void;
+  /** The diff the tab gets now (a diff review). */
+  getDiff(): DiffReviewOptions | undefined;
   /** Closes the server and every open connection. */
   close(): Promise<void>;
 }
@@ -160,6 +174,8 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
   // Pictures of marked areas: next to the reviewed file's state; a review with no file of its own (url, diff) next to its state file.
   const pictures = opts.url || opts.diff ? pictureHomeForState(opts.statePath) : pictureHomeForFile(opts.absPath);
   let rev = 1;
+  /** Live reload: StateResponse.version. */
+  let version = 1;
   let accepting = true;
   let resolveWake!: (reason: WakeReason) => void;
   const wake = new Promise<WakeReason>((resolve) => {
@@ -204,7 +220,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
   const originAllowed = (origin: string | undefined): boolean =>
     origin === undefined || origin === `http://127.0.0.1:${port()}` || origin === `http://localhost:${port()}`;
 
-  const diff = opts.diff;
+  let diff = opts.diff;
   /** The reviewed file's type (diffs: unused). */
   const fileType: FileType = opts.url ? { kind: "url" } : (fileTypeFor(opts.absPath) ?? { kind: "markdown" });
 
@@ -224,6 +240,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       const body: StateResponse = {
         session,
         rev,
+        version: String(version),
         displayPath: opts.displayPath,
         kind: "diff",
         text: "",
@@ -254,7 +271,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
           throw new HttpError(500, "can't read the reviewed file");
         }
       }
-      const body: StateResponse = { session, rev, displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
+      const body: StateResponse = { session, rev, version: String(version), displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
       const frame = opts.frame?.();
       if (frame) body.frame = frame;
       return sendJson(res, 200, body);
@@ -319,7 +336,8 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
         picture = decodePicture(rawPicture);
       }
       const { thread, question } = mutate(() => {
-        const check = diff ? (a: unknown) => validateDiffAnchor(a, diff.files) : undefined;
+        const files = diff?.files;
+        const check = files ? (a: unknown) => validateDiffAnchor(a, files) : undefined;
         const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check, field(body, "cut") ?? false);
         if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(pictures, made.thread.id, picture);
         return made;
@@ -426,6 +444,19 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     stopChanges: () => {
       accepting = false;
     },
+    contentChanged: () => {
+      if (!accepting) return;
+      version += 1;
+      rev += 1;
+    },
+    updateDiff: (next, reattach) => {
+      if (!accepting || !diff) return;
+      reattach(state);
+      diff = next;
+      version += 1;
+      changed();
+    },
+    getDiff: () => diff,
     close: () =>
       new Promise<void>((resolve) => {
         if (!server.listening) return resolve();

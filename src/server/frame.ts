@@ -49,6 +49,8 @@ export interface FrameServerOptions {
   bridgeJs: () => string;
   /** File mode: serve files under this folder (a real path). */
   root?: string;
+  /** File mode: called with each file served (live reload watches them). */
+  onServe?: (file: string) => void;
   /** Proxy mode: the app, e.g. http://localhost:3000. Loopback, http only. */
   target?: URL;
 }
@@ -284,6 +286,7 @@ export function createFrameServer(opts: FrameServerOptions): FrameServer {
     } catch {
       return sendText(res, 404, "not found\n");
     }
+    opts.onServe?.(file);
     const type = contentTypeFor(file);
     const headers: Record<string, string | number> = { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" };
     if (isHtml(type)) {

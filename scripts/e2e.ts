@@ -17,6 +17,7 @@
 //                                       `shell` (no header: every view's dock and its Threads and Submit),
 //                                       `theme` (the theme button: System, Light, Dark; Atom One colours)
 //                                       `keys` (⌘↵ / Ctrl+Enter submits: the stage, a comment box, the web page's frame)
+//                                       `live` (live reload: edits while roast waits show in place, each kind; the scroll stays put)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -716,6 +717,7 @@ async function main(): Promise<void> {
     if (only.includes("shell")) await shellDocks();
     if (only.includes("theme")) await themeSwitch();
     if (only.includes("keys")) await submitKeys();
+    if (only.includes("live")) await liveReload();
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -1103,6 +1105,7 @@ ${NEXT_ROUND}`,
   await closesItself();
   await shellDocks();
   await themeSwitch();
+  await liveReload();
 
   step("13. Errors the user never sees");
   equal("no 4xx from the API", apiErrors, []);
@@ -6555,6 +6558,304 @@ async function themeSwitch(): Promise<void> {
   await cdp.send("Emulation.setEmulatedMedia", { features: [] });
   await setViewport(1400, 1000);
   await stop(run.child);
+}
+
+// ---------------------------------------------------------------- live reload and kept scroll
+
+/** A long markdown doc: `top` before sixty sections; section 31 says `words`. */
+const LIVE_MD = (top: string, words: string) =>
+  `# Live doc\n\n${top}${Array.from({ length: 60 }, (_, i) => `## Section ${i + 1}\n\nParagraph ${i + 1} about the lanterns${i + 1 === 31 ? `, ${words}` : ""}.\n`).join("\n")}`;
+/** `n` paragraphs to put on top of LIVE_MD: two lines each. */
+const INSERTED = (n: number) => Array.from({ length: n }, (_, i) => `Inserted paragraph ${i + 1}.\n\n`).join("");
+/** A long code file: `top` lines, then 150 numbered lines; line 120 says `words`. */
+const LIVE_TS = (top: string[], words: string) =>
+  [...top, ...Array.from({ length: 150 }, (_, i) => `export const line${i + 1} = ${i + 1};${i + 1 === 120 ? ` // ${words}` : ""}`)].join("\n") + "\n";
+const LIVE_HTML = (words: string) => `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Live page</title><link rel="stylesheet" href="live.css"></head>
+<body>
+${Array.from({ length: 80 }, (_, i) => `<p id="p${i + 1}">Line ${i + 1} of the page${i + 1 === 50 ? `, ${words}` : ""}.</p>`).join("\n")}
+</body>
+</html>
+`;
+const LIVE_CSS = (rgb: string) => `p { color: rgb(${rgb}); margin: 12px 24px; font: 18px/1.6 system-ui, sans-serif; }\n`;
+const LIVE_PDF = (draft: string) => [1, 2, 3, 4].map((n) => pdfText(72, 700, 22, `Page ${n}, ${draft}`));
+
+/** Where the element `expr` finds is, from the stage's top (CSS pixels). */
+const stageTopOf = (expr: string) =>
+  js<number | null>(`(() => { const el = ${expr}; const s = document.querySelector("[data-stage]"); if (!el || !s) return null; return Math.round(el.getBoundingClientRect().top - s.getBoundingClientRect().top); })()`);
+/** Scrolls the stage so the element `expr` finds is `y` pixels below its top. */
+const putAt = (expr: string, y: number) =>
+  js(`(() => { const el = ${expr}; const s = document.querySelector("[data-stage]"); s.scrollBy(0, el.getBoundingClientRect().top - s.getBoundingClientRect().top - ${y}); })()`);
+const within = (a: number | null, b: number | null, by = 4) => a !== null && b !== null && Math.abs(a - b) <= by;
+
+/**
+ * Live reload: the agent edits what's under review while `roast` waits (say
+ * the user asked for a change in chat) and the open tab shows it in place, no
+ * reload, for each kind; and after a Submit, on the next `roast`. The scroll
+ * stays on the same content, also over a reload of the tab. A comment being
+ * typed survives an update.
+ */
+async function liveReload(): Promise<void> {
+  step("17. Live reload: edits while roast waits show in place, each kind; the scroll stays on the same content");
+  const origin = () => js<number>(`performance.timeOrigin`);
+  if (!(await js<string>(`location.href`)).startsWith(`http://127.0.0.1:${reviewPort}/`)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+
+  // ---- markdown
+  const md = "live.md";
+  reviewFile = md;
+  fs.writeFileSync(path.join(workDir, md), LIVE_MD("", "first words"));
+  let run = await startRoast([], md);
+  await waitText("the long doc", "Paragraph 60 about the lanterns");
+  const h2 = (n: number) => `[...document.querySelectorAll("article.doc h2")].find((h) => h.textContent.trim() === "Section ${n}")`;
+  const mdHas = (w: string) => js<boolean>(`!!document.querySelector("article.doc")?.textContent.includes(${JSON.stringify(w)})`);
+  // A comment half typed, then the doc scrolled so Section 30 sits 120px down.
+  await selectPassage("Paragraph 33 about the lanterns");
+  await clickButton("Comment");
+  await type("Half typed");
+  await putAt(h2(30), 120);
+  await sleep(300);
+  const mdBefore = await stageTopOf(h2(30));
+  const page = await origin();
+  fs.writeFileSync(path.join(workDir, md), LIVE_MD(INSERTED(8), "second words"));
+  await waitFor("markdown: the edit shows", () => mdHas("second words")).catch(() => null);
+  check("markdown: the edit shows in place", await mdHas("second words"));
+  equal("markdown: no page reload", await origin(), page);
+  const mdAfter = await stageTopOf(h2(30));
+  check("markdown: Section 30 stays where it was", within(mdAfter, mdBefore), { before: mdBefore, after: mdAfter });
+  equal("markdown: the comment being typed is still there", await js<string | null>(`document.querySelector("[data-comment-popover] textarea")?.value ?? null`), "Half typed");
+  await clickButton("Add draft");
+  await waitFor("the half-typed comment stored", async () => storedOf(md).threads.length === 1 && (await queuedCount()) === 0).catch(() => null);
+  // Two title lines, sixteen inserted, then four a section: paragraph 33 is on line 2 + 16 + 32 * 4 + 3.
+  equal("markdown: its line is the new version's", storedOf(md).threads[0]?.anchor?.startLine, 149);
+  await putAt(h2(30), 120);
+  await sleep(400);
+  await cdp.send("Page.reload", {});
+  await waitText("the doc after a reload", "Paragraph 60 about the lanterns");
+  await sleep(500);
+  const mdReloaded = await stageTopOf(h2(30));
+  check("markdown: a reload of the tab keeps Section 30 where it was", within(mdReloaded, 120), mdReloaded);
+  // After Submit the agent edits, then runs roast again: the same tab shows the new version.
+  const reloaded = await origin();
+  await clickButton("Submit");
+  await ended(run, "Submit of the live doc");
+  fs.writeFileSync(path.join(workDir, md), LIVE_MD(INSERTED(12), "third words"));
+  run = await startRoast([], md);
+  await waitFor("markdown: the next round's version", () => mdHas("third words")).catch(() => null);
+  check("markdown: the next round shows the agent's edit", await mdHas("third words"));
+  equal("markdown: still no page reload", await origin(), reloaded);
+  const mdNext = await stageTopOf(h2(30));
+  check("markdown: …and Section 30 still where it was", within(mdNext, 120), mdNext);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // ---- code and plain text
+  const ts = "live.ts";
+  reviewFile = ts;
+  fs.writeFileSync(path.join(workDir, ts), LIVE_TS([], "first words"));
+  run = await startRoast([], ts);
+  const row = (needle: string) => `[...document.querySelectorAll(".code-view [data-row]")].find((r) => r.textContent.includes(${JSON.stringify(needle)}))`;
+  const hasRow = (needle: string) => js<boolean>(`!!${row(needle)}`);
+  await waitFor("the code file", () => hasRow("line150 = 150"));
+  await putAt(row("line80 = 80;"), 200);
+  await sleep(400);
+  const codeBefore = await stageTopOf(row("line80 = 80;"));
+  fs.writeFileSync(path.join(workDir, ts), LIVE_TS(["// six", "// new", "// lines", "// on", "// the", "// top"], "second words"));
+  await waitFor("code: the edit shows", () => hasRow("second words")).catch(() => null);
+  check("code: the edit shows in place", await hasRow("second words"));
+  equal("code: no page reload", await origin(), reloaded);
+  const codeAfter = await stageTopOf(row("line80 = 80;"));
+  check("code: line 80 stays where it was", within(codeAfter, codeBefore), { before: codeBefore, after: codeAfter });
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  const txt = "live.txt";
+  reviewFile = txt;
+  fs.writeFileSync(path.join(workDir, txt), "first line\nsecond line\n");
+  run = await startRoast([], txt);
+  await waitFor("the text file", () => hasRow("second line"));
+  fs.writeFileSync(path.join(workDir, txt), "first line\nsecond line, edited\n");
+  await waitFor("text: the edit shows", () => hasRow("second line, edited")).catch(() => null);
+  check("text: the edit shows in place", await hasRow("second line, edited"));
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // ---- HTML: rendered (its stylesheet too) and source
+  const html = "live.html";
+  reviewFile = html;
+  fs.writeFileSync(path.join(workDir, html), LIVE_HTML("first words"));
+  fs.writeFileSync(path.join(workDir, "live.css"), LIVE_CSS("1, 2, 3"));
+  run = await startRoast([], html);
+  const frameWords = (w: string) => frameJs<boolean>(`document.body.textContent.includes(${JSON.stringify(w)})`).catch(() => false);
+  const frameY = () => frameJs<number>(`Math.round(scrollY)`).catch(() => null);
+  await waitFor("the page in its frame", async () => (await framePath()) === "/live.html");
+  await waitFor("its text", () => frameWords("Line 80 of the page"));
+  await frameJs(`scrollTo(0, 900)`);
+  await sleep(400);
+  fs.writeFileSync(path.join(workDir, html), LIVE_HTML("second words"));
+  await waitFor("html: the edit shows", () => frameWords("second words")).catch(() => null);
+  check("html: the edit shows in the rendered page", await frameWords("second words"));
+  equal("html: no page reload of the tab", await origin(), reloaded);
+  await waitFor("html: the scroll back", async () => within(await frameY(), 900, 2), 3000).catch(() => null);
+  const y1 = await frameY();
+  check("html: the page keeps its scroll", within(y1, 900, 2), y1);
+  await cdp.send("Page.reload", {});
+  await waitFor("html: the page after a reload of the tab", () => frameWords("second words"));
+  await waitFor("html: its scroll back", async () => within(await frameY(), 900, 2), 4000).catch(() => null);
+  const y2 = await frameY();
+  check("html: a reload of the tab keeps the page's scroll", within(y2, 900, 2), y2);
+  const tabAfterReload = await origin();
+  const colour = () => frameJs<string>(`getComputedStyle(document.getElementById("p1")).color`).catch(() => "");
+  equal("html: the stylesheet's colour", await colour(), "rgb(1, 2, 3)");
+  fs.writeFileSync(path.join(workDir, "live.css"), LIVE_CSS("4, 5, 6"));
+  await waitFor("html: the stylesheet's edit shows", async () => (await colour()) === "rgb(4, 5, 6)").catch(() => null);
+  equal("html: an edit to its stylesheet shows", await colour(), "rgb(4, 5, 6)");
+  equal("html: still the same tab", await origin(), tabAfterReload);
+  // A comment being typed on the page holds the reload until it's sent or dropped.
+  await frameJs(`scrollTo(0, 0)`);
+  await selectInFrame("Line 3 of the page");
+  await clickButton("Comment");
+  await type("Half typed on the page");
+  fs.writeFileSync(path.join(workDir, html), LIVE_HTML("third words"));
+  await sleep(1500);
+  equal("html: the comment being typed is still there", await js<string | null>(`document.querySelector("[data-comment-popover] textarea")?.value ?? null`), "Half typed on the page");
+  await clickButton("Add draft");
+  await waitFor("html: the held edit shows once the comment is sent", () => frameWords("third words")).catch(() => null);
+  check("html: the held edit shows once the comment is sent", await frameWords("third words"));
+  await clickLabelled("Source", '[data-html-view] [data-view="source"]');
+  await waitFor("html: the source", () => hasRow("third words")).catch(() => null);
+  fs.writeFileSync(path.join(workDir, html), LIVE_HTML("fourth words"));
+  await waitFor("html source: the edit shows", () => hasRow("fourth words")).catch(() => null);
+  check("html source: the edit shows in place", await hasRow("fourth words"));
+  await clickLabelled("Rendered", '[data-html-view] [data-view="rendered"]');
+  await waitFor("html: rendered again", () => frameWords("fourth words")).catch(() => null);
+  check("html: rendered again, the latest version", await frameWords("fourth words"));
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // ---- PDF
+  const pdf = "live.pdf";
+  reviewFile = pdf;
+  fs.writeFileSync(path.join(workDir, pdf), makePdf(LIVE_PDF("first draft")));
+  run = await startRoast([], pdf);
+  const pdfHas = (w: string) => js<boolean>(`[...document.querySelectorAll(".roast-page .textLayer[data-ready]")].some((l) => l.textContent.includes(${JSON.stringify(w)}))`);
+  await waitFor("the PDF's text", () => pdfHas("Page 1, first draft"), 20000);
+  const page3 = `document.querySelector('[data-page="3"]')`;
+  await putAt(page3, 60);
+  await sleep(400);
+  const pdfBefore = await stageTopOf(page3);
+  const pdfTab = await origin();
+  fs.writeFileSync(path.join(workDir, pdf), makePdf(LIVE_PDF("second draft")));
+  await waitFor("pdf: the edit shows", () => pdfHas("Page 3, second draft"), 20000).catch(() => null);
+  check("pdf: the new version shows in place", await pdfHas("Page 3, second draft"));
+  equal("pdf: no page reload", await origin(), pdfTab);
+  const pdfAfter = await stageTopOf(page3);
+  check("pdf: page 3 stays where it was", within(pdfAfter, pdfBefore), { before: pdfBefore, after: pdfAfter });
+  // Zoomed in, then the tab reloaded: the same zoom, the same page at the top.
+  const pdfZoom = () => js<string>(`document.querySelector("[data-zoom]")?.dataset.zoom ?? ""`);
+  await pressKey("+", "Equal");
+  await sleep(500);
+  await putAt(page3, 60);
+  await sleep(400);
+  const zoomBefore = await pdfZoom();
+  await cdp.send("Page.reload", {});
+  await waitFor("pdf: the pages after a reload", () => pdfHas("Page 3, second draft"), 20000);
+  await sleep(800);
+  equal("pdf: a reload of the tab keeps the zoom", await pdfZoom(), zoomBefore);
+  const pdfReloaded = await stageTopOf(page3);
+  check("pdf: …and page 3 where it was", within(pdfReloaded, 60), pdfReloaded);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // ---- image
+  const png = "live.png";
+  reviewFile = png;
+  fs.writeFileSync(path.join(workDir, png), makePng(40, 30, () => [200, 20, 20]));
+  run = await startRoast([], png);
+  const imgSrc = () => js<string>(`document.querySelector("[data-image-view] img[data-render]")?.src ?? ""`);
+  const imgView = () => js<string>(`document.querySelector('[data-image-view] [data-page="1"]')?.style.cssText ?? ""`);
+  await waitFor("the image", async () => (await imgSrc()) !== "");
+  await pressKey("+", "Equal");
+  await pressKey("+", "Equal");
+  await sleep(700);
+  const viewBefore = await imgView();
+  const imgTab = await origin();
+  const srcBefore = await imgSrc();
+  fs.writeFileSync(path.join(workDir, png), makePng(40, 30, () => [20, 20, 200]));
+  await waitFor("image: the new picture", async () => (await imgSrc()) !== srcBefore).catch(() => null);
+  check("image: the new picture loads in place", (await imgSrc()) !== srcBefore);
+  equal("image: no page reload", await origin(), imgTab);
+  await sleep(400);
+  equal("image: the zoom and pan stay", await imgView(), viewBefore);
+  await cdp.send("Page.reload", {});
+  await waitFor("image: the picture after a reload", async () => (await imgSrc()) !== "");
+  await sleep(500);
+  equal("image: a reload of the tab keeps the zoom and pan", await imgView(), viewBefore);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // ---- roast diff: the working tree
+  const repo = tempDir("roast-e2e-live-repo-");
+  fs.writeFileSync(path.join(repo, "a.ts"), "export const a = 1;\n");
+  gitIn(repo, "init", "-q", "-b", "main");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "initial");
+  fs.writeFileSync(path.join(repo, "a.ts"), "export const a = 1; // change one\n");
+  const home = workDir;
+  workDir = repo;
+  reviewFile = "diff/main~uncommitted";
+  run = await startRoast(["--uncommitted"], "diff");
+  const diffHas = (w: string) => js<boolean>(`[...document.querySelectorAll("section[data-diff-path]")].some((s) => s.textContent.includes(${JSON.stringify(w)}))`);
+  await waitFor("the diff", () => diffHas("change one"));
+  const diffTab = await origin();
+  fs.writeFileSync(path.join(repo, "a.ts"), "export const a = 1; // change two\n");
+  fs.writeFileSync(path.join(repo, "b.ts"), "export const b = 2;\n");
+  await waitFor("diff: the edit shows", async () => (await diffHas("change two")) && (await diffHas("export const b"))).catch(() => null);
+  check("diff: an edit to a changed file shows", await diffHas("change two"));
+  check("diff: a new file shows", await diffHas("export const b"));
+  equal("diff: no page reload", await origin(), diffTab);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  workDir = home;
+
+  // ---- roast url: nothing watched (an app reloads itself); the next roast shows the app as it is now, scroll kept
+  const appPort = await freePort();
+  let words = "app first words";
+  const sockets = new Set<net.Socket>();
+  const app = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><body>${Array.from({ length: 80 }, (_, i) => `<p style="margin:16px">App line ${i + 1}${i === 40 ? `, ${words}` : ""}</p>`).join("")}</body></html>`);
+  });
+  app.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+  });
+  await new Promise<void>((r) => app.listen(appPort, "127.0.0.1", () => r()));
+  cleanups.push(
+    () =>
+      new Promise<void>((r) => {
+        for (const s of sockets) s.destroy();
+        app.close(() => r());
+      }),
+  );
+  run = await startRoast([`http://127.0.0.1:${appPort}/`], "url");
+  await waitFor("the app in its frame", () => frameWords("app first words"));
+  const urlTab = await origin();
+  await frameJs(`scrollTo(0, 700)`);
+  await sleep(400);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  words = "app second words";
+  run = await startRoast([`http://127.0.0.1:${appPort}/`], "url");
+  await waitFor("url: the next roast shows the app as it is", () => frameWords("app second words")).catch(() => null);
+  check("url: the next roast shows the app as it is", await frameWords("app second words"));
+  equal("url: no page reload", await origin(), urlTab);
+  await waitFor("url: the scroll back", async () => within(await frameY(), 700, 2), 3000).catch(() => null);
+  const appY = await frameY();
+  check("url: the app keeps its scroll", within(appY, 700, 2), appY);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
 }
 
 let exitCode = 0;

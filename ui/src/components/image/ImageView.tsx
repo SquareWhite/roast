@@ -39,6 +39,8 @@ import { useLinger } from "../../lib/linger.ts";
 import { useMedia } from "../../lib/popover.ts";
 import { boundsToRect, containsPoint } from "../../lib/rect.ts";
 import { dockRoom, stageMoved } from "../../lib/stage.ts";
+import { contentKey } from "../../lib/fileModel.ts";
+import { readView, saveView, viewFile } from "../../lib/viewStore.ts";
 import { isImeCompositionKey } from "../../lib/submitKey.ts";
 import { IMAGE_TOOLS, isTypingTarget, toolKey, type ImageTool } from "../../lib/toolKeys.ts";
 import {
@@ -55,6 +57,7 @@ import {
   handKey,
   isMacPlatform,
   stepScale,
+  toImage,
   wheelAction,
   wheelTravel,
   wheelZoomFactor,
@@ -114,6 +117,23 @@ interface Picture {
   w: number;
   h: number;
   background?: string;
+}
+
+/** Under what viewStore keeps an image's zoom and pan. */
+const IMAGE_VIEW = "image-view";
+
+/** An image's zoom and pan as kept: the mode, the scale, and the image point at the middle of the view (shares of its size). */
+interface KeptView {
+  mode: "fit" | "actual" | null;
+  scale: number;
+  cx: number;
+  cy: number;
+}
+
+function isKeptView(v: unknown): v is KeptView {
+  if (typeof v !== "object" || v === null) return false;
+  const k = v as Record<string, unknown>;
+  return (k.mode === "fit" || k.mode === "actual" || k.mode === null) && typeof k.scale === "number" && k.scale > 0 && typeof k.cx === "number" && typeof k.cy === "number";
 }
 
 /** How near a mark's line (CSS pixels) a press grabs it. */
@@ -189,14 +209,15 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
   const [error, setError] = useState<string | null>(null);
   const pic: Picture | null = figure ?? file;
 
-  // The file, again for every session: a new `roast` may bring a new version.
+  // The file, again for every version: a new `roast`, or an edit while it waits (live reload).
+  const fileKey = contentKey(loaded);
   useEffect(() => {
     if (figure) return;
     let alive = true;
     setError(null);
-    const session = loaded.session;
+    const key = fileKey;
     (async (): Promise<Picture> => {
-      const res = await fetch(`/api/file?session=${encodeURIComponent(session)}`, { cache: "no-store" });
+      const res = await fetch(`/api/file?v=${encodeURIComponent(key)}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`couldn't load the image (${res.status})`);
       const url = URL.createObjectURL(await res.blob());
       const img = new Image();
@@ -207,7 +228,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
         URL.revokeObjectURL(url);
         throw new Error("couldn't decode the image");
       }
-      return { key: session, url, img, w: img.naturalWidth, h: img.naturalHeight };
+      return { key, url, img, w: img.naturalWidth, h: img.naturalHeight };
     })().then(
       (p) => {
         if (alive) setFile(p);
@@ -218,7 +239,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     return () => {
       alive = false;
     };
-  }, [loaded.session, figure]);
+  }, [fileKey, figure]);
 
   // The picture's own size, for the header.
   const picW = pic?.w ?? 0;
@@ -324,15 +345,42 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
 
   useEffect(() => () => cancelAnimationFrame(anim.current), []);
 
-  // A new picture opens at Fit; a resize (the window, the pinned panel) refits at Fit and keeps the view within the limits otherwise.
+  // The zoom and pan as kept (the file's, not a figure's): a new version of the picture (live reload), the
+  // next `roast` and a reload of the tab show the same part of it at the same zoom.
+  const keptRef = useRef<KeptView | null>(null);
+  useEffect(() => {
+    const g = geo.current;
+    if (figure || !view || !g) return;
+    const c = centreOf(g.box, g.m);
+    const at = toImage(view, c.x, c.y);
+    const kept: KeptView = { mode, scale: view.scale, cx: at.x / g.image.width, cy: at.y / g.image.height };
+    keptRef.current = kept;
+    const timer = window.setTimeout(() => saveView(IMAGE_VIEW, kept), 150);
+    return () => window.clearTimeout(timer);
+  }, [view, mode, figure]);
+
+  // A new picture opens at Fit, or (the file again) where it was; a resize (the window, the pinned panel) refits at Fit and keeps the view within the limits otherwise.
   const picKey = pic?.key ?? null;
   const lastKey = useRef<string | null>(null);
+  /** The file the last picture was of: another file's review on this port starts from what was kept for it. */
+  const lastFile = useRef<string | null>(null);
   useLayoutEffect(() => {
     if (!geo.current) return;
     const g = geo.current;
     stopJump();
     if (lastKey.current !== picKey || !viewRef.current) {
+      const first = lastKey.current === null || lastFile.current !== viewFile();
       lastKey.current = picKey;
+      lastFile.current = viewFile();
+      const stored = first && !figure ? readView(IMAGE_VIEW) : null;
+      const kept = figure ? null : first ? (isKeptView(stored) ? stored : null) : keptRef.current;
+      if (kept && kept.mode !== "fit") {
+        const lim = zoomLimits(fitScale(g.image, g.box, g.m, most));
+        const scale = Math.min(lim.max, Math.max(lim.min, kept.scale));
+        setMode(kept.mode);
+        commit(centreOn({ x: 0, y: 0, scale }, kept.cx * g.image.width, kept.cy * g.image.height, g.image, g.box, g.m, lim));
+        return;
+      }
       setMode("fit");
       commit(fitView(g.image, g.box, g.m, most));
       return;

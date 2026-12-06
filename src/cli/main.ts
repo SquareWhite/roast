@@ -36,7 +36,9 @@ import { repoRootOf } from "../server/asset.ts";
 import { createFrameServer, frameRootFor, listenFrame, type FrameServer } from "../server/frame.ts";
 import type { ReviewState } from "../shared/types.ts";
 import { findRunningServer, listenForFile } from "../server/port.ts";
-import { createRoastServer, type DiffReviewOptions, type WakeReason } from "../server/server.ts";
+import { createRoastServer, type DiffReviewOptions, type RoastServer, type WakeReason } from "../server/server.ts";
+import { watchReviewedFile, type LiveFile } from "../server/live.ts";
+import { watchTree, type TreeWatch } from "../diff/live.ts";
 import { resolveUiDir } from "../server/static.ts";
 import { closeTileIfReview, forgetTile, inAzulejo, openTile, readTile, tileShowsReview, writeTile } from "./azulejo.ts";
 import { findStateFiles, readStates, stateFilesIn, type LoadedState } from "../store/find.ts";
@@ -256,9 +258,15 @@ async function reviewDiff(argv: string[]): Promise<string> {
     reattachThreads(state.threads, snapshot.files);
     keepOutOfGit(diffStateDir(root));
 
-    const diff: DiffReviewOptions = { label: diffLabel(state.diff), files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
+    const label = diffLabel(state.diff);
+    const diff: DiffReviewOptions = { label, files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
+    // Live reload: the same comparison, built again from the tree as it is now.
+    const rebuild = async (): Promise<DiffReviewOptions> => {
+      const next = await buildDiff(resolved);
+      return { label, files: next.files, readSides: (file) => readSides(next, file) };
+    };
     const subject = diffSubject(diffReviewName(state.diff), diffCommand(resolved.target), shownDir(diffStateDir(root)));
-    return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff });
+    return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff, liveDiff: { root, rebuild } });
   } catch (err) {
     if (err instanceof DiffArgError || err instanceof GitError) throw new CliError(err.message);
     throw err;
@@ -340,6 +348,8 @@ interface ReviewRun {
   subject: Subject;
   timeoutMs: number;
   diff?: DiffReviewOptions;
+  /** A diff review: its repository, and how to build its diff again (live reload). */
+  liveDiff?: { root: string; rebuild: () => Promise<DiffReviewOptions> };
   /** A rendered page: the frame server serves files under `root` (an HTML file), or proxies to `target` (`roast url`); the frame opens on `path`. */
   frame?: { root: string; path: string } | { target: URL; path: string };
 }
@@ -360,14 +370,14 @@ function readBridge(): string {
  * tab's first state must already say where the page is. Its pages may be
  * framed only by roast's tab, whose port `parents` reads once it's known.
  */
-async function startFrame(run: ReviewRun, roastPort: () => number): Promise<{ frame: FrameServer; info: FrameInfo } | null> {
+async function startFrame(run: ReviewRun, roastPort: () => number, onServe: (file: string) => void): Promise<{ frame: FrameServer; info: FrameInfo } | null> {
   const spec = run.frame;
   if (!spec) return null;
   const bridge = readBridge();
   const frame = createFrameServer({
     parents: () => [`http://127.0.0.1:${roastPort()}`, `http://localhost:${roastPort()}`],
     bridgeJs: () => bridge,
-    ...("root" in spec ? { root: spec.root } : { target: spec.target }),
+    ...("root" in spec ? { root: spec.root, onServe } : { target: spec.target }),
   });
   let port: number;
   try {
@@ -399,7 +409,9 @@ async function waitForReview(run: ReviewRun): Promise<string> {
   let browserTimer: NodeJS.Timeout | undefined;
   let opening: Promise<void> | undefined;
   let roastPort = 0;
-  const framed = await startFrame(run, () => roastPort);
+  /** Live reload: the reviewed file's watcher (an HTML file's also watches what its frame served). */
+  let live: LiveFile | null = null;
+  const framed = await startFrame(run, () => roastPort, (file) => live?.served(file));
   const app = createRoastServer({
     absPath: key,
     displayPath,
@@ -428,6 +440,10 @@ async function waitForReview(run: ReviewRun): Promise<string> {
   }
   roastPort = listened.port;
   saveState(statePath, state);
+  // Live reload: an edit made while roast waits shows in the open tab. A `roast url` app reloads itself.
+  let tree: TreeWatch | null = null;
+  if (run.liveDiff) tree = watchDiff(app, run.liveDiff);
+  else if (!run.state.url) live = watchReviewedFile(key, () => app.contentChanged());
 
   // A localhost app: the tab goes on localhost too, so the framed app is same-site and keeps its cookies.
   const tabHost = framed?.info.origin.startsWith("http://localhost:") ? "localhost" : "127.0.0.1";
@@ -451,6 +467,8 @@ async function waitForReview(run: ReviewRun): Promise<string> {
   });
   waiting = false;
   if (browserTimer) clearTimeout(browserTimer);
+  live?.close();
+  tree?.close();
   app.stopChanges();
   if (outcome.kind !== "timeout") await delay(FLUSH_MS); // let the tab's response go out first
   await app.close();
@@ -476,6 +494,21 @@ async function waitForReview(run: ReviewRun): Promise<string> {
     case "timeout":
       return formatTimeout(subject);
   }
+}
+
+/** Live reload of a diff review: when the tree moves, build the diff again; a different diff goes to the tab, its threads re-attached. */
+function watchDiff(app: RoastServer, live: NonNullable<ReviewRun["liveDiff"]>): TreeWatch {
+  return watchTree(live.root, async () => {
+    let next: DiffReviewOptions;
+    try {
+      next = await live.rebuild();
+    } catch {
+      return; // git couldn't say (a rebase midway?): the next change tries again
+    }
+    const now = app.getDiff();
+    if (!now || JSON.stringify(now.files) === JSON.stringify(next.files)) return;
+    app.updateDiff(next, (state) => reattachThreads(state.threads, next.files));
+  });
 }
 
 /** The server key for a state file (see `ReviewRun.key`) and how to name its review. */

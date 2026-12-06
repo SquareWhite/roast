@@ -61,7 +61,11 @@ Next: reply to each thread with `roast reply <id> "..."`, add `--resolve` when y
 
 ## When the agent edits
 
-A comment on code usually asks for a change to exactly those lines, so after a round most anchors no longer match. The next `roast diff` builds the diff again and re-attaches each thread, in the server, before it serves the tab:
+A comment on code usually asks for a change to exactly those lines, so after a round most anchors no longer match. The next `roast diff` builds the diff again and re-attaches each thread, in the server, before it serves the tab.
+
+**Live reload:** while `roast diff` waits, roast watches the working tree (one recursive watcher on macOS and Windows, events under `node_modules`, `.roast` and most of `.git` dropped; a poll every 2 s elsewhere). When `git status` and the changed files' signatures say something moved, it builds the same comparison again; a different diff goes to the open tab in place, its threads re-attached as below, and you stay on the same file and line.
+
+The re-attach:
 
 1. **Still there:** same file (following a rename), same side, same line numbers, and the lines and two lines of context on each side read the same. The thread stays.
 2. **Moved:** the exact lines appear once elsewhere on the same side of the same file, or more than once but only one place has matching context. The thread moves there.

@@ -10,11 +10,13 @@
 // roast covers the page's top bar. Written for roast; the popovers are the
 // PDF view's (pdf/PdfView).
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { StateResponse } from "../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import { BRIDGE_TAG, isFromBridge, type Box, type PageAnchor, type ToBridge } from "../bridge/protocol.ts";
 import { canCut } from "../lib/cut.ts";
+import { contentKey } from "../lib/fileModel.ts";
+import { readView, saveView } from "../lib/viewStore.ts";
 import { useLinger } from "../lib/linger.ts";
 import { toStage } from "../lib/stage.ts";
 import { toolKey, WEB_TOOLS, type WebTool } from "../lib/toolKeys.ts";
@@ -70,6 +72,25 @@ interface Pending {
 /** Popover width, to keep it inside the frame. */
 const POP_W = 330;
 
+/** Under what viewStore keeps each page's scroll (by its path on the frame server). */
+const SCROLL_VIEW = "web-scroll";
+type Scrolls = Record<string, { x: number; y: number }>;
+
+function keptScrolls(): Scrolls {
+  const v = readView(SCROLL_VIEW);
+  return typeof v === "object" && v !== null ? (v as Scrolls) : {};
+}
+
+function keepPageScroll(url: string, x: number, y: number): void {
+  const all = keptScrolls();
+  if (x === 0 && y === 0) delete all[url];
+  else all[url] = { x, y };
+  // Only the last few pages: an app has many.
+  const keys = Object.keys(all);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 20))) delete all[k];
+  saveView(SCROLL_VIEW, all);
+}
+
 export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onCut, onMoveMarks, onPatches, offline, lead }: WebViewProps) {
   const frame = loaded.frame;
   const origin = frame?.origin ?? "";
@@ -103,9 +124,23 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
     [origin],
   );
 
-  // The frame's first page: where it was (a new session reloads it there), else where the review starts.
-  const src = useMemo(() => (frame ? origin + (pathRef.current ?? frame.path) : null), [frame?.origin, frame?.path, loaded.session]);
-  useEffect(() => setReady(false), [src]);
+  // The frame loads again for a new session (its port may change) and a new version of the page (live reload:
+  // the HTML file or a file it loaded changed), on the page it was on, else where the review starts. Not while
+  // a comment is being written on the page: then once it's sent or dropped.
+  const writing = pending !== null && (pending.writing || pending.area);
+  const wantKey = contentKey(loaded);
+  const [framed, setFramed] = useState(() => ({ key: wantKey, src: frame ? origin + frame.path : null }));
+  useEffect(() => {
+    if (writing || framed.key === wantKey) return;
+    setFramed({ key: wantKey, src: frame ? origin + (pathRef.current ?? frame.path) : null });
+  }, [writing, wantKey, framed.key, frame, origin]);
+  const src = framed.src;
+  /** The frame was loaded again: its first page gets its scroll back. */
+  const restoreNext = useRef(true);
+  useEffect(() => {
+    setReady(false);
+    restoreNext.current = true;
+  }, [framed.key]);
 
   const sendThreads = useCallback(() => post({ type: "threads", threads: bridgeThreads(threadsRef.current), focusId }), [post, focusId]);
   useEffect(() => {
@@ -169,7 +204,16 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
             setReady(true);
             setLoads((n) => n + 1);
             setHistory(null); // until the page says (a browser without the Navigation API never does)
+            // Loaded again by roast (live reload, the next `roast`, a reload of the tab): back to where it was.
+            // Opened any other way (a link, the address box): it starts where it starts.
+            const kept = restoreNext.current ? keptScrolls()[m.url] : undefined;
+            restoreNext.current = false;
+            if (kept) post({ type: "scroll-to", x: kept.x, y: kept.y });
+            else if (m.scroll) keepPageScroll(m.url, m.scroll.x, m.scroll.y);
           }
+          return;
+        case "scroll":
+          if (typeof m.url === "string" && Number.isFinite(m.x) && Number.isFinite(m.y)) keepPageScroll(m.url, m.x, m.y);
           return;
         case "history":
           setHistory({ back: m.back === true, forward: m.forward === true });
@@ -365,7 +409,7 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
       <div ref={boxRef} className="relative h-full">
         {src && (
           <iframe
-            key={loaded.session}
+            key={framed.key}
             ref={frameRef}
             src={src}
             title="The page under review"

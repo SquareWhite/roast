@@ -27,6 +27,7 @@ Ask the agent to write a doc, then say "roast it" (or "let me review spec.md"). 
 - Want a passage gone? Select it and click **Cut**: it shows struck through, and the agent deletes exactly that. A note on why is optional.
 - Tag **@agent** in a comment to ask a quick question: the answer shows up under it within a minute, and the file stays as it is.
 - On **Submit**, the agent replies under every comment and edits the file. The same tab picks up the new version, with each thread still on its passage.
+- **Live reload:** while roast waits, any edit to the file (the agent's, say after you asked for a change in chat, or your own) shows in the open tab within a second, with no reload. You stay on the same passage, and a comment you're typing stays open. Your place in each file is kept over a reload of the tab too.
 - Resolve the threads you're happy with. Submit with every thread resolved and the agent carries on with its task.
 - Too many old threads? **Clear resolved** in the threads list deletes the resolved ones for good. Open threads and drafts stay.
 

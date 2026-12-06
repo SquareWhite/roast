@@ -63,11 +63,19 @@ export type ToBridge =
   /** Take back the last mark of the area being drawn. */
   | { type: "undo" }
   /** Scroll the thread into view. */
-  | { type: "reveal"; id: string };
+  | { type: "reveal"; id: string }
+  /**
+   * The frame was loaded again (live reload, the next `roast`, a reload of the
+   * tab): put the page's scroll back where it was, and keep it there while the
+   * page settles, until you scroll, click or press a key in it.
+   */
+  | { type: "scroll-to"; x: number; y: number };
 
 export type FromBridge =
-  /** A page loaded (or the bridge started): where it is. */
-  | { type: "ready"; url: string; title: string }
+  /** A page loaded (or the bridge started): where it is, and its scroll now. */
+  | { type: "ready"; url: string; title: string; scroll?: { x: number; y: number } }
+  /** The page stopped scrolling here (the tab keeps it, to put it back after a reload). */
+  | { type: "scroll"; url: string; x: number; y: number }
   /** The page's address changed without a load (history.pushState, back, a route hash). */
   | { type: "nav"; url: string }
   /** You selected text: its anchor, and the box of its last line (the popover goes under it). */

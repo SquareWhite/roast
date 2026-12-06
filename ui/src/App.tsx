@@ -56,6 +56,9 @@ import { buildLayers, canCut } from "./lib/cut.ts";
 import { useLinger } from "./lib/linger.ts";
 import { pulseRects } from "./lib/pulse.ts";
 import { useReview } from "./useReview.ts";
+import { contentKey } from "./lib/fileModel.ts";
+import { useKeepScroll } from "./lib/keepScroll.ts";
+import { anchorText, type ScrollTarget } from "./lib/scrollAnchor.ts";
 
 // Loaded on first use: most docs have no figure to open.
 const FigureLightbox = lazy(() => import("./components/FigureLightbox.tsx").then((m) => ({ default: m.FigureLightbox })));
@@ -178,6 +181,42 @@ export function App() {
     return viewModel ? anchorFor(viewModel, start, end) : null;
   };
 
+  // ---- the reader's place: kept across a new version of the file (live reload), the next `roast` and a reload of the tab (lib/keepScroll.ts) ----
+  const keepKind = r.loaded?.kind;
+  /** Text views keep a line (a markdown doc's rendered and source views share it); a diff a file's line; a PDF a page. Web pages and images keep their own. */
+  const keepWhat =
+    keepKind === "diff" ? "diff" : keepKind === "pdf" ? "pdf" : keepKind === "markdown" || keepKind === "code" || (keepKind === "html" && htmlView === "source") ? "text" : null;
+  const keepTarget: ScrollTarget =
+    keepWhat === "diff"
+      ? {
+          elements: () => [...document.querySelectorAll<HTMLElement>(".diff-review section[data-diff-path] > header, .diff-review .diff-row")],
+          describe: (el) => ({
+            group: el.closest<HTMLElement>("section[data-diff-path]")?.dataset.diffPath ?? "",
+            line: Number(el.dataset.new ?? el.dataset.old ?? 0) || 0,
+            text: el.tagName === "HEADER" ? "" : anchorText(el.querySelector(".code-text")?.textContent ?? ""),
+          }),
+        }
+      : keepWhat === "pdf"
+        ? {
+            elements: () => [...document.querySelectorAll<HTMLElement>(".roast-page[data-page]")],
+            describe: (el) => ({ group: "", line: Number(el.dataset.page) || 0, text: "" }),
+          }
+        : sourceModel || keepKind !== "markdown"
+          ? {
+              elements: () => [...(docRef.current?.querySelectorAll<HTMLElement>(".code-view [data-row]") ?? [])],
+              describe: (el) => ({ group: "", line: Number(el.dataset.row) || 0, text: anchorText(el.querySelector(".code-text")?.textContent ?? "") }),
+            }
+          : {
+              elements: () => [...(docRef.current?.querySelectorAll<HTMLElement>("[data-block]") ?? [])],
+              describe: (el) => ({ group: "", line: viewModel?.blocks[Number(el.dataset.block)]?.startLine ?? 0, text: anchorText(el.textContent ?? "") }),
+            };
+  useKeepScroll({
+    what: keepWhat,
+    file: r.file,
+    contentKey: r.loaded ? `${contentKey(r.loaded)}:${docView}:${htmlView}` : "",
+    target: keepTarget,
+  });
+
   // Paint: open threads, resolved ones (faint), the focused one, and the selection being commented on. Cuts strike through from the moment you cut.
   useLayoutEffect(() => {
     const root = docRef.current;
@@ -192,6 +231,27 @@ export function App() {
     const pending = sel?.writing ? range(sel.span) : null;
     paintHighlights(buildLayers(threads, rangeOf, focusId, pending));
   }, [viewModel, sourceModel, threads, viewSpans, focusId, sel]);
+
+  // A new version of the file while you write a comment (live reload): the box stays, with what you typed,
+  // and its passage is found again in the new text, as a thread's is (when it's gone, the comment goes to Lost once sent).
+  const selModel = useRef(viewModel);
+  useLayoutEffect(() => {
+    if (selModel.current === viewModel) return;
+    selModel.current = viewModel;
+    const root = docRef.current;
+    if (!sel || !viewModel || !r.model || !root || sel.anchor.figure || sel.anchor.dom || r.loaded?.kind === "diff") return;
+    const at = locate(r.model, sel.anchor);
+    const span = at && sourceModel ? sourceSpan(r.model, sourceModel, sel.anchor, at) : at;
+    if (!at || !span) {
+      setSel({ ...sel, span: { start: 0, end: 0 } });
+      return;
+    }
+    const anchor = anchorFor(r.model, at.start, at.end) ?? sel.anchor;
+    const rects = spanToRange(viewModel, root, span.start, span.end)?.getClientRects();
+    const last = rects?.[rects.length - 1];
+    setSel({ ...sel, anchor, span, ...(last ? popoverAt(last) : {}) });
+    // Only when the drawn model changes.
+  }, [viewModel]);
 
   // A selection in the doc offers a Comment button.
   const readSelection = () => {

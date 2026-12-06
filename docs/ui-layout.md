@@ -24,6 +24,7 @@ App (h-dvh, the page never scrolls; no header)
 - **The status pill** (`[data-hud-status]`, App's `StatusPill`): what the header's status line said, over the tool dock: "Agent is working…" while roast is down (and that comments, replies and Submit wait), "Sent — the agent is working on it", "Review finished", changes queued (a click lists them), notices with a dismiss button. Nothing when all is quiet.
 - **Scroll views keep clear of the pinned panel**: in `mode="scroll"` the content gets `padding-right: var(--threads-inset)` from 1024 px up. A fill view floats under the panel (as in the web page mockup) unless it adds the padding itself.
 - **Room for the dock**: a scrolling view ends with about 112 px of padding (`pb-28`) so its last lines clear the dock.
+- **Your place is kept** (`lib/keepScroll.ts`, `lib/scrollAnchor.ts`): a view that scrolls in the stage says what its items are (markdown blocks, code lines, diff lines by file, PDF pages); App notes the first one at the stage's top and how far into it you are, when the stage stops scrolling, per file in sessionStorage (`lib/viewStore.ts`). After a new version of the file (live reload, the next `roast`) or a reload of the tab it scrolls that item back, found by what it says, then its line; it holds it there a moment while late content (images, diagrams, PDF pages) lands, until you scroll, click or press a key. Fill views keep their own: an image its zoom and pan, a web page its scroll (through the bridge).
 
 ## Themes
 

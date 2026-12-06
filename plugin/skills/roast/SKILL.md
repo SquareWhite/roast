@@ -60,3 +60,4 @@ Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7
 
 - Don't paste the doc, the comments or your replies into chat. One status line per round is plenty.
 - Run `roast reply` from a folder that contains the file, or add `--file <path>`. Put a reply that has `$`, `"` or backticks in single quotes.
+- While `roast` waits, the open tab shows any edit to the file (or, for `roast diff`, the working tree) at once. If the user asks for a change in chat meanwhile, just edit: don't stop or restart `roast` to show it.

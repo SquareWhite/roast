@@ -73,6 +73,10 @@ The agent edits the app's code, then runs `roast url …` again.
 
 ## When the agent edits
 
+**Live reload (an HTML file):** while `roast page.html` waits, roast watches the file and every local file its frame loaded (style sheets, scripts, images). An edit to any of them reloads the frame in place, on the page it was on, scrolled where it was. Not while you're writing a comment on the page: then the reload waits until you send or drop it. `roast url` watches nothing: an app's dev server has its own hot reload, which goes on working through the proxy.
+
+**The page's scroll** is kept per page: the bridge reports it, and when roast loads the frame again (live reload, the next `roast`, a reload of the tab) it puts it back, holding it there for a moment while the page draws itself, until you scroll, click or press a key in it. A page you open yourself (a link, the address box) starts where it starts. Only the window's scroll is kept, not a panel's inside the page.
+
 `roast page.html` (or `roast url …`) again reloads the frame on the page it was on, and each thread re-attaches on the page it was made on: the element its selector names, if it still holds the quote; else the quote anywhere on the page, the copy whose surrounding text matches best; else it's **lost**, listed with its quote. A page that builds itself late gets a moment to settle before anything counts as lost.
 
 ## Limits

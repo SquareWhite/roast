@@ -6,6 +6,7 @@
 import type { StateResponse } from "../../../src/shared/api.ts";
 import { reanchor, type ThreadPatch } from "./anchor.ts";
 import type { DocModel } from "./docModel.ts";
+import { contentKey } from "./fileModel.ts";
 import { reanchorFigures } from "./figures.ts";
 import { reanchorPages } from "./pages.ts";
 
@@ -17,7 +18,7 @@ export async function reattach(s: StateResponse, textModel: () => DocModel): Pro
     if (!s.state.threads.some((t) => t.anchor)) return [];
     try {
       const { loadPdf } = await import("./pdf.ts");
-      return reanchorPages(await (await loadPdf(s.session)).texts(), s.state.threads);
+      return reanchorPages(await (await loadPdf(contentKey(s))).texts(), s.state.threads);
     } catch {
       return []; // can't read the PDF: leave every thread where it was
     }

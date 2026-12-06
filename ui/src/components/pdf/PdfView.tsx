@@ -29,6 +29,8 @@ import { paintHighlights } from "../../lib/dom.ts";
 import { useLinger } from "../../lib/linger.ts";
 import { spanOnPage, type PageHint } from "../../lib/pages.ts";
 import type { LoadedPdf } from "../../lib/pdf.ts";
+import { contentKey } from "../../lib/fileModel.ts";
+import { readView, saveView } from "../../lib/viewStore.ts";
 import {
   CSS_PER_PT,
   clampZoom,
@@ -103,6 +105,16 @@ const PRESETS: ZoomPreset[] = [
   { id: "page", label: "Page", title: "Fit the whole page" },
 ];
 
+/** Under what viewStore keeps a PDF's zoom. */
+const ZOOM_VIEW = "pdf-zoom";
+
+function keptZoom(): { preset: PdfPreset | null; manual: number } | null {
+  const v = readView(ZOOM_VIEW) as { preset?: unknown; manual?: unknown } | null;
+  if (!v || typeof v.manual !== "number" || !(v.manual > 0)) return null;
+  const preset = v.preset === "width" || v.preset === "page" ? v.preset : null;
+  return { preset, manual: v.manual };
+}
+
 interface TextDraft {
   page: number;
   anchor: Anchor;
@@ -124,7 +136,8 @@ interface Keep {
 }
 
 interface Doc {
-  session: string;
+  /** The version it is (`contentKey`). */
+  key: string;
   pdf: LoadedPdf;
   /** Each page's size in points. */
   sizes: Size[];
@@ -150,8 +163,13 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
 
   // ---- zoom: a preset (Width, Page) or a zoom by hand ----
 
-  const [preset, setPreset] = useState<PdfPreset | null>("width");
-  const [manual, setManual] = useState(1);
+  // Kept per file (viewStore.ts): a reload of the tab or the next `roast` opens at the same zoom; useKeepScroll (App) puts the page back.
+  const [preset, setPreset] = useState<PdfPreset | null>(() => {
+    const kept = keptZoom();
+    return kept ? kept.preset : "width";
+  });
+  const [manual, setManual] = useState(() => keptZoom()?.manual ?? 1);
+  useEffect(() => saveView(ZOOM_VIEW, { preset, manual }), [preset, manual]);
   const [room, setRoom] = useState<Room | null>(null);
   const [current, setCurrent] = useState(1);
   const [thumbsOpen, setThumbsOpen] = useState<boolean | null>(null);
@@ -161,21 +179,21 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     if (phone) setPreset("width");
   }, [phone]);
 
-  // The file, again for every session: a new `roast` may bring a new version.
+  // The file, again for every version: a new `roast`, or an edit while it waits (live reload).
+  const key = contentKey(loaded);
   useEffect(() => {
     let alive = true;
     setError(null);
-    const session = loaded.session;
     (async (): Promise<Doc> => {
       const { loadPdf } = await import("../../lib/pdf.ts");
-      const pdf = await loadPdf(session);
+      const pdf = await loadPdf(key);
       const sizes = await Promise.all(
         Array.from({ length: pdf.doc.numPages }, async (_, i) => {
           const vp = (await pdf.doc.getPage(i + 1)).getViewport({ scale: 1 });
           return { w: vp.width, h: vp.height };
         }),
       );
-      return { session, pdf, sizes };
+      return { key, pdf, sizes };
     })().then(
       (d) => alive && setDoc(d),
       (err: unknown) => alive && setError((err as Error).message || "couldn't load the PDF"),
@@ -183,7 +201,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     return () => {
       alive = false;
     };
-  }, [loaded.session]);
+  }, [key]);
 
   const stageEl = useCallback(() => rootRef.current?.closest<HTMLElement>("[data-stage]") ?? null, []);
   const roomRef = useRef<Room | null>(null);
@@ -938,7 +956,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
             const outside = (Math.max(room.w, page.w + 2 * room.side) - page.w) / 2 >= PIN_MARGIN_PX;
             return (
               <PdfPage
-                key={`${doc.session}:${page.n}`}
+                key={`${doc.key}:${page.n}`}
                 page={page}
                 scale={scale}
                 pdf={doc.pdf}

@@ -30,6 +30,7 @@ For a box, roast saves a picture of the marked area next to the review history, 
 
 ## When the agent edits
 
+- **Live reload:** while `roast` waits, roast watches the file. An edit (an editor's atomic save too) shows in the open tab in place, no reload, and threads re-attach as they do for a new round. The tab keeps your place: a text view by the block or line at the top of the screen (found again by what it says, so text added above doesn't move you), a PDF by its page and zoom, an image by its zoom and pan. The same goes for the next `roast` and for a reload of the tab (kept per file, per browser tab). A comment you're typing stays open; its passage is found again in the new text.
 - **Code and text:** the agent edits the file, and comments re-attach by their exact quote, just like markdown.
 - **PDF and images:** the agent usually can't edit these in place. It replies to each thread, and if it made the file from a source (a markdown report it turned into a PDF, a chart it rendered), it edits the source and makes the file again. Text comments re-attach by their quote, first on the same page, then on any page. Boxes keep their spot and are listed as lost only when their page is gone.
 

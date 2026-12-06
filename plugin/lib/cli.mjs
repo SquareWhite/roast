@@ -2,8 +2,8 @@
 
 // src/cli/main.ts
 import { spawn } from "node:child_process";
-import fs10 from "node:fs";
-import path11 from "node:path";
+import fs13 from "node:fs";
+import path13 from "node:path";
 
 // src/diff/anchor.ts
 var ANCHOR_CONTEXT_LINES = 2;
@@ -63,8 +63,8 @@ function sameContext(a, b) {
   const eq = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
   return eq(a.before, b.before) && eq(a.after, b.after);
 }
-function findDiffFile(files, path12) {
-  return files.find((f) => f.path === path12) ?? files.find((f) => f.oldPath === path12);
+function findDiffFile(files, path14) {
+  return files.find((f) => f.path === path14) ?? files.find((f) => f.oldPath === path14);
 }
 function anchorStillMatches(anchor, file) {
   if (!anchor.side) return false;
@@ -543,8 +543,8 @@ var CODE = {
   csv: "text"
 };
 var IMAGE = /* @__PURE__ */ new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-function fileTypeFor(path12) {
-  const name = path12.split(/[\\/]/).pop() ?? "";
+function fileTypeFor(path14) {
+  const name = path14.split(/[\\/]/).pop() ?? "";
   const dot = name.lastIndexOf(".");
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
   if (ext === "md" || ext === "markdown") return { kind: "markdown" };
@@ -1666,6 +1666,7 @@ ${opts.bridgeJs()}`;
     } catch {
       return sendText(res, 404, "not found\n");
     }
+    opts.onServe?.(file);
     const type = contentTypeFor(file);
     const headers = { "content-type": type, "cache-control": "no-store", "x-content-type-options": "nosniff" };
     if (isHtml(type)) {
@@ -1986,7 +1987,7 @@ function appAnswers(url, timeoutMs = 600) {
 
 // src/server/client.ts
 import http3 from "node:http";
-function requestJson(port, method, path12, body, timeoutMs = 5e3) {
+function requestJson(port, method, path14, body, timeoutMs = 5e3) {
   return new Promise((resolve, reject) => {
     const payload = body === void 0 ? void 0 : JSON.stringify(body);
     const req = http3.request(
@@ -1994,7 +1995,7 @@ function requestJson(port, method, path12, body, timeoutMs = 5e3) {
         host: "127.0.0.1",
         port,
         method,
-        path: path12,
+        path: path14,
         timeout: timeoutMs,
         headers: payload === void 0 ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(payload) }
       },
@@ -2501,6 +2502,7 @@ function createRoastServer(opts) {
   const state = opts.state;
   const pictures = opts.url || opts.diff ? pictureHomeForState(opts.statePath) : pictureHomeForFile(opts.absPath);
   let rev = 1;
+  let version = 1;
   let accepting = true;
   let resolveWake;
   const wake = new Promise((resolve) => {
@@ -2534,7 +2536,7 @@ function createRoastServer(opts) {
   const threadResponse = (thread) => ({ rev, thread });
   const hostAllowed = (host) => host === `127.0.0.1:${port()}` || host === `localhost:${port()}`;
   const originAllowed = (origin) => origin === void 0 || origin === `http://127.0.0.1:${port()}` || origin === `http://localhost:${port()}`;
-  const diff = opts.diff;
+  let diff = opts.diff;
   const fileType = opts.url ? { kind: "url" } : fileTypeFor(opts.absPath) ?? { kind: "markdown" };
   const handleApi = async (req, res, url) => {
     const pathname = url.pathname;
@@ -2550,6 +2552,7 @@ function createRoastServer(opts) {
       const body = {
         session,
         rev,
+        version: String(version),
         displayPath: opts.displayPath,
         kind: "diff",
         text: "",
@@ -2580,7 +2583,7 @@ function createRoastServer(opts) {
           throw new HttpError(500, "can't read the reviewed file");
         }
       }
-      const body = { session, rev, displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
+      const body = { session, rev, version: String(version), displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
       const frame = opts.frame?.();
       if (frame) body.frame = frame;
       return sendJson(res, 200, body);
@@ -2643,7 +2646,8 @@ function createRoastServer(opts) {
         picture = decodePicture(rawPicture);
       }
       const { thread, question } = mutate(() => {
-        const check = diff ? (a) => validateDiffAnchor(a, diff.files) : void 0;
+        const files = diff?.files;
+        const check = files ? (a) => validateDiffAnchor(a, files) : void 0;
         const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check, field(body, "cut") ?? false);
         if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(pictures, made.thread.id, picture);
         return made;
@@ -2747,6 +2751,19 @@ function createRoastServer(opts) {
     stopChanges: () => {
       accepting = false;
     },
+    contentChanged: () => {
+      if (!accepting) return;
+      version += 1;
+      rev += 1;
+    },
+    updateDiff: (next, reattach) => {
+      if (!accepting || !diff) return;
+      reattach(state);
+      diff = next;
+      version += 1;
+      changed();
+    },
+    getDiff: () => diff,
     close: () => new Promise((resolve) => {
       if (!server.listening) return resolve();
       server.close(() => resolve());
@@ -2755,25 +2772,272 @@ function createRoastServer(opts) {
   };
 }
 
+// src/server/live.ts
+import { createHash as createHash2 } from "node:crypto";
+import fs9 from "node:fs";
+
+// src/server/watch.ts
+import fs8 from "node:fs";
+import path9 from "node:path";
+function fileSignature(file) {
+  try {
+    const s = fs8.statSync(file, { bigint: true });
+    return s.isDirectory() ? "directory" : `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  } catch {
+    return "missing";
+  }
+}
+var WATCH_DEBOUNCE_MS = 180;
+var WATCH_POLL_MS = 2e3;
+var defaultWatch = (dir, listener) => fs8.watch(dir, { persistent: false }, listener);
+function watchFiles(files, opts) {
+  const debounceMs = opts.debounceMs ?? WATCH_DEBOUNCE_MS;
+  const pollMs = opts.pollMs ?? WATCH_POLL_MS;
+  const sign = opts.signature ?? fileSignature;
+  const watchFolder = opts.watchFolder ?? defaultWatch;
+  const signatures = /* @__PURE__ */ new Map();
+  const folders = /* @__PURE__ */ new Map();
+  const pending = /* @__PURE__ */ new Set();
+  let timer = null;
+  let closed = false;
+  const flush = () => {
+    timer = null;
+    if (closed || pending.size === 0) return;
+    const changed = [...pending];
+    pending.clear();
+    try {
+      opts.onChange(changed);
+    } catch {
+    }
+  };
+  const check = (list) => {
+    if (closed) return;
+    let moved = false;
+    for (const file of list) {
+      const now = sign(file);
+      if (signatures.get(file) === now) continue;
+      signatures.set(file, now);
+      pending.add(file);
+      moved = true;
+    }
+    if (!moved) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, debounceMs);
+    timer.unref?.();
+  };
+  const startWatcher = (dir) => {
+    const entry = folders.get(dir);
+    if (!entry || entry.watcher || closed) return;
+    try {
+      const watcher = watchFolder(dir, () => check(entry.files));
+      watcher.on("error", () => {
+        try {
+          watcher.close();
+        } catch {
+        }
+        if (entry.watcher === watcher) entry.watcher = null;
+        check(entry.files);
+      });
+      entry.watcher = watcher;
+    } catch {
+      entry.watcher = null;
+    }
+  };
+  const add = (file) => {
+    if (closed || signatures.has(file)) return;
+    signatures.set(file, sign(file));
+    const dir = path9.dirname(file);
+    let entry = folders.get(dir);
+    if (!entry) {
+      entry = { watcher: null, files: /* @__PURE__ */ new Set() };
+      folders.set(dir, entry);
+    }
+    entry.files.add(file);
+    startWatcher(dir);
+  };
+  for (const file of files) add(file);
+  const poll = pollMs > 0 ? setInterval(() => {
+    for (const [dir, entry] of folders) {
+      if (!entry.watcher) startWatcher(dir);
+      check(entry.files);
+    }
+  }, pollMs) : null;
+  poll?.unref?.();
+  return {
+    add,
+    close: () => {
+      if (closed) return;
+      closed = true;
+      if (timer) clearTimeout(timer);
+      if (poll) clearInterval(poll);
+      for (const entry of folders.values()) {
+        try {
+          entry.watcher?.close();
+        } catch {
+        }
+        entry.watcher = null;
+      }
+      folders.clear();
+      pending.clear();
+    },
+    stats: () => ({ folders: [...folders.values()].filter((f) => f.watcher).length, files: signatures.size })
+  };
+}
+
+// src/server/live.ts
+function contentHash(file) {
+  try {
+    return createHash2("sha1").update(fs9.readFileSync(file)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+function watchReviewedFile(file, changed, opts = {}) {
+  let hash = contentHash(file);
+  let real = file;
+  try {
+    real = fs9.realpathSync(file);
+  } catch {
+  }
+  const watch = watchFiles([file], {
+    ...opts,
+    onChange: (files) => {
+      let moved = files.some((f) => f !== file);
+      if (files.includes(file)) {
+        const now = contentHash(file);
+        if (now !== null && now !== hash) {
+          hash = now;
+          moved = true;
+        }
+      }
+      if (moved) changed();
+    }
+  });
+  return {
+    served: (f) => {
+      if (f !== file && f !== real) watch.add(f);
+    },
+    close: () => watch.close()
+  };
+}
+
+// src/diff/live.ts
+import fs10 from "node:fs";
+import path10 from "node:path";
+var TREE_DEBOUNCE_MS = 400;
+var TREE_POLL_MS = { events: 1e4, poll: 2e3 };
+function ignoredInTree(rel) {
+  const parts = rel.split(/[\\/]/);
+  if (parts.includes("node_modules") || parts[0] === ".roast" || parts.includes(".roast")) return true;
+  if (parts[0] !== ".git") return false;
+  const inGit = parts.slice(1).join("/");
+  return !(inGit === "HEAD" || inGit === "index" || inGit.startsWith("refs/") || inGit === "packed-refs");
+}
+async function treeSignature(root) {
+  try {
+    const [head, status] = await Promise.all([
+      runGit(root, ["rev-parse", "--verify", "-q", "HEAD"]),
+      runGit(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+    ]);
+    if (status.code !== 0) return null;
+    const files = status.stdout.split("\0").filter((entry) => entry.length > 3).map((entry) => entry.slice(3));
+    const stats = files.map((f) => `${f}=${fileSignature(path10.join(root, f))}`);
+    return [head.stdout.trim(), status.stdout, ...stats].join("\n");
+  } catch {
+    return null;
+  }
+}
+function watchTree(root, onChange, opts = {}) {
+  const sign = opts.signature ?? (() => treeSignature(root));
+  const debounceMs = opts.debounceMs ?? TREE_DEBOUNCE_MS;
+  let closed = false;
+  let last = null;
+  let timer = null;
+  let running = false;
+  let again = false;
+  let watcher = null;
+  const check = async () => {
+    if (closed) return;
+    if (running) {
+      again = true;
+      return;
+    }
+    running = true;
+    try {
+      do {
+        again = false;
+        const now = await sign();
+        if (closed) return;
+        if (now === null || now === last) continue;
+        last = now;
+        await onChange();
+      } while (again && !closed);
+    } catch {
+    } finally {
+      running = false;
+    }
+  };
+  const schedule = () => {
+    if (closed) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      void check();
+    }, debounceMs);
+    timer.unref?.();
+  };
+  const events = !opts.noEvents && (process.platform === "darwin" || process.platform === "win32");
+  if (events) {
+    try {
+      watcher = fs10.watch(root, { recursive: true, persistent: false }, (_event, filename) => {
+        if (filename != null && ignoredInTree(filename.toString())) return;
+        schedule();
+      });
+      watcher.on("error", () => {
+        watcher?.close();
+        watcher = null;
+      });
+    } catch {
+      watcher = null;
+    }
+  }
+  const pollMs = opts.pollMs ?? (watcher ? TREE_POLL_MS.events : TREE_POLL_MS.poll);
+  const poll = setInterval(() => void check(), pollMs);
+  poll.unref?.();
+  void check();
+  return {
+    close: () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+      clearInterval(poll);
+      try {
+        watcher?.close();
+      } catch {
+      }
+      watcher = null;
+    }
+  };
+}
+
 // src/cli/azulejo.ts
 import { execFile as execFile3 } from "node:child_process";
-import fs8 from "node:fs";
+import fs11 from "node:fs";
 import os from "node:os";
-import path9 from "node:path";
+import path11 from "node:path";
 var AZJ_TIMEOUT_MS = 5e3;
 function inAzulejo(env = process.env) {
   return env.ROAST_AZULEJO !== "0" && Boolean(env.AZULEJO_TILE_ID || env.HERDR_PANE_ID);
 }
 function bundleCandidates(env = process.env) {
   const override = env.ROAST_AZJ_CANDIDATES;
-  if (override !== void 0) return override.split(path9.delimiter).filter(Boolean);
-  const inApp = path9.join("Azulejo.app", "Contents", "MacOS", "azj");
-  return [path9.join("/Applications", inApp), path9.join(os.homedir(), "Applications", inApp)];
+  if (override !== void 0) return override.split(path11.delimiter).filter(Boolean);
+  const inApp = path11.join("Azulejo.app", "Contents", "MacOS", "azj");
+  return [path11.join("/Applications", inApp), path11.join(os.homedir(), "Applications", inApp)];
 }
 function isExecutableFile(file) {
   try {
-    if (!fs8.statSync(file).isFile()) return false;
-    fs8.accessSync(file, fs8.constants.X_OK);
+    if (!fs11.statSync(file).isFile()) return false;
+    fs11.accessSync(file, fs11.constants.X_OK);
     return true;
   } catch {
     return false;
@@ -2782,7 +3046,7 @@ function isExecutableFile(file) {
 function findAzj(env = process.env, bundles = bundleCandidates(env)) {
   const candidates = [];
   if (env.ROAST_AZJ) candidates.push(env.ROAST_AZJ);
-  for (const dir of (env.PATH ?? "").split(path9.delimiter)) if (dir) candidates.push(path9.join(dir, "azj"));
+  for (const dir of (env.PATH ?? "").split(path11.delimiter)) if (dir) candidates.push(path11.join(dir, "azj"));
   candidates.push(...bundles);
   return candidates.find(isExecutableFile) ?? null;
 }
@@ -2858,11 +3122,11 @@ async function closeTileIfReview(id, port) {
   }
 }
 function tileFileFor(statePath) {
-  return path9.join(path9.dirname(statePath), `.${path9.basename(statePath, ".json")}.azulejo.json`);
+  return path11.join(path11.dirname(statePath), `.${path11.basename(statePath, ".json")}.azulejo.json`);
 }
 function readTile(statePath) {
   try {
-    const data = JSON.parse(fs8.readFileSync(tileFileFor(statePath), "utf8"));
+    const data = JSON.parse(fs11.readFileSync(tileFileFor(statePath), "utf8"));
     return typeof data.tile === "string" && data.tile !== "" ? data.tile : null;
   } catch {
     return null;
@@ -2870,34 +3134,34 @@ function readTile(statePath) {
 }
 function writeTile(statePath, tile) {
   try {
-    fs8.mkdirSync(path9.dirname(statePath), { recursive: true });
-    fs8.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
+    fs11.mkdirSync(path11.dirname(statePath), { recursive: true });
+    fs11.writeFileSync(tileFileFor(statePath), JSON.stringify({ tile }) + "\n", "utf8");
   } catch {
   }
 }
 function forgetTile(statePath) {
   try {
-    fs8.rmSync(tileFileFor(statePath), { force: true });
+    fs11.rmSync(tileFileFor(statePath), { force: true });
   } catch {
   }
 }
 
 // src/store/find.ts
-import fs9 from "node:fs";
-import path10 from "node:path";
+import fs12 from "node:fs";
+import path12 from "node:path";
 var MAX_SEARCH_DEPTH = 6;
 function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
   const found = [];
   const walk = (dir, depth) => {
     let entries;
     try {
-      entries = fs9.readdirSync(dir, { withFileTypes: true });
+      entries = fs12.readdirSync(dir, { withFileTypes: true });
     } catch {
       return;
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const full = path10.join(dir, entry.name);
+      const full = path12.join(dir, entry.name);
       if (entry.name === STATE_DIR) {
         found.push(...stateFilesIn(full));
         continue;
@@ -2911,7 +3175,7 @@ function findStateFiles(root, maxDepth = MAX_SEARCH_DEPTH) {
 }
 function stateFilesIn(dir) {
   try {
-    return fs9.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path10.join(dir, e.name));
+    return fs12.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && e.name.endsWith(".json") && !e.name.startsWith(".")).map((e) => path12.join(dir, e.name));
   } catch {
     return [];
   }
@@ -2983,9 +3247,9 @@ function parseArgs(argv, valueOptions, flagOptions = []) {
   return { positionals, options, flags };
 }
 function displayPathFor(arg, cwd = process.cwd()) {
-  if (!path11.isAbsolute(arg)) return arg;
-  const rel = path11.relative(cwd, arg);
-  return rel && !rel.startsWith("..") && !path11.isAbsolute(rel) ? rel : arg;
+  if (!path13.isAbsolute(arg)) return arg;
+  const rel = path13.relative(cwd, arg);
+  return rel && !rel.startsWith("..") && !path13.isAbsolute(rel) ? rel : arg;
 }
 function parseTimeout(value, source) {
   const n = Number(value);
@@ -3039,13 +3303,13 @@ async function review(argv) {
   const { positionals, options } = parseArgs(argv, ["timeout"]);
   if (positionals.length !== 1) throw new CliError(positionals.length ? "give one file to review" : USAGE.trimEnd());
   const arg = positionals[0];
-  const absPath = path11.resolve(arg);
+  const absPath = path13.resolve(arg);
   const displayPath = displayPathFor(arg);
   const type = fileTypeFor(absPath);
   if (!type) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, HTML, PDFs and images`);
   let stat;
   try {
-    stat = fs10.statSync(absPath);
+    stat = fs13.statSync(absPath);
   } catch {
     throw new CliError(`${displayPath} doesn't exist`);
   }
@@ -3060,7 +3324,7 @@ async function review(argv) {
     throw err;
   }
   state.finished = false;
-  state.file = path11.basename(absPath);
+  state.file = path13.basename(absPath);
   const page = type.kind === "html" ? frameRootFor(absPath, repoRootOf) : void 0;
   const subject = fileSubject(displayPath, page?.path);
   return waitForReview({ key: absPath, displayPath, statePath, state, subject, timeoutMs, frame: page && { root: page.root, path: page.path } });
@@ -3094,9 +3358,14 @@ async function reviewDiff(argv) {
     state.diff = { target: resolved.target, branch: resolved.branch };
     reattachThreads(state.threads, snapshot.files);
     keepOutOfGit(diffStateDir(root));
-    const diff = { label: diffLabel(state.diff), files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
+    const label = diffLabel(state.diff);
+    const diff = { label, files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
+    const rebuild = async () => {
+      const next = await buildDiff(resolved);
+      return { label, files: next.files, readSides: (file) => readSides(next, file) };
+    };
     const subject = diffSubject(diffReviewName(state.diff), diffCommand(resolved.target), shownDir(diffStateDir(root)));
-    return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff });
+    return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff, liveDiff: { root, rebuild } });
   } catch (err) {
     if (err instanceof DiffArgError || err instanceof GitError) throw new CliError(err.message);
     throw err;
@@ -3146,34 +3415,34 @@ async function reviewUrl(argv) {
   });
 }
 function shownDir(dir) {
-  const rel = path11.relative(process.cwd(), dir).split(path11.sep).join("/");
+  const rel = path13.relative(process.cwd(), dir).split(path13.sep).join("/");
   return rel ? `${rel}/` : "";
 }
 function keepOutOfGit(dir, what = "roast diff") {
-  const file = path11.join(dir, ".gitignore");
-  if (fs10.existsSync(file)) return;
-  fs10.mkdirSync(dir, { recursive: true });
-  fs10.writeFileSync(file, `# ${what} review state: keep it out of git
+  const file = path13.join(dir, ".gitignore");
+  if (fs13.existsSync(file)) return;
+  fs13.mkdirSync(dir, { recursive: true });
+  fs13.writeFileSync(file, `# ${what} review state: keep it out of git
 *
 `, "utf8");
 }
 function readBridge() {
   const dir = resolveUiDir();
   try {
-    if (dir) return fs10.readFileSync(path11.join(dir, "roast-bridge.js"), "utf8");
+    if (dir) return fs13.readFileSync(path13.join(dir, "roast-bridge.js"), "utf8");
   } catch {
   }
   return `console.warn("roast: the page bridge isn't built; run npm run build:ui");
 `;
 }
-async function startFrame(run, roastPort) {
+async function startFrame(run, roastPort, onServe) {
   const spec = run.frame;
   if (!spec) return null;
   const bridge = readBridge();
   const frame = createFrameServer({
     parents: () => [`http://127.0.0.1:${roastPort()}`, `http://localhost:${roastPort()}`],
     bridgeJs: () => bridge,
-    ..."root" in spec ? { root: spec.root } : { target: spec.target }
+    ..."root" in spec ? { root: spec.root, onServe } : { target: spec.target }
   });
   let port;
   try {
@@ -3198,7 +3467,8 @@ async function waitForReview(run) {
   let browserTimer;
   let opening;
   let roastPort = 0;
-  const framed = await startFrame(run, () => roastPort);
+  let live = null;
+  const framed = await startFrame(run, () => roastPort, (file) => live?.served(file));
   const app = createRoastServer({
     absPath: key,
     displayPath,
@@ -3226,6 +3496,9 @@ async function waitForReview(run) {
   }
   roastPort = listened.port;
   saveState(statePath, state);
+  let tree = null;
+  if (run.liveDiff) tree = watchDiff(app, run.liveDiff);
+  else if (!run.state.url) live = watchReviewedFile(key, () => app.contentChanged());
   const tabHost = framed?.info.origin.startsWith("http://localhost:") ? "localhost" : "127.0.0.1";
   const url = `http://${tabHost}:${listened.port}/`;
   process.stderr.write(`roast: waiting for your review of ${subject.name} at ${url}
@@ -3247,6 +3520,8 @@ async function waitForReview(run) {
   });
   waiting = false;
   if (browserTimer) clearTimeout(browserTimer);
+  live?.close();
+  tree?.close();
   app.stopChanges();
   if (outcome.kind !== "timeout") await delay(FLUSH_MS);
   await app.close();
@@ -3269,6 +3544,19 @@ async function waitForReview(run) {
     case "timeout":
       return formatTimeout(subject);
   }
+}
+function watchDiff(app, live) {
+  return watchTree(live.root, async () => {
+    let next;
+    try {
+      next = await live.rebuild();
+    } catch {
+      return;
+    }
+    const now = app.getDiff();
+    if (!now || JSON.stringify(now.files) === JSON.stringify(next.files)) return;
+    app.updateDiff(next, (state) => reattachThreads(state.threads, next.files));
+  });
 }
 function reviewOf(loaded) {
   if (loaded.state.diff) return { key: loaded.statePath, shown: diffReviewName(loaded.state.diff) };
@@ -3296,7 +3584,7 @@ async function urlStateFiles(cwd) {
 async function findByThreadId(threadId, file) {
   let loaded;
   if (file !== void 0) {
-    const absPath = path11.resolve(file);
+    const absPath = path13.resolve(file);
     const statePath = statePathFor(absPath);
     let state;
     try {

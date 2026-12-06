@@ -11,5 +11,11 @@ export function buildFileModel(s: Source): DocModel {
   return buildDocModel(s.text);
 }
 
+/**
+ * What a view that loads the file by URL (PDF, image, the frame) keys it on:
+ * a new session or a new version (live reload) loads it again.
+ */
+export const contentKey = (s: Pick<StateResponse, "session" | "version">) => `${s.session}:${s.version ?? ""}`;
+
 /** Same key, same model. */
 export const fileModelKey = (s: Source) => `${s.kind}\0${s.language ?? ""}\0${s.text}`;

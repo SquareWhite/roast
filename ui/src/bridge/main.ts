@@ -879,6 +879,9 @@ function start(): void {
       case "undo":
         undoMark();
         return;
+      case "scroll-to":
+        if (Number.isFinite(m.x) && Number.isFinite(m.y)) scrollBack(m.x, m.y);
+        return;
       case "reveal": {
         const l = located.get(m.id);
         const el = l?.el ?? (l?.range ? elementOf(l.range.startContainer) : null);
@@ -992,9 +995,56 @@ function start(): void {
   window.addEventListener("resize", scheduleRender, { passive: true });
   window.addEventListener("pageshow", (e) => {
     if (!e.persisted) return;
-    send({ type: "ready", url, title: document.title });
+    send({ type: "ready", url, title: document.title, scroll: scrollNow() });
     sendHistory();
   });
-  send({ type: "ready", url, title: document.title });
+  send({ type: "ready", url, title: document.title, scroll: scrollNow() });
   sendHistory();
+
+  // ---- the page's scroll: the tab keeps it, and asks for it back when it loads the frame again ----
+
+  function scrollNow(): { x: number; y: number } {
+    return { x: Math.round(window.scrollX), y: Math.round(window.scrollY) };
+  }
+  /** Set while the scroll is being put back: what it passes through isn't reported. */
+  let restoring: ((report: boolean) => void) | null = null;
+  let scrollTimer = 0;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (restoring) return;
+      window.clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => send({ type: "scroll", url, ...scrollNow() }), 150);
+    },
+    { passive: true },
+  );
+
+  /** Scrolls to (x, y), again and again while the page settles (it may still be drawing), until you take over or 2 s pass. */
+  function scrollBack(x: number, y: number) {
+    restoring?.(false);
+    const started = performance.now();
+    let timer = 0;
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    const onInput = () => stop(true);
+    const stop = (report: boolean) => {
+      if (restoring !== stop) return;
+      restoring = null;
+      window.clearTimeout(timer);
+      for (const type of events) window.removeEventListener(type, onInput, { capture: true });
+      if (report) send({ type: "scroll", url, ...scrollNow() });
+    };
+    /** Got there once: from then on, a scroll that isn't ours (the page's own script, a jump to a link) wins. */
+    let reached = false;
+    const there = () => Math.abs(window.scrollX - x) < 2 && Math.abs(window.scrollY - y) < 2;
+    const step = () => {
+      if (reached && !there()) return stop(true);
+      window.scrollTo({ left: x, top: y, behavior: "instant" });
+      reached ||= there();
+      if (performance.now() - started > 2000) stop(true);
+      else timer = window.setTimeout(step, 100);
+    };
+    for (const type of events) window.addEventListener(type, onInput, { capture: true, passive: true });
+    restoring = stop;
+    step();
+  }
 }

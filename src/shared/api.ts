@@ -31,6 +31,18 @@ export interface HealthResponse {
 export interface StateResponse {
   session: string;
   rev: number;
+  /**
+   * Live reload: the version of what's under review, within this session.
+   * "1" when `roast` starts; one more every time roast sees it change on disk
+   * while it waits: the file; an HTML file's page and the local files its
+   * frame loaded; a diff's working tree (the diff is built again and its
+   * threads re-attached, as when `roast diff` starts). `rev` goes up with it,
+   * so the tab refetches state and re-attaches threads as for a new session.
+   * Views that load the file by URL (PDF, image, the frame) load it again
+   * when `session` or `version` changes. A `roast url` review stays at "1":
+   * an app reloads itself. Unset in a state cached before live reload.
+   */
+  version?: string;
   /** Path of the file as the user gave it, for display. */
   displayPath: string;
   /** How the tab shows the file. See `fileKinds.ts`. */
