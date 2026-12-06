@@ -13,6 +13,7 @@ import type { Span } from "./anchor.ts";
 import { lineLabel } from "./anchor.ts";
 import { highlightLines, type Piece } from "./highlight.ts";
 import { CODE_DOCUMENT_HIGHLIGHT_LIMIT } from "./markdown.ts";
+import { inTreeOrder } from "./diffTree.ts";
 
 /** A hunk's `@@ -a,b +c,d @@ context` row. */
 export interface HunkRow {
@@ -142,15 +143,17 @@ const FILE_STRIDE = 1e8;
 
 /**
  * Where each anchored thread sits, for the threads panel's order: by file in
- * the diff's order, a whole-file comment first, then by line. Null for a
+ * the order the view draws them (its file tree's, lib/diffTree.ts), a
+ * whole-file comment first, then by line. Null for a
  * thread that's lost (its file left the diff) or changed (its lines are gone):
  * the panel lists those apart.
  */
 export function diffSpans(threads: readonly Thread[], files: readonly Pick<DiffFile, "path">[]): Map<string, Span | null> {
   const m = new Map<string, Span | null>();
+  const order = inTreeOrder(files);
   for (const t of threads) {
     if (!t.anchor) continue;
-    const at = isDiffAnchor(t.anchor) ? files.findIndex((f) => f.path === t.anchor!.path) : -1;
+    const at = isDiffAnchor(t.anchor) ? order.findIndex((f) => f.path === t.anchor!.path) : -1;
     if (at < 0 || t.lost || t.changed) {
       m.set(t.id, null);
       continue;
@@ -243,4 +246,84 @@ export function smallestThread(threads: readonly Thread[] | undefined): Thread |
 /** Added and removed lines in all files. */
 export function totals(files: readonly Pick<DiffFile, "additions" | "deletions">[]): { additions: number; deletions: number } {
   return files.reduce((s, f) => ({ additions: s.additions + f.additions, deletions: s.deletions + f.deletions }), { additions: 0, deletions: 0 });
+}
+
+// --- Split layout, changed pairs and inline threads
+
+/**
+ * Changed pairs: in each run of removed lines followed by added lines, the
+ * k-th removed line pairs with the k-th added one (both ways, by row index).
+ * The word-level highlights compare a pair; the split layout draws it on one row.
+ */
+export function pairRows(rows: readonly DiffRow[]): Map<number, number> {
+  const m = new Map<number, number>();
+  let i = 0;
+  while (i < rows.length) {
+    if (rows[i]!.kind !== "del") {
+      i++;
+      continue;
+    }
+    const dels: number[] = [];
+    while (i < rows.length && rows[i]!.kind === "del") dels.push(i++);
+    const adds: number[] = [];
+    while (i < rows.length && rows[i]!.kind === "add") adds.push(i++);
+    for (let k = 0; k < Math.min(dels.length, adds.length); k++) {
+      m.set(dels[k]!, adds[k]!);
+      m.set(adds[k]!, dels[k]!);
+    }
+  }
+  return m;
+}
+
+/** One row of the split layout: a hunk header, or the old line on the left and the new one on the right (null: filler). */
+export type SplitRow = { kind: "hunk"; row: number } | { kind: "line"; left: number | null; right: number | null };
+
+/**
+ * The rows side by side: an unchanged line on both sides, a removed line
+ * beside the added line it pairs with (`pairRows`), and filler where a side
+ * has no line (more removed than added lines, or the other way round).
+ */
+export function splitRows(rows: readonly DiffRow[]): SplitRow[] {
+  const out: SplitRow[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const row = rows[i]!;
+    if (row.kind === "hunk") out.push({ kind: "hunk", row: i++ });
+    else if (row.kind === "context") {
+      out.push({ kind: "line", left: i, right: i });
+      i++;
+    } else {
+      const dels: number[] = [];
+      while (i < rows.length && rows[i]!.kind === "del") dels.push(i++);
+      const adds: number[] = [];
+      while (i < rows.length && rows[i]!.kind === "add") adds.push(i++);
+      for (let k = 0; k < Math.max(dels.length, adds.length); k++) out.push({ kind: "line", left: dels[k] ?? null, right: adds[k] ?? null });
+    }
+  }
+  return out;
+}
+
+/** True when the view draws this thread as a card in the diff: a line or whole-file comment whose place is still there. */
+export function showsInline(t: Thread | null | undefined): boolean {
+  return !!t && isDiffAnchor(t.anchor) && !t.lost && !t.changed;
+}
+
+/**
+ * For one file: the line threads drawn as cards under their rows, keyed by
+ * the index of the thread's last row on its side; and its whole-file threads
+ * (cards at the top of the file). Order kept.
+ */
+export function inlineThreads(rows: readonly DiffRow[], path: string, threads: readonly Thread[]): { after: Map<number, Thread[]>; file: Thread[] } {
+  const after = new Map<number, Thread[]>();
+  const file: Thread[] = [];
+  for (const t of threads) {
+    if (!showsInline(t) || t.anchor!.path !== path) continue;
+    if (!isLineAnchor(t.anchor)) {
+      file.push(t);
+      continue;
+    }
+    const last = rowsOn(rows, t.anchor.side, t.anchor.startLine, t.anchor.endLine).at(-1);
+    if (last !== undefined) after.set(last, [...(after.get(last) ?? []), t]);
+  }
+  return { after, file };
 }

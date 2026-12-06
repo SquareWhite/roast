@@ -1,29 +1,40 @@
-// The roast tab: the file, and its threads. Wide screens show the threads in
-// a sidebar beside the file. Narrow ones show a thread in a popover by its
-// passage, and the whole list in a drawer from the top bar. The page never
-// scrolls by itself: only picking a thread in the list moves it. A figure in
-// a markdown doc opens enlarged (FigureLightbox) to mark an area on it. When
-// this tab's Submit finishes the review, FinishedScreen takes the page and the
-// tab closes itself.
+// The roast tab: the header on top, and under it the stage: the file, full
+// screen and edge to edge, with its controls floating over it as a HUD
+// (docs/ui-layout.md). The threads live in one Threads component: a menu
+// from the header's Threads button, a floating side panel when pinned (wide
+// screens), a sheet on a narrow one. Unpinned, a thread shows in a popover by
+// its passage. The stage never scrolls by itself: only picking a thread in
+// the list (or N / Shift+N) moves it. A figure in a markdown doc opens
+// enlarged (FigureLightbox) to mark an area on it. When this tab's Submit
+// finishes the review, FinishedScreen takes the page and the tab closes itself.
 
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, CircleAlert, Clock, MessageSquare, PlugZap, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Clock, MessageSquare, MessageSquarePlus, PlugZap, X } from "lucide-react";
 import type { Anchor, Thread } from "../../src/shared/types.ts";
 import { submitButton } from "./lib/submit.ts";
 import { pageTitle } from "./lib/pageTitle.ts";
-import { anchorFor, locate, type Span } from "./lib/anchor.ts";
+import { anchorFor, locate, trimSpan, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type PopoverPlace, type RectPick } from "./lib/popover.ts";
+import { onStageMoved, scrollStageBy, stageBox, stageContent, stageOffset, toStage } from "./lib/stage.ts";
+import { ordered, stepOpen, tabCounts, type ThreadsTab } from "./lib/threadsModel.ts";
+import { usePinned } from "./lib/threadsPin.ts";
+import { isImeCompositionKey } from "./lib/submitKey.ts";
 import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, ownsSpans, showsPage, viewClass, type HtmlView } from "./components/FileView.tsx";
-import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group.tsx";
-import { pageSpans } from "./lib/web.ts";
+import { PAGE_TOP_CLEAR, pageSpans } from "./lib/web.ts";
 import type { Locate, Located } from "./components/PagedView.tsx";
-import { locateInDiff } from "./components/DiffView.tsx";
+import { DiffView, locateInDiff } from "./components/DiffView.tsx";
+import { showsInline } from "./lib/diffModel.ts";
 import { CutNote, NewThreadForm, SelectionButtons } from "./components/NewThread.tsx";
 import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
-import { ThreadCard, ThreadsPanel, threadCounts, Working, type ThreadActions } from "./components/ThreadsPanel.tsx";
-import { ThreadsDrawer } from "./components/ThreadsDrawer.tsx";
+import { DockButton, DockSegments, DockSeparator, HudSlot, Stage, ToolDock } from "./components/hud/index.ts";
+import { isTypingTarget } from "./components/marks/keys.ts";
+import { ThreadCard, threadCounts, Working, type ThreadActions } from "./components/threads/ThreadCard.tsx";
+import { Threads, wholeLabel } from "./components/threads/Threads.tsx";
+import { PINNED_INSET, ThreadsDropdown, ThreadsPinned } from "./components/threads/ThreadsMenu.tsx";
+import { ThreadsSheet } from "./components/threads/ThreadsSheet.tsx";
+import { ThreadsUiContext, useThreadsUi, type ThreadsUi } from "./components/threads/ThreadsUi.tsx";
 import { Badge } from "./components/ui/badge.tsx";
 import { Button } from "./components/ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./components/ui/collapsible.tsx";
@@ -32,7 +43,11 @@ import { Separator } from "./components/ui/separator.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
 import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
-import { isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { findFigures, isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { buildCodeModel } from "./lib/codeModel.ts";
+import { MARKDOWN_SOURCE } from "./lib/highlight.ts";
+import { anchorFromSource, sourceSpan } from "./lib/sourceMap.ts";
+import { TextStage, type DocView, type TextTool } from "./components/text/TextStage.tsx";
 import { buildLayers, canCut } from "./lib/cut.ts";
 import { useLinger } from "./lib/linger.ts";
 import { pulseRects } from "./lib/pulse.ts";
@@ -57,17 +72,18 @@ interface CutPop {
   left: number;
 }
 
-/** The thread popover (narrow screens): which thread, and which of its line boxes it sits by. */
+/** The thread popover (when the Threads panel isn't pinned): which thread, and which of its line boxes it sits by. */
 interface Pop {
   id: string;
   at: RectPick;
 }
 
-/** Where the comment popover goes: under `rect`, near its right end, kept on the page. */
+/** Where the comment popover goes: under `rect`, near its right end, kept on the stage. In the stage's content pixels. */
 function popoverAt(rect: DOMRect): { top: number; left: number } {
   const width = 320;
-  const left = Math.max(8, Math.min(rect.right + window.scrollX - 40, window.scrollX + document.documentElement.clientWidth - width - 8));
-  return { top: rect.bottom + window.scrollY + 8, left };
+  const box = stageBox();
+  const left = Math.max(box.left + 8, Math.min(rect.right - 40, box.right - width - 8));
+  return toStage(left, rect.bottom + 8);
 }
 
 export function App() {
@@ -78,12 +94,6 @@ export function App() {
   }, [title]);
   const docRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
-  /** Where the sticky bits at the top end: the header, and the bar under it (an HTML file's toggle, a web page's tools) while it's stuck there. */
-  const stickyBottom = () => {
-    const header = headerRef.current?.getBoundingClientRect().bottom ?? 0;
-    const bar = document.querySelector("[data-sticky-bar]")?.getBoundingClientRect();
-    return bar && bar.top <= header + 1 ? Math.max(header, bar.bottom) : header;
-  };
   /** The PDF, image or web page view's thread locator. */
   const locateRef = useRef<Locate | null>(null);
   /** The web page view's: shows a thread picked in the list (opening its page first when it's on another). */
@@ -91,6 +101,12 @@ export function App() {
   /** An HTML file: the page itself, or its source. */
   const [htmlView, setHtmlView] = useState<HtmlView>("rendered");
   const wide = useMedia(WIDE_QUERY);
+  /** The Threads component pinned as a side panel (remembered); it can only pin on a wide screen. */
+  const [pinned, setPinned] = usePinned();
+  /** The pinned panel, put away for now with the header's Threads button (not remembered). */
+  const [panelHidden, setPanelHidden] = useState(false);
+  /** The panel shows a thread you pick on the page; otherwise a popover by its passage does. */
+  const sidebar = wide && pinned && !panelHidden;
   const [focusId, setFocusId] = useState<string | null>(null);
   const [sel, setSel] = useState<PendingSelection | null>(null);
   const [cutPop, setCutPop] = useState<CutPop | null>(null);
@@ -98,11 +114,28 @@ export function App() {
   const lastCut = useRef<Anchor | null>(null);
   const [pop, setPop] = useState<Pop | null>(null);
   const [place, setPlace] = useState<PopoverPlace | null>(null);
-  const [drawer, setDrawer] = useState(false);
+  /** The Threads menu (wide, unpinned) or sheet (narrow) is open. */
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [threadsTab, setThreadsTab] = useState<ThreadsTab>("open");
+  /** Goes up to open the whole-file comment box in the Threads component. */
+  const [writeWhole, setWriteWhole] = useState(0);
+  /** Text views (markdown, code): the dock's tool, and a markdown doc shown rendered or as its source. */
+  const [textTool, setTextTool] = useState<TextTool>("select");
+  const [docView, setDocView] = useState<DocView>("rendered");
+  /** Text views: the threads shown as margin cards now (TextStage); a click on their passage opens the card, not a popover. */
+  const marginIds = useRef<ReadonlySet<string>>(new Set());
+  /** Margin cards are on (a new comment gets a card, not a popover). */
+  const [marginOn, setMarginOn] = useState(false);
+  const onCards = useCallback((ids: ReadonlySet<string> | null) => {
+    marginIds.current = ids ?? new Set();
+    setMarginOn(ids !== null);
+  }, []);
   const offline = r.online === false;
   const threads = r.view?.state.threads ?? [];
   const web = r.loaded ? showsPage(r.loaded.kind, htmlView) : false;
   const paged = r.loaded ? hasFileView(r.loaded.kind) || web : false;
+  /** The view fills the stage and moves itself: a web page, an image (pan and zoom). */
+  const fills = web || r.loaded?.kind === "image";
 
   // Where each anchored thread sits in this version of the file (null: lost).
   const spans = useMemo(() => {
@@ -121,40 +154,69 @@ export function App() {
     return m;
   }, [r.loaded, r.model, threads]);
 
+  // A markdown doc's Source view: the raw text as code, its threads mapped onto it (lib/sourceMap.ts).
+  const sourceModel = useMemo(
+    () => (r.loaded?.kind === "markdown" && docView === "source" ? buildCodeModel(r.loaded.text, MARKDOWN_SOURCE) : null),
+    [r.loaded, docView],
+  );
+  /** The model the article draws (the doc, or its source), and where each thread sits in it. */
+  const viewModel = sourceModel ?? r.model;
+  const viewSpans = useMemo(() => {
+    if (!sourceModel || !r.model) return spans;
+    const m = new Map<string, Span | null>();
+    for (const t of threads) if (t.anchor && !t.anchor.dom) m.set(t.id, sourceSpan(r.model, sourceModel, t.anchor, spans.get(t.id)));
+    return m;
+  }, [sourceModel, r.model, threads, spans]);
+  /** An anchor from a span of the drawn model: the doc's own, or (Source view) mapped back to the rendered text. */
+  const anchorAt = (start: number, end: number): Anchor | null => {
+    if (sourceModel && r.model) return anchorFromSource(r.model, sourceModel, start, end);
+    return viewModel ? anchorFor(viewModel, start, end) : null;
+  };
+
   // Paint: open threads, resolved ones (faint), the focused one, and the selection being commented on. Cuts strike through from the moment you cut.
   useLayoutEffect(() => {
     const root = docRef.current;
-    const model = r.model;
+    const model = viewModel;
     if (!root || !model) return;
     const range = (s: Span) => spanToRange(model, root, s.start, s.end);
     const rangeOf = (t: Thread) => {
-      if (isFigureAnchor(t.anchor) || t.anchor?.dom) return null; // drawn on its figure (decorateFigures), or in the rendered page
-      const s = spans.get(t.id);
+      if ((isFigureAnchor(t.anchor) && !sourceModel) || t.anchor?.dom) return null; // drawn on its figure (decorateFigures), or in the rendered page
+      const s = viewSpans.get(t.id);
       return s ? range(s) : null;
     };
     const pending = sel?.writing ? range(sel.span) : null;
     paintHighlights(buildLayers(threads, rangeOf, focusId, pending));
-  }, [r.model, threads, spans, focusId, sel]);
+  }, [viewModel, sourceModel, threads, viewSpans, focusId, sel]);
 
   // A selection in the doc offers a Comment button.
-  const readSelection = useCallback(() => {
+  const readSelection = () => {
     const root = docRef.current;
-    const model = r.model;
+    const model = viewModel;
     if (!root || !model) return;
     const got = selectionToSpan(model, root);
     if (!got) return;
-    const anchor = anchorFor(model, got.start, got.end);
+    const anchor = anchorAt(got.start, got.end);
     if (!anchor) return;
     const rects = got.range.getClientRects();
     const last = rects[rects.length - 1] ?? got.range.getBoundingClientRect();
-    setSel({ anchor, span: { start: (anchor.hint as Span).start, end: (anchor.hint as Span).end }, ...popoverAt(last), writing: false });
-  }, [r.model]);
+    // The Cut tool cuts the selection at once.
+    if (textTool === "cut" && canCut(anchor)) return cutNow(anchor, popoverAt(last));
+    const span = sourceModel ? (trimSpan(model, got.start, got.end) ?? { start: got.start, end: got.end }) : { start: (anchor.hint as Span).start, end: (anchor.hint as Span).end };
+    setSel({ anchor, span, ...popoverAt(last), writing: false });
+  };
 
-  // Code: lines picked in the gutter open the comment box straight away.
-  const commentOnLines = useCallback((anchor: Anchor, at: DOMRect) => {
-    const hint = anchor.hint as Span | undefined; // diffs have none
+  // Code: lines picked in the gutter open the comment box straight away (the Cut tool cuts them).
+  const linesPicked = (picked: Anchor, at: DOMRect) => {
+    const hint = picked.hint as Span | undefined; // diffs have none
+    const anchor = sourceModel && hint ? anchorAt(hint.start, hint.end) : picked;
+    if (!anchor) return;
+    if (textTool === "cut" && r.loaded?.kind !== "diff" && canCut(anchor)) return cutNow(anchor, popoverAt(at));
     setSel({ anchor, span: { start: hint?.start ?? 0, end: hint?.end ?? 0 }, ...popoverAt(at), writing: true });
-  }, []);
+  };
+  const linesPickedRef = useRef(linesPicked);
+  linesPickedRef.current = linesPicked;
+  /** Stable, so the code and diff views don't draw again for it. */
+  const commentOnLines = useCallback((picked: Anchor, at: DOMRect) => linesPickedRef.current(picked, at), []);
 
   // Diffs: a text selection in the diff view offers a Comment button for its lines.
   const offerComment = useCallback((anchor: Anchor, at: DOMRect) => {
@@ -182,7 +244,7 @@ export function App() {
     if (paged) return locateRef.current?.(id) ?? null;
     if (r.loaded?.kind === "diff") return locateInDiff(threads.find((t) => t.id === id) ?? null);
     if (threads.some((t) => t.id === id && t.anchor?.dom)) return null; // on the rendered page, not in the source
-    const figureThread = threads.find((t) => t.id === id && isFigureAnchor(t.anchor));
+    const figureThread = sourceModel ? undefined : threads.find((t) => t.id === id && isFigureAnchor(t.anchor));
     if (figureThread) {
       if (figureThread.lost) return null;
       const figures = readFigures(docRef.current);
@@ -190,31 +252,29 @@ export function App() {
       return f ? { rects: [f.el.getBoundingClientRect()], exact: true } : null;
     }
     const root = docRef.current;
-    const s = spans.get(id);
-    if (!root || !r.model || !s) return null;
-    const rg = spanToRange(r.model, root, s.start, s.end);
+    const s = viewSpans.get(id);
+    if (!root || !viewModel || !s) return null;
+    const rg = spanToRange(viewModel, root, s.start, s.end);
     return rg ? { rects: Array.from(rg.getClientRects()), exact: true } : null;
   };
 
-  /** The part of the viewport a popover may use: under the sticky header (and the HTML view toggle, once it sticks), inside small gutters. */
-  const bounds = (): Box => ({
-    top: stickyBottom() + 4,
-    left: 8,
-    right: document.documentElement.clientWidth - 8,
-    bottom: window.innerHeight - 8,
-  });
+  /** The part of the viewport a popover may use: the stage, inside small gutters. */
+  const bounds = (): Box => {
+    const b = stageBox();
+    return { top: b.top + 8, left: b.left + 8, right: b.right - 8, bottom: b.bottom - 8 };
+  };
 
   // Clicking a highlight focuses its thread (resolved ones too: they stay faint on the page).
   const threadAt = (x: number, y: number): string | null => {
     const root = docRef.current;
-    if (!root || !r.model) return null;
-    const at = offsetAtPoint(r.model, root, x, y);
+    if (!root || !viewModel) return null;
+    const at = offsetAtPoint(viewModel, root, x, y);
     if (at === null) return null;
     let best: string | null = null;
     let bestLen = Infinity;
     for (const t of threads) {
-      const s = spans.get(t.id);
-      if (!s || isFigureAnchor(t.anchor) || t.anchor?.dom) continue;
+      const s = viewSpans.get(t.id);
+      if (!s || (isFigureAnchor(t.anchor) && !sourceModel) || t.anchor?.dom) continue;
       if (at >= s.start && at < s.end && s.end - s.start < bestLen) {
         best = t.id;
         bestLen = s.end - s.start;
@@ -224,60 +284,92 @@ export function App() {
   };
 
   /**
-   * A click on a thread's highlight or marked area. Wide: the sidebar shows
-   * the thread. Narrow: a popover by the passage does. Neither moves the page.
+   * A click on a thread's highlight or marked area. Pinned: the side panel
+   * shows the thread. Otherwise a popover by the passage does. Neither moves the stage.
    */
   const openThread = (id: string | null, point?: { x: number; y: number }) => {
     setFocusId(id);
-    if (!id || wide) return;
+    if (!id || sidebar || marginIds.current.has(id)) return; // pinned: the panel shows it; a margin card: it opens
     const l = located(id);
     setPop({ id, at: l && point ? pickAt(l.rects, point.x, point.y) : "first" });
   };
 
-  /** Scrolls the page to a thread's passage when it's out of view. Only for a thread you picked in the list. */
+  /** Scrolls the stage to a thread's passage when it's out of view. Only for a thread you picked in the list. */
   const reveal = (id: string, smooth: boolean): boolean => {
     const l = located(id);
     const box = l ? pickRect(l.rects, "first") : null;
     if (!box) return false;
-    if (box.top < bounds().top + 16 || box.bottom > window.innerHeight - 40) {
-      window.scrollBy({ top: box.top - window.innerHeight / 3, behavior: smooth ? "smooth" : "auto" });
-    }
+    const b = stageBox();
+    // 72 px at the bottom: the tool dock floats there.
+    if (box.top < b.top + 16 || box.bottom > b.bottom - 72) scrollStageBy(box.top - b.top - (b.bottom - b.top) / 3, smooth);
     return true;
   };
 
-  /** A thread picked in the sidebar or the drawer: the page goes to its passage (you asked), and narrow screens open its popover. */
+  /** A thread picked in the Threads list (or by N): the stage goes to its passage (you asked), and unpinned its popover opens. */
   const pickFromList = (id: string | null) => {
     setFocusId(id);
     if (!id) return;
     const onPage = threads.find((t) => t.id === id)?.anchor?.dom;
     if (onPage && r.loaded?.kind === "html" && htmlView === "source") setHtmlView("rendered");
-    if (onPage && revealRef.current) {
-      // A web page: the page scrolls (or opens the thread's page first); narrow screens get the popover once it's there.
+    if ((onPage || r.loaded?.kind === "image") && revealRef.current) {
+      // A web page: the page scrolls (or opens the thread's page first); an image pans to the area. Unpinned, the popover once it's there.
       const placed = revealRef.current(id);
-      if (wide || !placed) return;
-      setDrawer(false);
+      if (sidebar || !placed) return;
+      setThreadsOpen(false);
       setPop({ id, at: "first" });
       return;
     }
-    if (wide) {
+    if (sidebar) {
       reveal(id, true);
       return;
     }
-    // Whole-file and lost threads have no passage: they stay in the drawer.
+    if (marginIds.current.has(id)) {
+      // Its margin card opens by its passage.
+      setThreadsOpen(false);
+      reveal(id, true);
+      return;
+    }
+    // Whole-file and lost threads have no passage: they stay in the menu, open in place.
     if (!reveal(id, false)) return;
-    setDrawer(false);
+    setThreadsOpen(false);
+    // A diff shows its thread as a card under its lines: no popover (a changed thread has none: it gets one).
+    if (r.loaded?.kind === "diff" && showsInline(threads.find((t) => t.id === id))) return;
     setPop({ id, at: "first" });
   };
+
+  /** N / Shift+N, or a dock's arrows: the next or previous open thread, in the list's order. */
+  const stepThread = (dir: 1 | -1) => {
+    const id = stepOpen(ordered(threads, spans), focusId, dir);
+    if (id) pickFromList(id);
+  };
+  const stepRef = useRef(stepThread);
+  stepRef.current = stepThread;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.repeat || isImeCompositionKey(e)) return;
+      const isN = /^n$/i.test(e.key) || (e.key.length === 1 && /\p{L}/u.test(e.key) && e.code === "KeyN");
+      if (!isN) return;
+      const target = (e.composedPath()[0] ?? e.target) as EventTarget | null;
+      if (target instanceof Element && (isTypingTarget(target as HTMLElement) || target.closest('[role="alertdialog"],[data-figure-lightbox]'))) return;
+      e.preventDefault();
+      stepRef.current(e.shiftKey ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const readSelectionRef = useRef(readSelection);
+  readSelectionRef.current = readSelection;
 
   const closePop = useCallback(() => {
     setPop(null);
     setFocusId(null);
   }, []);
-  const closeDrawer = useCallback(() => setDrawer(false), []);
 
-  // The popover goes by its passage, below or above it, and moves with the page.
+  // The popover goes by its passage, below or above it, and moves with the stage.
   useLayoutEffect(() => {
-    if (!pop || wide) {
+    if (!pop || sidebar) {
       setPlace(null);
       return;
     }
@@ -286,19 +378,25 @@ export function App() {
     const run = () => {
       const l = located(pop.id);
       const box = l ? pickRect(l.rects, pop.at) : null;
-      if (box) setPlace(placePopover(box, bounds(), window.scrollX, window.scrollY));
+      if (box) setPlace(placePopover(box, bounds(), stageOffset().x, stageOffset().y));
       // A PDF page's text may not be laid out yet: try again for a second.
       if ((!l || !l.exact) && ++tries < 60) frame = requestAnimationFrame(run);
     };
     run();
     const onResize = () => run();
     window.addEventListener("resize", onResize);
+    // A view that zoomed (a PDF) moved the passage within the stage.
+    window.addEventListener("roast-layout", onResize);
+    // A fill view panned or zoomed (the image): the passage moved without a scroll.
+    const offMoved = onStageMoved(onResize);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener("resize", onResize);
+      window.removeEventListener("roast-layout", onResize);
+      offMoved();
     };
     // `located` and `bounds` read the latest layout; spans change when threads move.
-  }, [pop, wide, spans]);
+  }, [pop, sidebar, spans]);
 
   // The focused passage pulses once (text views; diff rows and marked areas pulse in CSS).
   // A new thread trading its temporary id for the server's isn't a new focus.
@@ -320,6 +418,14 @@ export function App() {
   const [figure, setFigure] = useState<FigureEl | null>(null);
   const shownFigure = useLinger(figure, 200);
   const markdown = r.loaded?.kind === "markdown";
+  const hasFigures = useMemo(() => (markdown && r.loaded ? findFigures(r.loaded.text).length > 0 : false), [markdown, r.loaded]);
+  /** Rendered or Source: what you were writing or had open by a passage goes (it was on the other view). */
+  const changeDocView = (v: DocView) => {
+    setSel(null);
+    setPop(null);
+    setCutPop(null);
+    setDocView(v);
+  };
 
   useLayoutEffect(() => {
     const root = docRef.current;
@@ -344,7 +450,7 @@ export function App() {
     if (!f) return false;
     setSel(null);
     setPop(null);
-    setDrawer(false);
+    setThreadsOpen(false);
     setFigure(f);
     return true;
   };
@@ -369,12 +475,14 @@ export function App() {
     return threads.filter((t) => on.get(t.id) === index);
   }, [shownFigure.value, threads]);
 
-  // Wide again: the sidebar takes over from the popover and the drawer.
+  // Pinned (or wide again with the panel pinned): the side panel takes over from the popover and the menu.
   useEffect(() => {
-    if (!wide) return;
+    if (!sidebar) return;
     setPop(null);
-    setDrawer(false);
-  }, [wide]);
+    setThreadsOpen(false);
+  }, [sidebar]);
+  // The menu and the sheet are different things: crossing the width closes either.
+  useEffect(() => setThreadsOpen(false), [wide]);
 
   // Focus and the popover follow a new thread from its temporary id to the
   // server's; a thread that's gone (its only draft deleted) drops them.
@@ -425,7 +533,7 @@ export function App() {
   /**
    * Cut: the cut is made now (a draft, struck through at once), then a box
    * by the passage offers its optional note. `at`: where that box goes, in
-   * page pixels.
+   * the stage's content pixels (lib/stage.ts).
    */
   const cutNow = (anchor: Anchor, at: { top: number; left: number }) => {
     if (lastCut.current === anchor) return;
@@ -435,8 +543,9 @@ export function App() {
     setPop(null);
     window.getSelection()?.removeAllRanges();
     setFocusId(ids.threadId);
-    // Kept on the page, as the comment box is (popoverAt): a narrow screen never scrolls sideways.
-    const left = Math.max(window.scrollX + 8, Math.min(at.left, window.scrollX + document.documentElement.clientWidth - 320 - 8));
+    // Kept on the stage, as the comment box is (popoverAt): a narrow screen never scrolls sideways.
+    const width = stageContent()?.clientWidth ?? document.documentElement.clientWidth;
+    const left = Math.max(8, Math.min(at.left, width - 320 - 8));
     setCutPop({ ...ids, top: at.top, left });
   };
   const closeCutPop = useCallback(() => setCutPop(null), []);
@@ -444,28 +553,57 @@ export function App() {
   /** The note goes on the cut's first message, by the id it goes by now. */
   const cutMessage = () => (cutPop ? r.currentId(cutPop.messageId) : null);
 
-  /** A new passage or area comment: wide, the sidebar shows it; narrow, it stays in a popover by its passage. */
+  /** A new passage or area comment: pinned, the side panel shows it; else it stays in a popover by its passage. */
   const created = (id: string) => {
     setFocusId(id);
-    if (!wide) setPop({ id, at: "last" });
+    if (!sidebar && !marginOn && r.loaded?.kind !== "diff") setPop({ id, at: "last" }); // a diff's new thread shows as a card under its lines
   };
 
   const state = r.view?.state;
   const finished = r.outcome === "finished" || (state?.finished ?? false);
   const submit = submitButton({ state: state ?? null, queued: r.view?.submitQueued ?? false, finished, offline });
   const openCount = threads.filter((t) => t.state === "open").length;
-  const panel = (onFocus: (id: string | null) => void, heading = true) =>
+  const kind = r.loaded?.kind;
+
+  /** Pin (from the menu) or unpin (from the panel). Pinning shows the panel. */
+  const pin = (next: boolean) => {
+    setPinned(next);
+    setPanelHidden(false);
+    setThreadsOpen(false);
+  };
+  /** Shows the Threads component wherever it lives now. */
+  const showThreads = () => {
+    if (wide && pinned) setPanelHidden(false);
+    else setThreadsOpen(true);
+  };
+  const threadsUi: ThreadsUi = {
+    open: showThreads,
+    writeWhole: () => {
+      setWriteWhole((n) => n + 1);
+      showThreads();
+    },
+    step: stepThread,
+    openCount,
+  };
+
+  const threadsList = (variant: "menu" | "panel" | "sheet") =>
     r.loaded && (
-      <ThreadsPanel
+      <Threads
         kind={r.loaded.kind}
         threads={threads}
         spans={spans}
         pending={r.view?.pending ?? new Set()}
         focusId={focusId}
-        onFocus={onFocus}
+        onPick={pickFromList}
         actions={actions}
         offline={offline}
-        heading={heading}
+        round={state?.round}
+        variant={variant}
+        tab={threadsTab}
+        onTabChange={setThreadsTab}
+        pinned={pinned}
+        onPinnedChange={wide ? pin : undefined}
+        writeWhole={writeWhole}
         onOpenFigure={markdown ? openFigureOf : undefined}
         pagePath={r.loaded.frame?.path}
       />
@@ -473,13 +611,13 @@ export function App() {
   // The popovers keep their last content while they animate out.
   const comment = useLinger(sel);
   const cutNote = useLinger(cutPop);
-  const threadPop = useLinger(!wide && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
+  const threadPop = useLinger(!sidebar && pop && place && popThread && r.loaded ? { place, t: popThread, kind: r.loaded.kind } : null);
 
   // This tab's Submit finished the review: a moment's confirmation, then the
   // tab closes itself, or says you can close it. A new round brings the review back.
   const finishPhase = useFinishClose(r.outcome === "finished");
 
-  // The sticky header's height: an HTML file's Rendered/Source toggle sticks just under it.
+  // The header's height (it grows with the status line): the stage takes the rest (`--header-h`, for a view's sticky parts).
   const [headerH, setHeaderH] = useState(53);
   useEffect(() => {
     const el = headerRef.current;
@@ -493,10 +631,67 @@ export function App() {
 
   if (finishPhase) return <FinishedScreen phase={finishPhase} file={r.loaded?.displayPath} />;
 
+  const threadsButton = (
+    <Button
+      variant="outline"
+      size="sm"
+      data-threads-toggle
+      aria-expanded={wide && pinned ? !panelHidden : threadsOpen}
+      onClick={wide && !pinned ? undefined : () => (wide ? setPanelHidden((h) => !h) : setThreadsOpen(true))}
+      className={cn(wide && pinned && !panelHidden && "bg-accent")}
+    >
+      <MessageSquare className="size-3.5" />
+      Threads <span className="text-muted-foreground tabular-nums">({tabCounts(threads).open} open)</span>
+    </Button>
+  );
+
+  const htmlToggle = kind === "html" ? <HtmlViewToggle view={htmlView} onChange={setHtmlView} /> : undefined;
+  /** Markdown, code and an HTML file's source: TextStage lays them out (a diff keeps its own layout). */
+  const textView = !!r.loaded && !paged && r.loaded.kind !== "diff";
+
+  const article = r.loaded && (
+    <article
+      ref={docRef}
+      className={`${viewClass(sourceModel ? "code" : r.loaded.kind)} mx-auto w-full`}
+      data-text-tool={textTool}
+      onMouseUp={() => requestAnimationFrame(() => readSelectionRef.current())}
+      onKeyUp={(e) => e.shiftKey && readSelectionRef.current()}
+      onKeyDown={(e) => {
+        // Enter (or Space) on a focused figure opens it.
+        if ((e.key !== "Enter" && e.key !== " ") || !markdown) return;
+        const target = e.target as Element;
+        if (target.matches(FIGURE_SELECTOR) && openFigure(target)) e.preventDefault();
+      }}
+      onClick={(e) => {
+        const s = window.getSelection();
+        if (s && !s.isCollapsed) return;
+        if (markdown && !e.defaultPrevented && openFigure((e.target as Element).closest(FIGURE_SELECTOR))) return;
+        const id = threadAt(e.clientX, e.clientY);
+        if (id) openThread(id, { x: e.clientX, y: e.clientY });
+      }}
+      onMouseMove={(e) => {
+        const el = e.currentTarget;
+        const hit = threadAt(e.clientX, e.clientY) !== null;
+        el.style.cursor = hit ? "pointer" : "";
+      }}
+    >
+      {viewModel && (
+        <TextFileView
+          kind={sourceModel ? "code" : r.loaded.kind}
+          path={r.loaded.displayPath}
+          model={viewModel}
+          pending={sel?.writing ? sel.anchor : null}
+          onLines={commentOnLines}
+        />
+      )}
+    </article>
+  );
+
   return (
-    <div className="min-h-screen">
-      <header ref={headerRef} className="sticky top-0 z-30 border-b border-border bg-background/88 backdrop-blur-md">
-        <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} h-13 items-center gap-2.5 px-4 sm:gap-3 sm:px-6`}>
+    <ThreadsUiContext.Provider value={threadsUi}>
+    <div className="flex h-dvh flex-col overflow-hidden" style={{ "--header-h": `${headerH}px` } as CSSProperties}>
+      <header ref={headerRef} className="relative z-30 shrink-0 border-b border-border bg-background">
+        <div className="flex h-13 items-center gap-2.5 px-4 sm:gap-3 sm:px-5">
           <span className="shrink-0 font-serif text-[1.15rem] leading-none font-semibold tracking-tight text-primary"><span aria-hidden="true" className="mr-1 font-sans">🔥</span>roast</span>
           <Separator orientation="vertical" className="!h-4" />
           <span className="min-w-0 truncate font-mono text-[12.5px] text-soft-foreground" title={r.loaded?.displayPath}>
@@ -508,12 +703,14 @@ export function App() {
             </Badge>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            {!wide && r.loaded && (
-              <Button variant="outline" size="sm" data-threads-toggle aria-expanded={drawer} onClick={() => setDrawer(true)}>
-                <MessageSquare className="size-3.5" />
-                Threads <span className="text-muted-foreground tabular-nums">({openCount} open)</span>
-              </Button>
-            )}
+            {r.loaded &&
+              (wide && !pinned ? (
+                <ThreadsDropdown open={threadsOpen} onOpenChange={setThreadsOpen} trigger={threadsButton}>
+                  {threadsList("menu")}
+                </ThreadsDropdown>
+              ) : (
+                threadsButton
+              ))}
             <SubmitButton label={submit.label} disabled={submit.disabled} hint={submit.hint} onSubmit={r.submit} />
           </div>
         </div>
@@ -521,20 +718,14 @@ export function App() {
       </header>
 
       {!r.loaded ? (
-        <Placeholder waiting={r.online === false} />
+        <div className="min-h-0 flex-1 overflow-auto">
+          <Placeholder waiting={r.online === false} />
+        </div>
       ) : (
-        <main className={`mx-auto grid ${mainWidth(r.loaded.kind)} gap-8 px-4 ${web ? "py-4" : "py-8"} sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]`}>
-          <div className="min-w-0">
-          {r.loaded.kind === "html" && !web && (
-            // The source: the toggle sticks under the header, however far down you are. (Rendered, it's in the page's sticky tool bar.)
-            <div className="sticky z-20 -mt-2 mb-1 bg-background/88 py-2 backdrop-blur-md" style={{ top: headerH }} data-sticky-bar>
-              <HtmlViewToggle view={htmlView} onChange={setHtmlView} />
-            </div>
-          )}
-          {paged ? (
+        <Stage mode={fills ? "fill" : "scroll"} insetRight={sidebar ? PINNED_INSET : 0} overlay={sidebar && <ThreadsPinned top={web ? PAGE_TOP_CLEAR : undefined}>{threadsList("panel")}</ThreadsPinned>}>
+          {fills ? (
             <PagedFileView
-              stickyTop={headerH}
-              lead={r.loaded.kind === "html" ? <HtmlViewToggle view={htmlView} onChange={setHtmlView} /> : undefined}
+              lead={htmlToggle}
               loaded={r.loaded}
               threads={threads}
               focusId={focusId}
@@ -547,46 +738,151 @@ export function App() {
               reveal={revealRef}
               onPatches={r.patchPage}
             />
-          ) : (
-            <article
-              ref={docRef}
-              className={`${viewClass(r.loaded.kind)} mx-auto w-full lg:mx-0`}
-              onMouseUp={() => requestAnimationFrame(readSelection)}
-              onKeyUp={(e) => e.shiftKey && readSelection()}
-              onKeyDown={(e) => {
-                // Enter (or Space) on a focused figure opens it.
-                if ((e.key !== "Enter" && e.key !== " ") || !markdown) return;
-                const target = e.target as Element;
-                if (target.matches(FIGURE_SELECTOR) && openFigure(target)) e.preventDefault();
-              }}
-              onClick={(e) => {
-                const s = window.getSelection();
-                if (s && !s.isCollapsed) return;
-                if (markdown && !e.defaultPrevented && openFigure((e.target as Element).closest(FIGURE_SELECTOR))) return;
-                const id = threadAt(e.clientX, e.clientY);
-                if (id) openThread(id, { x: e.clientX, y: e.clientY });
-              }}
-              onMouseMove={(e) => {
-                const el = e.currentTarget;
-                const hit = threadAt(e.clientX, e.clientY) !== null;
-                el.style.cursor = hit ? "pointer" : "";
-              }}
+          ) : kind === "diff" && r.loaded.diff ? (
+            // A diff: full width, its own dock and Files panel, threads as cards under their lines (docs/ui-layout.md).
+            <DiffView
+              diff={r.loaded.diff}
+              session={r.loaded.session}
+              threads={threads}
+              focusId={focusId}
+              onFocus={(id) => setFocusId(id)}
+              pending={sel?.writing ? sel.anchor : null}
+              onLines={commentOnLines}
+              onSelect={offerComment}
+              actions={actions}
+              pendingIds={r.view?.pending ?? new Set()}
+              offline={offline}
+            />
+          ) : paged ? (
+            // A PDF fills the stage's width with its own backdrop and gutters (pdf/PdfView.tsx).
+            <div className={r.loaded.kind === "pdf" ? undefined : "px-4 pt-6 pb-28 sm:px-6"}>
+              <PagedFileView
+                loaded={r.loaded}
+                threads={threads}
+                focusId={focusId}
+                onFocus={openThread}
+                locate={locateRef}
+                onCreate={(a, text, picture) => created(r.createThread(a, text, picture))}
+                onCut={cutNow}
+                onMoveMarks={r.moveMarks}
+                offline={offline}
+              />
+            </div>
+          ) : textView ? (
+            <TextStage
+              kind={r.loaded.kind}
+              docModel={markdown ? r.model : null}
+              docView={docView}
+              onDocView={markdown ? changeDocView : undefined}
+              figures={hasFigures}
+              tool={textTool}
+              onTool={setTextTool}
+              threads={threads}
+              spans={spans}
+              pending={r.view?.pending ?? new Set()}
+              focusId={focusId}
+              onFocus={setFocusId}
+              actions={actions}
+              offline={offline}
+              located={located}
+              pinned={sidebar}
+              onCards={onCards}
+              wholeLabel={markdown ? "whole doc" : wholeLabel(r.loaded.kind)}
+              dockExtra={htmlToggle}
             >
-              {r.model && (
-                <TextFileView
-                  kind={r.loaded.kind}
-                  path={r.loaded.displayPath}
-                  model={r.model}
-                  pending={sel?.writing ? sel.anchor : null}
-                  onLines={commentOnLines}
-                  diffView={r.loaded.diff && { diff: r.loaded.diff, session: r.loaded.session, threads, focusId, onFocus: openThread, onSelect: offerComment }}
-                />
-              )}
-            </article>
+              {article}
+            </TextStage>
+          ) : (
+            <div className={`mx-auto ${mainWidth(r.loaded.kind)} px-4 pt-8 pb-28 sm:px-6`}>
+              <HudSlot at="bottom-center">
+                <ReviewDock wholeLabel={wholeLabel(r.loaded.kind)}>{htmlToggle}</ReviewDock>
+              </HudSlot>
+              {article}
+            </div>
           )}
-          </div>
-          {wide && <aside className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1 pb-8 [scrollbar-width:thin]">{panel(pickFromList)}</aside>}
-        </main>
+
+          {threadPop.value && (
+            <AnchoredPopover
+              data-thread-popover
+              open={threadPop.open}
+              dismissible
+              onClose={closePop}
+              at={threadPop.value.place}
+              above={threadPop.value.place.above}
+              style={{ width: threadPop.value.place.width }}
+            >
+              <div className="overflow-y-auto overscroll-contain rounded-lg" style={{ maxHeight: threadPop.value.place.maxHeight }}>
+                <ThreadCard
+                  variant="popover"
+                  kind={threadPop.value.kind}
+                  t={threadPop.value.t}
+                  span={spans.get(threadPop.value.t.id)}
+                  pending={r.view?.pending ?? new Set()}
+                  focused
+                  onFocus={() => {}}
+                  actions={actions}
+                  offline={offline}
+                  onClose={closePop}
+                  pagePath={r.loaded?.frame?.path}
+                />
+              </div>
+            </AnchoredPopover>
+          )}
+
+          {comment.value && (
+            <AnchoredPopover
+              data-comment-popover
+              open={comment.open}
+              at={comment.value}
+              className={comment.value.writing ? "w-80 max-w-[calc(100vw-16px)] p-3" : "p-1"}
+              onMouseUp={(e) => e.stopPropagation()}
+            >
+              {comment.value.writing ? (
+                <NewThreadForm
+                  quote={comment.value.anchor.quote || (comment.value.anchor.path ? `${comment.value.anchor.path} (whole file)` : "")}
+                  offline={offline}
+                  onCut={canCut(comment.value.anchor) ? cutSelection : undefined}
+                  onSend={(text) => {
+                    if (!sel) return;
+                    created(r.createThread(sel.anchor, text));
+                    setSel(null);
+                  }}
+                  onCancel={() => setSel(null)}
+                />
+              ) : (
+                <SelectionButtons onComment={write} onCut={canCut(comment.value.anchor) ? cutSelection : undefined} />
+              )}
+            </AnchoredPopover>
+          )}
+
+          {cutNote.value && (
+            <AnchoredPopover
+              data-cut-popover
+              open={cutNote.open}
+              dismissible
+              onClose={closeCutPop}
+              at={cutNote.value}
+              className="w-80 max-w-[calc(100vw-16px)] p-3"
+              onMouseUp={(e) => e.stopPropagation()}
+            >
+              <CutNote
+                key={cutNote.value.messageId}
+                offline={offline}
+                onSave={(note) => {
+                  const id = cutMessage();
+                  if (id) r.editMessage(id, note);
+                }}
+                onUndo={() => {
+                  const id = cutMessage();
+                  if (id) r.deleteMessage(id);
+                  setFocusId(null);
+                  setCutPop(null);
+                }}
+                onClose={closeCutPop}
+              />
+            </AnchoredPopover>
+          )}
+        </Stage>
       )}
 
       {shownFigure.value && r.loaded && (
@@ -610,107 +906,53 @@ export function App() {
       )}
 
       {!wide && r.loaded && (
-        <ThreadsDrawer open={drawer} onOpenChange={setDrawer} counts={threadCounts(threads)}>
-          {panel(pickFromList, false)}
-        </ThreadsDrawer>
-      )}
-
-      {threadPop.value && (
-        <AnchoredPopover
-          data-thread-popover
-          open={threadPop.open}
-          dismissible
-          onClose={closePop}
-          at={threadPop.value.place}
-          above={threadPop.value.place.above}
-          style={{ width: threadPop.value.place.width }}
-        >
-          <div className="overflow-y-auto overscroll-contain rounded-lg" style={{ maxHeight: threadPop.value.place.maxHeight }}>
-            <ThreadCard
-              variant="popover"
-              kind={threadPop.value.kind}
-              t={threadPop.value.t}
-              span={spans.get(threadPop.value.t.id)}
-              pending={r.view?.pending ?? new Set()}
-              focused
-              onFocus={() => {}}
-              actions={actions}
-              offline={offline}
-              onClose={closePop}
-              pagePath={r.loaded?.frame?.path}
-            />
-          </div>
-        </AnchoredPopover>
-      )}
-
-      {comment.value && (
-        <AnchoredPopover
-          data-comment-popover
-          open={comment.open}
-          at={comment.value}
-          className={comment.value.writing ? "w-80 max-w-[calc(100vw-16px)] p-3" : "p-1"}
-          onMouseUp={(e) => e.stopPropagation()}
-        >
-          {comment.value.writing ? (
-            <NewThreadForm
-              quote={comment.value.anchor.quote || (comment.value.anchor.path ? `${comment.value.anchor.path} (whole file)` : "")}
-              offline={offline}
-              onCut={canCut(comment.value.anchor) ? cutSelection : undefined}
-              onSend={(text) => {
-                if (!sel) return;
-                created(r.createThread(sel.anchor, text));
-                setSel(null);
-              }}
-              onCancel={() => setSel(null)}
-            />
-          ) : (
-            <SelectionButtons onComment={write} onCut={canCut(comment.value.anchor) ? cutSelection : undefined} />
-          )}
-        </AnchoredPopover>
-      )}
-
-      {cutNote.value && (
-        <AnchoredPopover
-          data-cut-popover
-          open={cutNote.open}
-          dismissible
-          onClose={closeCutPop}
-          at={cutNote.value}
-          className="w-80 max-w-[calc(100vw-16px)] p-3"
-          onMouseUp={(e) => e.stopPropagation()}
-        >
-          <CutNote
-            key={cutNote.value.messageId}
-            offline={offline}
-            onSave={(note) => {
-              const id = cutMessage();
-              if (id) r.editMessage(id, note);
-            }}
-            onUndo={() => {
-              const id = cutMessage();
-              if (id) r.deleteMessage(id);
-              setFocusId(null);
-              setCutPop(null);
-            }}
-            onClose={closeCutPop}
-          />
-        </AnchoredPopover>
+        <ThreadsSheet open={threadsOpen} onOpenChange={setThreadsOpen} counts={threadCounts(threads)}>
+          {threadsList("sheet")}
+        </ThreadsSheet>
       )}
     </div>
+    </ThreadsUiContext.Provider>
+  );
+}
+
+/**
+ * The text views' dock (markdown, code, a diff, an HTML file's source) until
+ * each gets its own: the previous and next open thread, a comment on the
+ * whole file, and what the view adds (an HTML file's Rendered/Source switch).
+ */
+function ReviewDock({ wholeLabel: whole, children }: { wholeLabel: string; children?: ReactNode }) {
+  const ui = useThreadsUi();
+  return (
+    <ToolDock label="Review">
+      <DockButton label="Previous open thread" keys="⇧N" onClick={() => ui.step(-1)} disabled={ui.openCount === 0}>
+        <ChevronUp />
+      </DockButton>
+      <DockButton label="Next open thread" keys="N" onClick={() => ui.step(1)} disabled={ui.openCount === 0}>
+        <ChevronDown />
+      </DockButton>
+      <DockSeparator />
+      <DockButton label={`Comment on the ${whole}`} onClick={ui.writeWhole}>
+        <MessageSquarePlus />
+      </DockButton>
+      {children && <DockSeparator />}
+      {children}
+    </ToolDock>
   );
 }
 
 /** An HTML file: the page as it renders (its scripts run), or its source, each with its own comments. */
 function HtmlViewToggle({ view, onChange }: { view: HtmlView; onChange: (v: HtmlView) => void }) {
   return (
-    <ToggleGroup type="single" value={view} onValueChange={(v) => v && onChange(v as HtmlView)} aria-label="Show the page" className="w-fit rounded-lg border border-border bg-card p-1" data-html-view>
-      <ToggleGroupItem value="rendered" data-view="rendered" className="h-7 w-auto px-3 text-[13px]">
-        Rendered
-      </ToggleGroupItem>
-      <ToggleGroupItem value="source" data-view="source" className="h-7 w-auto px-3 text-[13px]">
-        Source
-      </ToggleGroupItem>
-    </ToggleGroup>
+    <DockSegments
+      label="Show the page"
+      value={view}
+      onChange={onChange}
+      data-html-view
+      options={[
+        { value: "rendered", label: "Rendered" },
+        { value: "source", label: "Source" },
+      ]}
+    />
   );
 }
 
@@ -774,7 +1016,7 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
 
   return (
     <Collapsible open={showQueue && queued > 0} onOpenChange={setShowQueue} className="roast-arrive border-t border-border bg-muted/70">
-      <div className={`mx-auto flex ${mainWidth(r.loaded?.kind)} min-h-8 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-xs sm:px-6`} role="status">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1 text-xs sm:px-5" role="status">
         {message &&
           (tone === "done" ? (
             <span className="flex items-center gap-1.5 font-medium text-ok-foreground">
@@ -806,7 +1048,7 @@ function StatusBar({ r, finished }: { r: ReturnType<typeof useReview>; finished:
         ))}
       </div>
       <CollapsibleContent open={showQueue && queued > 0}>
-        <ol className={`mx-auto ${mainWidth(r.loaded?.kind)} list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[11.5px] text-soft-foreground sm:px-6 sm:pl-12`}>
+        <ol className="list-decimal space-y-0.5 px-4 pb-2 pl-10 text-[11.5px] text-soft-foreground sm:px-5 sm:pl-12">
           {r.queueLines.map((l, i) => (
             <li key={i}>{l}</li>
           ))}

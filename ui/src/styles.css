@@ -40,6 +40,14 @@
   --ok: #e4f1e6;
   --ok-foreground: #2f6b3a;
   --code: #f3f0eb;
+  /* The HUD (components/hud): the dark tool dock, and the light floating panels and pills. */
+  --dock: rgb(35 32 28 / 0.92);
+  --dock-foreground: #ebe6df;
+  --dock-active: #b35a22;
+  --hud: rgb(255 255 255 / 0.94);
+  --hud-shadow: 0 8px 24px rgb(35 32 28 / 0.12);
+  --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+  --menu-shadow: 0 24px 60px rgb(35 32 28 / 0.22), 0 2px 6px rgb(35 32 28 / 0.08);
   color-scheme: light;
 }
 
@@ -75,6 +83,13 @@
     --ok: #1f3324;
     --ok-foreground: #8fd19e;
     --code: #24221f;
+    --dock: rgb(42 39 35 / 0.94);
+    --dock-foreground: #ebe6df;
+    --dock-active: #b35a22;
+    --hud: rgb(35 33 30 / 0.94);
+    --hud-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+    --dock-shadow: 0 10px 30px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.06);
+    --menu-shadow: 0 24px 60px rgb(0 0 0 / 0.55), 0 2px 6px rgb(0 0 0 / 0.3);
     color-scheme: dark;
   }
 }
@@ -115,6 +130,13 @@
   --color-ok: var(--ok);
   --color-ok-foreground: var(--ok-foreground);
   --color-code: var(--code);
+  --color-dock: var(--dock);
+  --color-dock-foreground: var(--dock-foreground);
+  --color-dock-active: var(--dock-active);
+  --color-hud: var(--hud);
+  --shadow-hud: var(--hud-shadow);
+  --shadow-dock: var(--dock-shadow);
+  --shadow-menu: var(--menu-shadow);
 }
 
 @layer base {
@@ -143,6 +165,17 @@
   from {
     opacity: 0;
     transform: translateY(4px);
+  }
+}
+
+/* A HUD piece (a dock, a panel, a pill) as it comes in: fades up 6px. */
+@utility roast-hud-in {
+  animation: roast-hud-in 200ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+@keyframes roast-hud-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
   }
 }
 
@@ -1077,4 +1110,42 @@ article.doc [data-figure-threads]::after {
 }
 article.doc [data-figure-state="resolved"]::after {
   background: var(--muted-foreground);
+}
+
+/* ---- text views on the stage (components/text/TextStage.tsx) ---- */
+
+/* The reading column sets the doc's width (~680 px). */
+[data-text-column] > .doc {
+  max-width: none;
+}
+/* Area (R): the text stays put; the figures take the click and open enlarged to mark an area. */
+article.doc[data-text-tool="area"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+article.doc[data-text-tool="area"] .doc-figure {
+  cursor: crosshair;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--highlight) 45%, transparent);
+  transition: box-shadow 150ms ease-out;
+}
+article.doc[data-text-tool="area"] .doc-figure:hover {
+  box-shadow: 0 0 0 3px var(--highlight);
+}
+/* Cut (X): a selection shows what goes, in the cut's red. */
+article.doc[data-text-tool="cut"] ::selection {
+  background-color: color-mix(in srgb, var(--destructive) 22%, transparent);
+}
+
+/* ---- PDF view (components/pdf/PdfView.tsx): the warm grey the pages sit on ---- */
+
+:root {
+  --pdf-backdrop: #e7e2db;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --pdf-backdrop: #2a2723;
+  }
+}
+@theme inline {
+  --color-pdf-backdrop: var(--pdf-backdrop);
 }

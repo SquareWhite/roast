@@ -6,11 +6,13 @@ PRD item 4: comments on diffs and pull requests. The loop stays as it is (commen
 
 ## What you see
 
-- A list of changed files on the left: status letter (A, M, D, R), `+12 −3`, and a count of open threads. Click a file to jump to it.
-- Every file's diff below the next, on one page, like "Files changed" on GitHub. Unified view (old and new lines interleaved), syntax highlighting, old and new line numbers in the gutter.
-- Click or drag in the gutter to comment on lines, as in a code file today. A drag on removed lines comments on the old side; on added or unchanged lines, the new side. Selecting text works too.
-- A Comment button on each file header for a comment on the whole file, and the usual whole-review comment.
-- The threads panel as today, grouped by file. A thread whose code the agent changed moves to a "Code changed" section, with the lines you commented on quoted.
+- A **Files** panel floating top left: the changed files as a tree (folders first, as Plannotator's), each file's open threads, a tick for a viewed file, and "N of M viewed" at its foot. Click a file to jump to it. It folds to a button; on a phone it opens from the dock. On a wide screen the diff starts right of it.
+- Every file's diff below the next, full width, like "Files changed" on GitHub, in the tree's order. Each file has a sticky header: a chevron that folds it, its path with the file name bold, a new/deleted/renamed badge, `+12 −3`, its open threads, a Comment button for the whole file, and a **Viewed** tick that folds it.
+- **Split** (old left, new right, a rule between them, hatched filler where a side has no line) or **Unified** (interleaved), from the dock, remembered per viewer. A phone always shows Unified. Hunk headers run across both sides. A removed line and the added line that replaced it get **word-level highlights** (a small token diff, `lib/wordDiff.ts`) over the syntax colours; a line rewritten past recognition gets none.
+- Click or drag in the gutter to comment on lines, as in a code file. A drag on removed lines comments on the old side; on added or unchanged lines, the new side. Selecting text works too (in Split, a selection keeps to the side it starts on).
+- Threads show as **cards under their last line** (in Split, under their side), and a file's whole-file threads at its top: the messages, Reply and Resolve. A resolved one folds to a line. The threads panel lists them too, grouped by file. A thread whose code the agent changed moves to a "Code changed" section, with the lines you commented on quoted; it has no card, so picking it opens the popover by the code as it is now.
+- The dock: previous / next file with "2 / 4", Split | Unified, next open thread (N), and a comment on the whole change.
+- **Viewed** is per viewer (localStorage), kept under the file's path and a hash of its patch: when the agent changes the file, the tick goes.
 - A header line naming what you review: `feature/login: changes since main`.
 
 ## The CLI
@@ -165,13 +167,12 @@ The server re-attaches diff threads when `roast diff` starts. The tab never send
 
 ## Not in this step
 
-- Split view (old and new side by side).
 - Expanding context past a hunk, and comments on lines outside the diff.
 - Suggested code (Plannotator's `suggestedCode` and `originalCode`): PRD item 6.
 - Posting comments to GitHub, reviewing a PR without checking it out, GitLab and Bitbucket.
 - One commit at a time, jj and other version control.
 - Images and other binary files: listed with their status, not drawn.
-- A whitespace toggle, "viewed" ticks, rendered markdown diffs.
+- A whitespace toggle, rendered markdown diffs. (Split view and Viewed ticks came with the full-screen view, phase B.)
 
 ## Open questions
 

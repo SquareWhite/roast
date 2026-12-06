@@ -1,0 +1,156 @@
+# The tab's layout: shell, HUD and Threads
+
+Nov 26, 2026 · SquareWhite · Status: phase A built (shared foundation); phase B redoes each view on it
+
+The tab is the roast header on top and the reviewed file **full screen** under it, edge to edge. The controls float over the file as a **HUD**: a dark tool dock at the bottom centre, light floating panels and pills in the corners, a zoom dock at the bottom right where a kind zooms. The threads live in **one Threads component**: a menu from the header's Threads button, which can be pinned as a floating side panel on the right.
+
+This page is the contract a view builds on. The mockups the design came from live outside the repo; the numbers below are theirs.
+
+## The shell
+
+```
+App (h-dvh, flex column, the page never scrolls)
+├─ header           the 🔥 roast mark, file name, round badge, Threads button, Submit; the status line under it
+└─ Stage            everything under the header (components/hud/Stage.tsx)
+   ├─ [data-stage]          the scroller: overflow auto ("scroll") or hidden ("fill")
+   │  └─ [data-stage-content]   the view, and the popovers by its passages (position: relative)
+   ├─ [data-hud]            the HUD layer: five slots (pointer-events: none; what's in them takes the pointer)
+   └─ overlay               the pinned Threads panel
+```
+
+- **The body never scrolls.** A view that scrolls (markdown, code, a diff, PDF pages today) scrolls inside the stage. A view that fills the stage (a web page's frame; image and PDF once they pan and zoom) sets `mode="fill"` and handles its own movement.
+- **Stage coordinates.** A popover by a passage (`AnchoredPopover`) is placed in `[data-stage-content]`'s pixels, so it moves with the stage as it scrolls. `lib/stage.ts` converts and scrolls: `toStage(clientX, clientY)`, `stageOffset()`, `stageBox()` (the stage's viewport box), `scrollStageBy(dy, smooth)`, `scrollStageTo(y, at, smooth)`. Without a stage (a test page) they fall back to the window. Never use `window.scrollX/Y` or `window.scrollBy` in a view. A fill view that pans or zooms its content itself calls `stageMoved()` after each move, so App places the popover by a passage again (`onStageMoved(fn)` subscribes; once a frame at most).
+- **CSS variables** on the stage: `--threads-inset` (the pinned panel's room on the right: 412 px, or 0), `--stage-h` (the stage's height, for a sticky part's `max-height`). App sets `--header-h` on the shell.
+- **Scroll views keep clear of the pinned panel**: in `mode="scroll"` the content gets `padding-right: var(--threads-inset)` from 1024 px up. A fill view floats under the panel (as in the web page mockup) unless it adds the padding itself.
+- **Room for the dock**: a scrolling view ends with about 112 px of padding (`pb-28`) so its last lines clear the dock.
+
+## HUD primitives (`ui/src/components/hud/`)
+
+All are shadcn/Tailwind on roast's tokens, with Radix for toggle groups and tooltips. They come in with `roast-hud-in` (fade up 6 px, 200 ms). Colours: `bg-dock` / `text-dock-foreground` / `bg-dock-active` (the dark pill, the same in light and dark), `bg-hud` with `shadow-hud` (light panels and pills), `shadow-dock`, `shadow-menu`.
+
+### `HudSlot` and `HudInline`
+
+```tsx
+<HudSlot at="bottom-center">…</HudSlot>   // "top-left" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right"
+```
+
+Portals its children into that slot of the stage's HUD. A view never positions its own HUD. Slots: top-left and top-right 16 px in (top-right and bottom-right keep clear of the pinned panel), bottom-centre 20 px up and centred on the stage left of the panel, bottom-left/right 20 px up. On a phone (< 640 px) the bottom-left/right slots rise above the dock. Outside a stage, or inside `<HudInline>`, a slot renders in place: FigureLightbox wraps PagedView in `HudInline` so its dock sits above the figure in its own dialog.
+
+### `ToolDock` (dark pill)
+
+```tsx
+<ToolDock label="Marking tools">
+  <DockTools value={tool} onChange={setTool} tools={[{ id: "box", label: "Box", icon: <BoxIcon />, keys: "B" }]} />
+  <DockSeparator />
+  <DockSwatches value={color} onChange={setColor} colors={COLORS} name={(c) => COLOR_NAMES[c]} />
+  <DockButton label="Undo" onClick={undo} disabled={!canUndo}><UndoIcon /></DockButton>
+  <DockSegments label="Show the page" value={view} onChange={setView} options={[{ value: "rendered", label: "Rendered" }, { value: "source", label: "Source" }]} />
+  <DockText>3 / 12</DockText>
+</ToolDock>
+```
+
+- `ToolDock` `{ label, className, …div props }`: `role="toolbar"`, 5 px padding, rounded 14, wraps on a narrow screen.
+- `DockButton` `{ label, keys?, active?, text?, tipSide?, …button props }`: 36 px, its tooltip says `label` with the key in a `Kbd`; `active` sets `aria-pressed` (the accent fill); `text` makes a word button (Fit, Split).
+- `DockTools` `{ value, onChange, tools: { id, label, icon, keys? }[], label?, tipSide? }`: one pressed tool (Radix Toggle Group, arrow keys move, `aria-checked`).
+- `DockSwatches` `{ value, onChange, colors, name?, tipSide? }`: colour swatches, one ringed.
+- `DockSegments` `{ value, onChange, options: { value, label }[], label }`: a word switch; each item has `data-view={value}`.
+- `DockSeparator`, `DockText` (tabular numbers), and `dockItem` / `dockSurface` / `tipWithKey` for anything custom (a minimap).
+- Tooltips go above (`tipSide="top"`) since the dock is at the bottom.
+
+The marks dock is `marks/Toolbar.tsx`: `{ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint?, tipSide?, children? }`. Its keys stay in `marks/keys.ts` (V B A C P, Escape back to text), unchanged; `hint` is read out to a screen reader only; `children` go after the marks (an HTML file's Rendered/Source switch).
+
+### `ZoomDock`
+
+```tsx
+<HudSlot at="bottom-right">
+  <ZoomDock zoom={scale} onZoomIn={…} onZoomOut={…} canZoomIn canZoomOut preset={mode} onPreset={setMode} presets={DEFAULT_PRESETS} />
+</HudSlot>
+```
+
+Props only, no zoom maths: `zoom` (1 = 100%), `onZoomIn`, `onZoomOut`, `canZoomIn?`, `canZoomOut?`, `presets?` (default Fit and 1:1; a PDF passes Width and Page), `preset?` (the one pressed, null after a zoom by hand), `onPreset?(id)`. For the maths, start from Plannotator's `packages/ui/components/ImageZoomStage.tsx` and `imageZoom.ts`.
+
+### `FloatingPanel` (light card)
+
+```tsx
+<HudSlot at="top-left">
+  <FloatingPanel title="Contents" open={open} onOpenChange={setOpen} side="left" className="w-[200px]">…</FloatingPanel>
+</HudSlot>
+```
+
+`{ title, icon?, open?, defaultOpen?, onOpenChange?, side?, className?, maxHeight?, children }`. A light card, rounded 14, its title and a fold arrow on top; folded, it's a small button with the title. The body scrolls past `maxHeight` (default the stage less 120 px). Use it for page thumbnails, contents, a diff's file tree.
+
+### `HudPill`
+
+```tsx
+<HudPill>…</HudPill>                                 // a div: the address bar
+<HudPill asButton onClick={…}>1 thread</HudPill>     // a button
+```
+
+A light pill, 36 px tall, rounded 12. `hudButton` styles a 32 px button inside it or a panel; `hudSurface` is the shared light surface.
+
+## The Threads component (`ui/src/components/threads/`)
+
+`Threads.tsx` is the list; `ThreadsMenu.tsx` places it (`ThreadsDropdown`: a Radix Popover under the header button, 420 px; `ThreadsPinned`: an `<aside data-threads-pinned>` 380 px wide, 16 px from the stage's right and bottom and, by default, its top: `top` moves it down, as a web page does to keep its own top bar clear, `PAGE_TOP_CLEAR` in `lib/web.ts`); `ThreadsSheet.tsx` is the narrow screen's sheet; `ThreadCard.tsx` is a card.
+
+```tsx
+<Threads kind threads spans pending focusId onPick actions offline round variant="menu" | "panel" | "sheet"
+         tab onTabChange pinned onPinnedChange writeWhole onOpenFigure pagePath />
+```
+
+- **Header**: Threads, the round, Clear resolved (asks first), and the pin button (wide screens only: `onPinnedChange`).
+- **Tabs** (`lib/threadsModel.ts`): Open (open, the agent has seen it), Drafts (any draft message), Resolved, All, each with its count. The focused thread always shows, whatever the tab. App keeps the tab, so the menu and the panel share it.
+- **Grouping**: a diff by file, a web review by page path, a PDF by page; other kinds aren't grouped. Lost and Code changed are sections at the end.
+- **A card** folds to: its quote, where it is, its first message, the agent's last reply (or "waiting for the agent…"), the message count, Draft and "asked @agent" badges, Reopen on a resolved one. Picking it (`onPick`) focuses it (a ring), unfolds it to the whole thread (messages, Reply, Resolve, edit and delete drafts), and jumps to its anchor.
+- **Drafts strip** (Open and All): "N drafts go to the agent when you submit", with Show (the Drafts tab).
+- **Resolved row** (Open): "3 resolved · 2 by the agent", unfolds to their cards.
+- **Pinned** is remembered per viewer (`lib/threadsPin.ts`, localStorage, every call in try/catch); pinned by default. The header button hides and shows the pinned panel, or opens the menu when unpinned, or the sheet on a narrow screen.
+- **Where a thread shows** when you click its highlight: pinned, in the panel; otherwise in the thread popover by its passage (`[data-thread-popover]`). Picking a card in the menu or the sheet closes it and opens that popover; a whole-file or lost thread stays in the list, unfolded.
+- **Keys**: N / Shift+N go to the next / previous open thread in the list's order (no on-screen hint). Never while typing, with ⌘/Ctrl/Alt, or in a dialog. In a web page the bridge forwards the key to the tab.
+
+`ThreadsUi` (`threads/ThreadsUi.tsx`, `useThreadsUi()`) is what a dock may ask of it: `open()`, `writeWhole()` (the whole-file comment box, shown), `step(1 | -1)` (as N / Shift+N), `openCount`.
+
+## Z-index layers
+
+| Layer | z | Where |
+| --- | --- | --- |
+| Page marks and outlines | 2–5 | PagedView's canvas and regions, the pulse |
+| The view's sticky bits | 10–20 | DiffView's file headers |
+| HUD slots | 20 | `[data-hud]` |
+| Pinned Threads panel | 25 | `[data-threads-pinned]` |
+| Header | 30 | |
+| Popovers by a passage | 40 | `AnchoredPopover` (in the stage's content, over the HUD) |
+| Threads menu | 50 | `[data-threads-menu]` |
+| Sheet, figure dialog | 59–60 | `[data-drawer]`, `[data-figure-lightbox]` |
+| Alert dialogs | 70–71 | Delete draft, Clear resolved |
+| Tooltips | 80 | |
+
+## How a view plugs in
+
+A view is rendered by App inside `<Stage>`. It provides:
+
+1. **Its mode**: `scroll` (it scrolls in the stage) or `fill` (it fills `h-full` and moves itself). App picks it per kind (`web ? "fill" : "scroll"` today; phase B flips image and PDF to `fill` when they pan and zoom).
+2. **Its tool set**: one `ToolDock` in `<HudSlot at="bottom-center">`. Marks tools come from `marks/Toolbar.tsx` with the view's own controls as children (a page step, Split/Unified, Rendered/Source). The text views share App's `ReviewDock` (previous/next open thread, comment on the whole file, the HTML Rendered/Source switch) until each gets its own.
+3. **Optional panels**: `FloatingPanel` (top-left: pages, contents, files) and `HudPill` (top-left: an address bar; top-right: a status pill).
+4. **Zoom handlers**, if it zooms: its own scale, fed to a `ZoomDock` in `<HudSlot at="bottom-right">`.
+5. **Its thread locator** (`locate`, viewport rects for a thread) and, for a page that can show another page first, `reveal`, as PagedView and WebView do now. App uses them for the popover by a passage, the pulse, and scrolling to a picked thread.
+6. **After a zoom** that moves passages within the stage, fire `window.dispatchEvent(new Event("roast-layout"))`: App places the thread popover again (as on a resize).
+7. **Coordinates**: popovers in its own positioned box are fine (PagedView, WebView); anything App places (a cut's note box) is in stage pixels: call `toStage(clientX, clientY)`.
+
+What each view still needs from phase B:
+
+- **Web page**: done. One `WebDock` at the bottom (back, forward, reload and the page's path; T R A P; Interact I; Hide marks H; Rendered/Source), no HUD in the top slots, the pinned panel 72 px down (docs/web-pages.md).
+- **PDF** (built, `components/pdf/`): stays in `scroll` mode, so popovers by a passage, a picked thread's scroll and the cut's note box work unchanged; a zoom resizes the pages and scrolls the stage to keep the point under the pointer. ZoomDock (Width / Page, ctrl/⌘+wheel, pinch, `+ - 0`), a page step in the dock (a pill at the top right on a phone), page thumbnails in a FloatingPanel with thread dots, numbered margin pins. The zoom dock rises above the tool dock when they'd meet.
+- **Image**: done (`image/ImageView.tsx`, maths in `lib/zoom.ts`): `fill` mode, a dot grid, opens centred at Fit (never past 100%), wheel or pinch zooms about the cursor, a two-finger scroll pans once zoomed, Space + drag or the hand (V) pans, keys 0 / 1 / + / −, ZoomDock (Fit, 1:1), a minimap bottom left (top left on a phone) once the image overflows, a hint at Fit. Marks live in page widths, drawn on one stage-sized canvas, so they follow the view. It sets `reveal` too: a thread picked in the list pans to its area. FigureLightbox uses the same view (`hud="local"`: its docks float over the figure's canvas, no stage HUD).
+- **Markdown**: done (see "Text views" below).
+- **Code**: done (see "Text views" below); maybe a symbols panel later.
+- **Diff** (done, phase B): App renders `DiffView` straight on the stage (`scroll`, full width), not through `TextFileView`. Its Files tree is a FloatingPanel (top left; on a phone it opens from the dock) and the diff starts right of it on a wide screen; its dock has file steps, Split / Unified, next open thread and the whole-change comment. Threads show as cards under their lines (`ThreadCard variant="inline"`), so App opens no popover for them (`showsInline` in `lib/diffModel.ts`); a changed thread still gets one. See docs/code-review.md.
+
+## Text views: markdown and code (`components/text/`)
+
+A markdown doc, a code file and an HTML file's source render in `TextStage`. App still draws the article (selections, highlights, figures) and hands it in as `children`; TextStage lays it out and floats the rest round it.
+
+- **The column**: a doc reads in a ~680 px column, code gets up to 1100 px. Pinned, the stage's padding keeps it clear of the panel and it centres in what's left.
+- **Margin cards** (`MarginCards.tsx`): unpinned, with room (`lib/margin.ts` `marginLayout`: a doc from about 1190 px of stage, code from about 980), each open thread on a passage gets a 300 px card beside it. The column stays centred while the cards fit, else it moves left (never under the Contents panel) and narrows to 600 px; narrower still, no cards. Cards stack without overlapping (`stackCards`): each by its passage or just under the card above; a focused card stays by its passage and the ones above move up. A card folds to where, your message and the agent's reply (a draft in the draft yellow; a cut draft one line with Add note); a click opens it to the whole thread (ThreadCard's popover variant, same width), Escape folds it. With cards on, a click on a highlight, a pick in the menu or N opens the card instead of a popover; resolved threads (no card) still get the popover. App learns which threads have cards through `onCards` (null: cards off).
+- **Contents** (`Contents.tsx`, `lib/contents.ts`): a FloatingPanel top left with the h1–h3 headings, the section being read (from the headings' tops as the stage scrolls), an amber count of open threads per section (a section runs to the next listed heading), a click scrolls there. Only with 2+ headings; it starts folded when it would cover the column.
+- **Dock**: Select text (T), Area (R: a rendered doc with figures; a click on a figure opens it enlarged), Cut (X: a selection, or gutter lines, is cut at once and the note box follows), Escape back to Select; Comment on the whole doc (file); a doc's **Source** switch; an HTML file's Rendered/Source switch after them. Keys never fire while typing, with a modifier, or in a dialog (`lib/textTools.ts`).
+- **Source** (`lib/sourceMap.ts`): the raw markdown in the code view (coloured with a markdown grammar registered privately as `MARKDOWN_SOURCE`, so ```md fences and diffs stay plain). Threads stay anchored to the rendered text: a thread's span maps onto the source by a greedy walk of each line range (rendering only drops syntax), falling back to whole lines; a selection or gutter lines in the source map back to the rendered text, so a thread made in Source shows in the rendered doc and the agent gets the same kind of quote.

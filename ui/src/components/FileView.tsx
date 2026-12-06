@@ -1,6 +1,7 @@
 // The reviewed file, drawn by kind. Written for roast. Text kinds (markdown,
-// code) render from their source model (lib/fileModel.ts); PDFs and images
-// render as pages (PagedView, loaded on demand); a `roast diff` review renders
+// code) render from their source model (lib/fileModel.ts); PDFs render as
+// pages (pdf/PdfView), images on a canvas that pans and zooms (image/ImageView),
+// each loaded on demand; a `roast diff` review renders
 // its files' patches (DiffView) in the text view's place. A rendered web page
 // (an HTML file shown rendered, a `roast url` app) runs in a frame (WebView);
 // an HTML file's source is a code view.
@@ -20,8 +21,9 @@ import type { Locate } from "./PagedView.tsx";
 import { PageSkeleton } from "./PageSkeleton.tsx";
 
 // Loaded on demand: a markdown or code review never downloads the page view (or pdf.js, which it loads in turn).
-const PagedView = lazy(() => import("./PagedView.tsx").then((m) => ({ default: m.PagedView })));
+const PdfView = lazy(() => import("./pdf/PdfView.tsx").then((m) => ({ default: m.PdfView })));
 const WebView = lazy(() => import("./WebView.tsx").then((m) => ({ default: m.WebView })));
+const ImageView = lazy(() => import("./image/ImageView.tsx").then((m) => ({ default: m.ImageView })));
 
 const loading = <PageSkeleton />;
 
@@ -59,11 +61,10 @@ export function viewClass(kind: FileKind | undefined): string {
   return kind === "code" || kind === "html" ? "doc doc-code min-w-0" : "doc min-w-0";
 }
 
-/** The page's width: a diff uses more of a wide screen (its file list sits on the left). */
+/** How wide a scrolling view's column gets on the stage: a diff uses more of a wide screen (its file list sits on the left). */
 export function mainWidth(kind: FileKind | undefined): string {
-  return kind === "diff" ? "max-w-[1680px]" : "max-w-[1240px]";
+  return kind === "diff" ? "max-w-[1680px]" : "max-w-[1040px]";
 }
-
 // --- Paged kinds: PDF and images
 
 /** True when this kind renders as pages (PagedFileView), not as text. */
@@ -117,14 +118,12 @@ export interface PagedFileViewProps {
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
-  /** Web pages: filled with what shows a thread picked in the list (see WebView). */
+  /** Web pages and images: filled with what shows a thread picked in the list (see WebView, image/ImageView). */
   reveal?: MutableRefObject<((id: string) => boolean) | null>;
   /** Web pages: what the page's re-attach found, to record. */
   onPatches?: (patches: PagePatch[]) => void;
-  /** Web pages: what goes first in the tool bar (an HTML file's Rendered/Source toggle). */
+  /** Web pages: in the tool dock, after the marks (an HTML file's Rendered/Source switch). */
   lead?: ReactNode;
-  /** Web pages: the tool bar sticks this far from the top (under the tab's header). */
-  stickyTop?: number;
 }
 
 export function PagedFileView(props: PagedFileViewProps) {
@@ -146,15 +145,30 @@ export function PagedFileView(props: PagedFileViewProps) {
             onPatches={props.onPatches ?? (() => {})}
             offline={props.offline}
             lead={props.lead}
-            stickyTop={props.stickyTop}
           />
         </Suspense>
       );
     case "pdf":
-    case "image":
       return (
         <Suspense fallback={loading}>
-          <PagedView {...props} />
+          <PdfView {...props} />
+        </Suspense>
+      );
+    case "image":
+      // An image fills the stage, to pan and zoom (image/ImageView.tsx).
+      return (
+        <Suspense fallback={loading}>
+          <ImageView
+            loaded={props.loaded}
+            threads={props.threads}
+            focusId={props.focusId}
+            onFocus={props.onFocus}
+            locate={props.locate}
+            onCreate={props.onCreate}
+            onMoveMarks={props.onMoveMarks}
+            offline={props.offline}
+            reveal={props.reveal}
+          />
         </Suspense>
       );
     default:

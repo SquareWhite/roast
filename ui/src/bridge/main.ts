@@ -6,7 +6,9 @@
 // scrolls, and where the page goes (loads, history.pushState, back). It lets
 // you drag your draft marks, and takes a picture of a marked area
 // (snapshot.ts). In `roast url` it keeps the app's own addresses inside the
-// proxy (selfUrls.ts). It talks to the tab over postMessage only
+// proxy (selfUrls.ts). It goes back and forward for the tab's dock;
+// in Interact it leaves the page alone, and it can hide every thread's
+// highlight and marks. It talks to the tab over postMessage only
 // (protocol.ts); it never calls roast.
 //
 // Built as its own bundle (`npm run build:ui` writes dist/ui/roast-bridge.js).
@@ -119,6 +121,10 @@ function start(): void {
   let focusId: string | null = null;
   let tool: PageTool = "text";
   let color = "#ef4444";
+  /** Interact: the page is the page's (no selections, drawing or thread clicks). */
+  let interact = false;
+  /** Hide marks: no thread highlights or marked areas drawn. */
+  let hidden = false;
   let located = new Map<string, Located>();
   let url = pageUrlOf(location);
 
@@ -383,7 +389,7 @@ function start(): void {
     return canvas!;
   };
   const setDrawing = () => {
-    const drawing = tool !== "text";
+    const drawing = tool !== "text" && !interact;
     if (!drawing && !host) return;
     overlay();
     grabbing = false;
@@ -409,7 +415,7 @@ function start(): void {
   const shownBox = (a: ReturnType<typeof areaNow>): Box => (a.clip && intersect(a.box, a.clip)) || a.box;
 
   const drawCanvas = () => {
-    const areas = onThisPage().filter((t) => t.rect && located.get(t.id)?.el);
+    const areas = hidden ? [] : onThisPage().filter((t) => t.rect && located.get(t.id)?.el);
     if (!host && areas.length === 0 && pending.length === 0 && !current) return;
     const c = overlay();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -487,8 +493,8 @@ function start(): void {
   let frame = 0;
   const render = () => {
     frame = 0;
-    const mine = onThisPage();
-    paint(buildLayers(mine, (t) => (t.rect ? null : (located.get(t.id)?.range ?? null)), focusId, held));
+    const mine = hidden ? [] : onThisPage();
+    paint(buildLayers(mine,(t) => (t.rect ? null : (located.get(t.id)?.range ?? null)), focusId, held));
     drawCanvas();
     postRects();
   };
@@ -501,7 +507,7 @@ function start(): void {
   const isOverlay = (n: Node | null) => !!n && !!host && (n === host || host.contains(n));
 
   const readSelection = () => {
-    if (tool !== "text") return;
+    if (tool !== "text" || interact) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
@@ -543,7 +549,7 @@ function start(): void {
       swallowClick = false;
       return;
     }
-    if (tool !== "text") return;
+    if (tool !== "text" || interact || hidden) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     let best: string | null = null;
@@ -589,9 +595,11 @@ function start(): void {
 
   /** The mark you can move under a point (viewport pixels): the ones you're drawing first, then your draft comments'. */
   const markAt = (x: number, y: number): { id: string | null; stroke: Stroke } | null => {
+    if (interact) return null; // the page's own presses
     const p = { x: x + window.scrollX, y: y + window.scrollY };
     const mine = strokeAt(pending, p, GRAB_PX);
     if (mine) return { id: null, stroke: mine };
+    if (hidden) return null; // hidden marks can't be grabbed
     for (const t of onThisPage()) {
       const l = located.get(t.id);
       if (!t.movable || !t.rect || !l?.el) continue;
@@ -611,12 +619,12 @@ function start(): void {
     (e) => {
       if (grab || current || e.buttons) return;
       const over = markAt(e.clientX, e.clientY) !== null;
-      if (tool === "text" && over !== grabbing) {
+      if ((tool === "text" || interact) && over !== grabbing) {
         grabbing = over;
         overlay();
         host!.style.setProperty("pointer-events", over ? "auto" : "none", "important");
       }
-      if (canvas) canvas.style.cursor = over ? "move" : tool === "text" ? "" : "crosshair";
+      if (canvas) canvas.style.cursor = over ? "move" : tool === "text" || interact ? "" : "crosshair";
     },
     { capture: true, passive: true },
   );
@@ -635,7 +643,7 @@ function start(): void {
       grab = { id: hit.id, strokeId: hit.stroke.id, from: { x: e.clientX, y: e.clientY }, moved: false };
       return;
     }
-    if (tool === "text") {
+    if (tool === "text" || interact) {
       // The pointer left the mark before the press: let the page have the next one.
       grabbing = false;
       host?.style.setProperty("pointer-events", "none", "important");
@@ -798,6 +806,38 @@ function start(): void {
     return { anchor, box, el };
   };
 
+  // ---- the frame's own history: back, forward ----
+  // Through the Navigation API where there is one: it moves this frame only
+  // and says whether there's a page before and after (history.go can't tell,
+  // and moves the tab's joint history). Written for roast.
+
+  interface NavResult {
+    committed: Promise<unknown>;
+    finished: Promise<unknown>;
+  }
+  interface NavLike {
+    canGoBack: boolean;
+    canGoForward: boolean;
+    back(): NavResult;
+    forward(): NavResult;
+    addEventListener(type: "currententrychange", fn: () => void): void;
+  }
+  const nav = (window as unknown as { navigation?: NavLike }).navigation;
+  const goInHistory = (step: -1 | 1) => {
+    if (!nav) return history.go(step);
+    try {
+      const r = step === -1 ? nav.back() : nav.forward();
+      r.committed.catch(() => {});
+      r.finished.catch(() => {});
+    } catch {
+      // nothing there
+    }
+  };
+  const sendHistory = () => {
+    if (nav) send({ type: "history", back: !!nav.canGoBack, forward: !!nav.canGoForward });
+  };
+  nav?.addEventListener("currententrychange", sendHistory);
+
   // ---- the tab ----
 
   window.addEventListener("message", (e: MessageEvent) => {
@@ -814,7 +854,13 @@ function start(): void {
       case "tool":
         tool = m.tool;
         color = m.color;
+        interact = m.interact === true;
+        hidden = m.hidden === true;
         setDrawing();
+        scheduleRender();
+        return;
+      case "go":
+        if (m.step === -1 || m.step === 1) goInHistory(m.step);
         return;
       case "hold-selection": {
         if (!selected) return;
@@ -849,7 +895,15 @@ function start(): void {
   });
 
   // ---- keys: a tool's letter typed in the page goes to the tab ----
+  // In Interact the page has its keys first: a letter goes to the tab only
+  // when the page didn't use it (no handler cancelled it or stopped it on its
+  // way up to the window), after every handler had its turn; Escape stays
+  // the page's. Adapted from Plannotator's bridge-script.ts (offerUnusedEscape,
+  // offerStepKey). Copyright (c) backnotprop and Plannotator contributors.
+  // Licence: MIT OR Apache-2.0.
 
+  /** The last keydown that bubbled up to the window. */
+  let reachedWindow: KeyboardEvent | null = null;
   window.addEventListener(
     "keydown",
     (e) => {
@@ -857,10 +911,16 @@ function start(): void {
       const t = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       const tag = t?.tagName ?? "";
       if (t?.isContentEditable || tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes((t as HTMLInputElement).type))) return;
-      if (e.key === "Escape" || /^[a-z]$/i.test(e.key) || (e.key.length === 1 && /^Key[A-Z]$/.test(e.code))) send({ type: "key", key: e.key, code: e.code });
+      const letter = /^[a-z]$/i.test(e.key) || (e.key.length === 1 && /^Key[A-Z]$/.test(e.code));
+      if (interact) {
+        if (letter) window.setTimeout(() => reachedWindow === e && !e.defaultPrevented && send({ type: "key", key: e.key, code: e.code }), 0);
+        return;
+      }
+      if (e.key === "Escape" || letter) send({ type: "key", key: e.key, code: e.code });
     },
     true,
   );
+  window.addEventListener("keydown", (e) => (reachedWindow = e));
 
   // ---- where the page is ----
 
@@ -904,7 +964,10 @@ function start(): void {
   window.addEventListener("scroll", scheduleRender, { passive: true, capture: true });
   window.addEventListener("resize", scheduleRender, { passive: true });
   window.addEventListener("pageshow", (e) => {
-    if (e.persisted) send({ type: "ready", url, title: document.title });
+    if (!e.persisted) return;
+    send({ type: "ready", url, title: document.title });
+    sendHistory();
   });
   send({ type: "ready", url, title: document.title });
+  sendHistory();
 }

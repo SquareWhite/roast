@@ -1,14 +1,23 @@
 /* The diff view (DiffView.tsx). Fonts, wrapping and syntax colours come from
-   `.code-view` in styles.css; this file adds the diff's rows and gutters. */
+   `.code-view` in styles.css; this file adds the diff's file headers, rows,
+   gutters, the split layout, word highlights and the thread cards. Colours
+   from the approved mockup (Diff.dc.html). */
 
 .diff-review {
-  --diff-add-bg: rgb(46 160 67 / 0.1);
-  --diff-add-ln: rgb(46 160 67 / 0.16);
+  --diff-add-bg: #e8f3e9;
+  --diff-add-ln: #d2e9d6;
   --diff-add-ink: #2f6b3a;
-  --diff-del-bg: rgb(207 34 46 / 0.08);
-  --diff-del-ln: rgb(207 34 46 / 0.14);
+  --diff-add-word: #b8dec0;
+  --diff-del-bg: #fbeae5;
+  --diff-del-ln: #f5d8cf;
   --diff-del-ink: #a1452b;
-  --diff-hunk-bg: rgb(47 111 143 / 0.07);
+  --diff-del-word: #f5c9bc;
+  --diff-hunk-bg: #f1f4f8;
+  --diff-hunk-line: #e6ebf0;
+  --diff-hunk-ink: #5b6b7b;
+  --diff-filler-bg: #f6f3ef;
+  --diff-filler-line: rgb(35 32 28 / 0.05);
+  --diff-cards-bg: #fbfaf8;
   --diff-thread: rgb(245 158 11 / 0.2);
   --diff-focus: rgb(245 158 11 / 0.45);
   --diff-pending: rgb(59 130 246 / 0.2);
@@ -23,10 +32,17 @@
     --diff-add-bg: rgb(63 185 80 / 0.12);
     --diff-add-ln: rgb(63 185 80 / 0.2);
     --diff-add-ink: #8fd19e;
+    --diff-add-word: rgb(63 185 80 / 0.34);
     --diff-del-bg: rgb(248 81 73 / 0.11);
     --diff-del-ln: rgb(248 81 73 / 0.18);
     --diff-del-ink: #f0a08a;
+    --diff-del-word: rgb(248 81 73 / 0.32);
     --diff-hunk-bg: rgb(127 186 214 / 0.08);
+    --diff-hunk-line: rgb(127 186 214 / 0.14);
+    --diff-hunk-ink: #9fb3c4;
+    --diff-filler-bg: #1b1a17;
+    --diff-filler-line: rgb(235 230 223 / 0.06);
+    --diff-cards-bg: #1c1b18;
     --diff-thread: rgb(245 158 11 / 0.18);
     --diff-focus: rgb(245 158 11 / 0.38);
     --diff-pending: rgb(96 165 250 / 0.26);
@@ -38,15 +54,36 @@
   }
 }
 
-.diff-file {
-  scroll-margin-top: 84px;
-  overflow: hidden;
+/* A file: a sticky header, then its rows, full width (no card round it, so
+   the header sticks to the stage's top). */
+.diff-file-head {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 16px 0 calc(16px + var(--diff-head-inset, 0px));
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--foreground);
+  transition: padding-left 200ms ease-out;
+}
+.diff-file:first-child .diff-file-head {
+  border-top-color: transparent;
+}
+.diff-file.is-file-focus .diff-file-head {
+  box-shadow: inset 0 0 0 2px var(--highlight);
 }
 .code-view.diff-body {
   border: 0;
   border-radius: 0;
-  padding: 0 0 0.3em;
-  background: transparent;
+  padding: 0;
+  background: var(--card);
 }
 
 .diff-row {
@@ -59,6 +96,34 @@
 }
 .diff-row.diff-del {
   background: var(--diff-del-bg);
+}
+
+/* Split: old on the left, new on the right, a rule between them; hatched
+   filler where a side has no line. Each row is a grid, so a long line that
+   wraps keeps its neighbour level. */
+.diff-split-row,
+.diff-split-cards {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.diff-split-row > :nth-child(2),
+.diff-split-cards > :nth-child(2) {
+  border-left: 1px solid var(--border);
+}
+.diff-filler {
+  display: block;
+  min-height: 1.6em;
+  background-color: var(--diff-filler-bg);
+  background-image: repeating-linear-gradient(135deg, var(--diff-filler-line) 0 1px, transparent 1px 7px);
+}
+.diff-split-cards > .diff-filler {
+  min-height: 0;
+}
+/* A selection keeps to the side it starts on. */
+.diff-body[data-select-side="old"] .diff-half[data-side="new"] .code-text,
+.diff-body[data-select-side="new"] .diff-half[data-side="old"] .code-text {
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 /* Old and new line numbers: text from CSS, never selected or quoted. */
@@ -82,11 +147,16 @@
 .diff-ln + .diff-ln {
   border-right: 1px solid var(--border);
 }
+.diff-half .diff-ln {
+  padding-left: 1em;
+}
 .diff-add .diff-ln {
   background: var(--diff-add-ln);
+  color: var(--diff-add-ink);
 }
 .diff-del .diff-ln {
   background: var(--diff-del-ln);
+  color: var(--diff-del-ink);
 }
 .diff-ln:hover {
   color: var(--primary);
@@ -94,11 +164,18 @@
 
 .diff-sign {
   flex: none;
+  align-self: stretch;
   min-height: 1.6em;
   width: 1.6em;
   text-align: center;
   user-select: none;
   -webkit-user-select: none;
+}
+.diff-add .diff-sign {
+  background: var(--diff-add-ln);
+}
+.diff-del .diff-sign {
+  background: var(--diff-del-ln);
 }
 .diff-add .diff-sign::before {
   content: "+";
@@ -107,6 +184,20 @@
 .diff-del .diff-sign::before {
   content: "−";
   color: var(--diff-del-ink);
+}
+.diff-row .code-text {
+  padding-left: 0.4em;
+}
+
+/* The changed words of a pair. */
+.diff-word {
+  border-radius: 2px;
+}
+.diff-del .diff-word {
+  background: var(--diff-del-word);
+}
+.diff-add .diff-word {
+  background: var(--diff-add-word);
 }
 
 /* Threads on a row, the focused one, and the lines a comment is being written on. */
@@ -119,12 +210,12 @@
 }
 .diff-row.is-focus .code-text {
   background: var(--diff-focus);
+  box-shadow: inset 0 0 0 1.5px var(--highlight);
   animation: diff-focus-pulse 650ms ease-out;
 }
 /* The focused thread's rows light up once, then settle. */
 @keyframes diff-focus-pulse {
   from {
-    box-shadow: inset 0 0 0 1px var(--highlight);
     background: color-mix(in srgb, var(--highlight) 45%, transparent);
   }
 }
@@ -151,20 +242,57 @@
   border-right-color: var(--highlight);
 }
 
+/* `@@ -17,10 +17,14 @@ export function …`, across both sides. */
 .diff-hunk {
-  padding: 0.25em 1em 0.25em calc(var(--ln-digits, 2) * 2ch + 4.4em);
+  padding: 0.2em 1em 0.2em 16px;
   background: var(--diff-hunk-bg);
-  color: var(--muted-foreground);
+  border-bottom: 1px solid var(--diff-hunk-line);
+  color: var(--diff-hunk-ink);
   font-size: 0.92em;
   user-select: none;
   -webkit-user-select: none;
 }
 .diff-hunk:not(:first-child) {
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--diff-hunk-line);
 }
 .diff-hunk-label {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Thread cards under their lines (and a file's at its top), lined up with the code. */
+.diff-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 20px 10px calc(var(--ln-digits, 2) * 1ch + 1.6em + 1.6em);
+  background: var(--diff-cards-bg);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  white-space: normal;
+}
+.diff-cards:empty {
+  padding: 0;
+}
+/* Split: the side without a card is hatched, as a side without a line is. */
+.diff-cards.diff-filler {
+  background-color: var(--diff-filler-bg);
+  background-image: repeating-linear-gradient(135deg, var(--diff-filler-line) 0 1px, transparent 1px 7px);
+}
+.diff-cards-unified {
+  padding-left: calc(var(--ln-digits, 2) * 2ch + 2.6em + 1.6em);
+}
+.diff-cards-file {
+  padding: 10px 20px 10px 16px;
+  border-bottom: 1px solid var(--border);
+}
+@media (max-width: 639px) {
+  .diff-cards,
+  .diff-cards-unified {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
 }
 
 /* "Show current code" from a changed thread: a short flash where it lands. */

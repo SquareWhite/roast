@@ -1,0 +1,1 @@
+var e=[`#ef4444`,`#eab308`,`#3b82f6`],t={"#ef4444":`Red`,"#eab308":`Yellow`,"#3b82f6":`Blue`};export{t as n,e as t};

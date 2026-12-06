@@ -1,62 +1,59 @@
 // Adapted from Plannotator: packages/ui/components/ImageAnnotator/Toolbar.tsx
 // (tool buttons, colour swatches, undo, their icons), cut down: no stroke
-// size, redo, clear or save. roast adds the box tool and, for PDFs, a text
-// tool that leaves the page to plain text selection. The bar is the mode
-// switch: the pressed tool stays until you pick another, by click or by its
-// key (keys.ts), and each tooltip shows that key.
+// size, redo, clear or save. roast adds the box tool and, for PDFs and web
+// pages, a text tool that leaves the page to plain text selection. The dock
+// is the mode switch: the pressed tool stays until you pick another, by
+// click or by its key (keys.ts), and each tooltip shows that key.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
-// Built from shadcn/ui pieces: the tools and the colours are toggle groups
-// (one pressed, arrow keys move), each with a tooltip.
+// It's the HUD's dark tool dock (../hud/ToolDock.tsx): the tools and the
+// colours are Radix toggle groups (one pressed, arrow keys move), each with
+// a tooltip. A view adds its own controls after the marks (`children`).
 
-import type { FC } from "react";
-import { Button } from "../ui/button.tsx";
-import { Kbd } from "../ui/kbd.tsx";
-import { Separator } from "../ui/separator.tsx";
-import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group.tsx";
-import { Tip } from "../ui/tooltip.tsx";
+import type { FC, ReactNode } from "react";
+import { DockButton, DockSeparator, DockSwatches, DockTools, ToolDock } from "../hud/ToolDock.tsx";
 import { TOOL_KEYS } from "./keys.ts";
 import { COLORS, COLOR_NAMES, type PageTool } from "./types.ts";
 
 export type { PageTool };
 
-const icon = "size-4";
+const icon = "size-[18px]";
 
 const TextIcon = () => (
-  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round">
-    <path d="M9 4h6M12 4v16M9 20h6" />
+  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 7V4h16v3" />
+    <path d="M9 20h6" />
+    <path d="M12 4v16" />
   </svg>
 );
 
 const BoxIcon = () => (
-  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-    <rect x="4" y="5" width="16" height="14" rx="1" />
+  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
+    <rect x="3" y="3" width="18" height="18" rx="2" />
   </svg>
 );
 
 const PenIcon = () => (
-  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-    <path d="M12 19l7-7 3 3-7 7-3-3z" />
-    <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-    <path d="M2 2l7.586 7.586" />
-    <circle cx="11" cy="11" r="2" />
+  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
   </svg>
 );
 
 const ArrowIcon = () => (
-  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-    <line x1="5" y1="12" x2="19" y2="12" />
-    <polyline points="12 5 19 12 12 19" />
+  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
+    <path d="M5 19 19 5" />
+    <path d="M9 5h10v10" />
   </svg>
 );
 
 const CircleIcon = () => (
-  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-    <circle cx="12" cy="12" r="10" />
+  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}>
+    <circle cx="12" cy="12" r="9" />
   </svg>
 );
 
 const UndoIcon = () => (
-  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+  <svg className={icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round">
     <path d="M3 7v6h6" />
     <path d="M21 17a9 9 0 00-9-9 9 9 0 00-6 2.3L3 13" />
   </svg>
@@ -79,62 +76,32 @@ interface Props {
   onToolChange: (tool: PageTool) => void;
   onColorChange: (color: string) => void;
   onUndo: () => void;
-  /** What the picked tool does, in the bar's last slot. */
+  /** What the picked tool does: for a screen reader (the dock has no room to say it). */
   hint?: string;
-  /** Hide the hint on a narrow screen (a bar that sticks to the top there). */
-  wideHint?: boolean;
+  /** Where the tooltips go: above (a dock at the bottom of the stage) or below (a dock on top, as in a figure's dialog). */
+  tipSide?: "top" | "bottom";
+  /** The view's own controls, after the marks (a page step, the Rendered/Source switch). */
+  children?: ReactNode;
 }
 
-export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint, wideHint }: Props) {
+export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint, tipSide = "top", children }: Props) {
   return (
-    <div className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur" role="toolbar" aria-label="Marking tools">
-      <ToggleGroup type="single" value={tool} onValueChange={(v) => v && onToolChange(v as PageTool)} aria-label="Tool">
-        {TOOLS.filter((t) => withText || t.id !== "text").map(({ id, icon: Icon, label }) => (
-          <Tip
-            key={id}
-            label={
-              <span className="inline-flex items-center gap-1.5">
-                {label}
-                <Kbd className="border-background/25 bg-background/15 text-background">{TOOL_KEYS[id]}</Kbd>
-              </span>
-            }
-            side="bottom"
-          >
-            <ToggleGroupItem value={id} aria-label={label} aria-keyshortcuts={TOOL_KEYS[id]}>
-              <Icon />
-            </ToggleGroupItem>
-          </Tip>
-        ))}
-      </ToggleGroup>
-
-      <Separator orientation="vertical" className="!h-5" />
-
-      <ToggleGroup type="single" value={color} onValueChange={(v) => v && onColorChange(v)} aria-label="Colour" className="px-0.5">
-        {COLORS.map((c) => (
-          <Tip key={c} label={COLOR_NAMES[c] ?? c} side="bottom">
-            <ToggleGroupItem
-              value={c}
-              aria-label={`Colour: ${COLOR_NAMES[c] ?? c}`}
-              className="group/swatch size-7 data-[state=on]:bg-transparent data-[state=on]:shadow-none hover:bg-accent"
-            >
-              <span
-                className="size-4 rounded-full ring-offset-2 ring-offset-card transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-foreground/70"
-                style={{ backgroundColor: c }}
-              />
-            </ToggleGroupItem>
-          </Tip>
-        ))}
-      </ToggleGroup>
-
-      <Separator orientation="vertical" className="!h-5" />
-
-      <Tip label="Undo the last mark" side="bottom">
-        <Button variant="ghost" size="icon" onClick={onUndo} disabled={!canUndo} aria-label="Undo" className="disabled:pointer-events-auto disabled:cursor-not-allowed">
-          <UndoIcon />
-        </Button>
-      </Tip>
-
-      {hint && <span className={`max-w-[44ch] px-2 py-1 text-xs leading-snug text-muted-foreground ${wideHint ? "hidden sm:inline" : ""}`}>{hint}</span>}
-    </div>
+    <ToolDock label="Marking tools">
+      <DockTools
+        value={tool}
+        onChange={onToolChange}
+        tipSide={tipSide}
+        tools={TOOLS.filter((t) => withText || t.id !== "text").map(({ id, icon: Icon, label }) => ({ id, label, icon: <Icon />, keys: TOOL_KEYS[id] }))}
+      />
+      <DockSeparator />
+      <DockSwatches value={color} onChange={onColorChange} colors={COLORS} name={(c) => COLOR_NAMES[c] ?? c} tipSide={tipSide} />
+      <DockSeparator />
+      <DockButton label="Undo" onClick={onUndo} disabled={!canUndo} tipSide={tipSide} className="disabled:pointer-events-auto disabled:cursor-not-allowed">
+        <UndoIcon />
+      </DockButton>
+      {children && <DockSeparator />}
+      {children}
+      {hint && <span className="sr-only">{hint}</span>}
+    </ToolDock>
   );
 }

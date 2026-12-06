@@ -23,6 +23,7 @@ import javascript from "highlight.js/lib/languages/javascript";
 import json from "highlight.js/lib/languages/json";
 import kotlin from "highlight.js/lib/languages/kotlin";
 import lua from "highlight.js/lib/languages/lua";
+import markdown from "highlight.js/lib/languages/markdown";
 import php from "highlight.js/lib/languages/php";
 import python from "highlight.js/lib/languages/python";
 import r from "highlight.js/lib/languages/r";
@@ -42,6 +43,13 @@ const LANGUAGES = {
   php, python, r, ruby, rust, scala, scss, sql, swift, typescript, xml, yaml,
 };
 for (const [name, lang] of Object.entries(LANGUAGES)) hljs.registerLanguage(name, lang);
+
+/**
+ * A markdown doc's Source view only (components/text/TextStage.tsx): its own
+ * name and no aliases, so a ```md fence and a diff of a .md file stay plain.
+ */
+export const MARKDOWN_SOURCE = "roast-markdown-source";
+hljs.registerLanguage(MARKDOWN_SOURCE, (h) => ({ ...markdown(h), aliases: [] }));
 
 /** A run of text and the highlight.js classes around it, outermost first. */
 export interface Piece {

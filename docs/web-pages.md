@@ -9,11 +9,22 @@ roast reviews web pages as they really render, scripts and all: an HTML file the
 `roast page.html` shows the page **Rendered** by default, with a **Source** toggle for the code view with line comments. Both kinds of comment live in one review.
 
 - **Select text** on the page to comment on it, or **Cut** it.
-- **Mark an area**: pick a tool (B box, A arrow, C circle, P pen; V back to text) and draw. Handy for a chart, a gap or a button. The page takes a picture of the area with your marks on it, for the agent (see Limits).
+- **Mark an area**: pick a tool (R area, A arrow, P pen; T or Escape back to commenting on text) and draw. Handy for a chart, a gap or a button. The page takes a picture of the area with your marks on it, for the agent (see Limits).
 - **Move a mark**: press on its line and drag, as on a PDF page. That works for the marks you're drawing and for your comments not sent yet (resolved ones too); the area, its element and the text inside follow. Once the agent has seen a comment, its marks stay put.
 - Click a highlight or a marked area to open its thread. Resolved ones stay, faded.
 
 The page's own scripts run, so text a script writes can be commented on like any other. Links to other pages of the site work; a comment remembers the page it was made on.
+
+## The dock
+
+The page fills the space under roast's header, edge to edge. roast's controls sit in one dark dock at the bottom, so nothing covers the page's own top bar; the pinned Threads panel starts 72 px down, below a usual nav.
+
+- **Back, forward, reload** and the page's path, on the dock's left. Back and forward move the frame's own history (the bridge drives it through the browser's Navigation API, which also says when there's nothing to go back to; a browser without it goes back through `history`). In `roast url`, click the path to type another page (`/settings`, `settings?tab=2`, or the app's own address typed whole); anything on another host, port or scheme is refused.
+- **Tools**: comment on text (T), mark an area (R), arrow (A), pen (P). The colours and undo show while you draw.
+- **Interact (I)**: the page works as on its own. Clicks, typing and selections go to the page; roast shows no Comment button, opens no thread on a click and draws nothing. A key the page uses stays the page's (so an app's own shortcuts work); one it leaves alone still reaches roast, and I again (or a tool) goes back to the tool you had.
+- **Hide marks (H)**: hides every highlight and marked area on the page (they can't be clicked or dragged while hidden); H again shows them.
+- An HTML file keeps its **Rendered / Source** switch at the dock's end.
+- On a phone the dock takes two rows: the page's part, then the tools.
 
 ## A running app
 

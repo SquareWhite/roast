@@ -5,11 +5,11 @@
 // follows Plannotator's packages/ui/components/ImageAnnotator/index.tsx.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 // The dialog is shadcn/ui's (https://ui.shadcn.com, MIT) on Radix Dialog; the
-// drawing, marks and comment box are PagedView's, given the figure as an image
-// page. Plannotator's ZoomableCanvas (pinch zoom) isn't used: the figure is
-// fitted to the screen, and a diagram is drawn sharp at that size.
+// canvas is the image review's (image/ImageView.tsx), given the figure: it
+// opens fitted to the screen (enlarged up to 3x), and zooms, pans and marks
+// as an image review does, its docks over the figure.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { ImageOff, MessagesSquare, XIcon } from "lucide-react";
 import type { StateResponse } from "../../../src/shared/api.ts";
@@ -17,8 +17,9 @@ import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import { figureTitle } from "../lib/figures.ts";
 import { loadFigureImage, type FigureEl } from "../lib/figureDom.ts";
 import { lineLabel } from "../lib/anchor.ts";
-import { PagedView, type FigureImage } from "./PagedView.tsx";
-import { ThreadCard, type ThreadActions } from "./ThreadsPanel.tsx";
+import type { FigureImage } from "./PagedView.tsx";
+import { ImageView } from "./image/ImageView.tsx";
+import { ThreadCard, type ThreadActions } from "./threads/ThreadCard.tsx";
 import { Kbd } from "./ui/kbd.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 
@@ -43,10 +44,7 @@ interface Props {
   wide: boolean;
 }
 
-/** Height in the stage that isn't the figure: the toolbar above it, the hint under it, the padding. */
-const CHROME_PX = 130;
-
-/** A figure thread as PagedView draws it: a region on page 1. */
+/** A figure thread as the image view draws it: a region on page 1. */
 function asPageThread(t: Thread): Thread {
   return { ...t, anchor: t.anchor && { ...t.anchor, startLine: 0, endLine: 0, page: 1 } };
 }
@@ -59,9 +57,6 @@ const isTextBox = (el: Element | null) => !!el && (el.tagName === "TEXTAREA" || 
 export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId, onFocus, pending, actions, offline, onCreate, onMoveMarks, wide }: Props) {
   const [image, setImage] = useState<FigureImage | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // A callback ref: the dialog's portal mounts its content a render after this component.
-  const [stage, setStage] = useState<HTMLDivElement | null>(null);
-  const [fitHeight, setFitHeight] = useState(0);
   const busy = useRef(false);
   const onBusy = useCallback((b: boolean) => {
     busy.current = b;
@@ -84,22 +79,12 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
     // A figure is the element it was opened from.
   }, [el]);
 
-  // The room for the figure: the stage less the toolbar, its padding and the hint under it.
-  useLayoutEffect(() => {
-    if (!stage) return;
-    const measure = () => setFitHeight(Math.max(120, stage.clientHeight - CHROME_PX));
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(stage);
-    return () => ro.disconnect();
-  }, [stage]);
-
   const sorted = useMemo(() => [...threads].sort(byTop), [threads]);
   const pageThreads = useMemo(() => sorted.map(asPageThread), [sorted]);
 
   if (!figure) return null;
 
-  /** The page anchor PagedView made, as a figure anchor. */
+  /** The page anchor the image view made, as a figure anchor. */
   const toFigure = (a: Anchor, base: Pick<Anchor, "quote" | "startLine" | "endLine" | "figure">): Anchor => ({
     quote: base.quote,
     startLine: base.startLine,
@@ -125,7 +110,7 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
           <span className="flex size-9 items-center justify-center rounded-full bg-muted text-muted-foreground">
             <MessagesSquare className="size-4" />
           </span>
-          <p className="max-w-[26ch] text-[13px] leading-relaxed text-muted-foreground">Draw a box, arrow, circle or line on the figure to comment on that area.</p>
+          <p className="max-w-[26ch] text-[13px] leading-relaxed text-muted-foreground">Pick Area, Arrow or Pen and draw on the figure to comment on that spot.</p>
         </div>
       ) : (
         sorted.map((t) => (
@@ -161,16 +146,19 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
               {title}
             </DialogPrimitive.Title>
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{where}</span>
+            <span className="ml-auto hidden text-xs text-muted-foreground sm:inline">
+              <Kbd>Esc</Kbd> to close
+            </span>
             <DialogPrimitive.Close
               data-figure-close
               aria-label="Close figure"
-              className="ml-auto inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/45"
+              className="ml-auto inline-flex size-8 sm:ml-0 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/45"
             >
               <XIcon className="size-4" />
             </DialogPrimitive.Close>
           </header>
           <div className={wide ? "grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_360px]" : "flex min-h-0 flex-1 flex-col"}>
-            <div ref={setStage} className="relative min-h-0 flex-1 overflow-auto px-4 pt-3 pb-4 sm:px-6">
+            <div className="relative min-h-0 min-w-0 flex-1">
               {error ? (
                 <div className="flex flex-col items-center gap-3 py-20 text-center" role="alert">
                   <span className="flex size-10 items-center justify-center rounded-full bg-muted text-destructive">
@@ -178,31 +166,31 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
                   </span>
                   <p className="max-w-[48ch] text-sm text-destructive">{error}</p>
                 </div>
-              ) : image && fitHeight > 0 ? (
-                <PagedView
-                  loaded={loaded}
-                  figure={image}
-                  fitHeight={fitHeight}
-                  threads={pageThreads}
-                  focusId={focusId}
-                  onFocus={(id) => onFocus(id)}
-                  onCreate={(a, text, picture) => onCreate(toFigure(a, own), text, picture)}
-                  onMoveMarks={(id, a, picture) => {
-                    const t = threads.find((x) => x.id === id);
-                    if (t?.anchor) onMoveMarks(id, toFigure(a, t.anchor), picture);
-                  }}
-                  onBusy={onBusy}
-                  offline={offline}
-                />
+              ) : image ? (
+                // No HUD in this dialog: the docks float over the figure's own canvas.
+                <div className="absolute inset-0">
+                  <ImageView
+                    hud="local"
+                    loaded={loaded}
+                    figure={image}
+                    threads={pageThreads}
+                    focusId={focusId}
+                    onFocus={(id) => onFocus(id)}
+                    onCreate={(a, text, picture) => onCreate(toFigure(a, own), text, picture)}
+                    onMoveMarks={(id, a, picture) => {
+                      const t = threads.find((x) => x.id === id);
+                      if (t?.anchor) onMoveMarks(id, toFigure(a, t.anchor), picture);
+                    }}
+                    onBusy={onBusy}
+                    offline={offline}
+                  />
+                </div>
               ) : (
                 <div role="status" className="flex justify-center pt-16">
                   <span className="sr-only">Loading…</span>
                   <Skeleton className="h-64 w-full max-w-[640px] rounded-sm" />
                 </div>
               )}
-              <p className="mt-3 text-center text-xs text-muted-foreground">
-                <Kbd>Esc</Kbd> to close
-              </p>
             </div>
             <aside
               data-figure-threads-list

@@ -4,6 +4,7 @@
 import type { ReactNode } from "react";
 import { linkKind } from "../lib/inline.ts";
 import { decodeFragment, resolveFragment } from "../lib/slug.ts";
+import { scrollStageBy, stageBox } from "../lib/stage.ts";
 
 /** Where the last press on a link went down. */
 let pressedAt: { x: number; y: number } | null = null;
@@ -76,8 +77,7 @@ function headingsOnPage(): HTMLElement[] {
 }
 
 /**
- * Scrolls smoothly to the heading `fragment` names, clear of the sticky
- * header, and puts the fragment in the address bar without a navigation (no
+ * Scrolls the stage smoothly to the heading `fragment` names, and puts the fragment in the address bar without a navigation (no
  * reload, no hashchange, nothing re-renders). Unknown fragment: nothing.
  */
 function goToHeading(fragment: string): void {
@@ -87,11 +87,9 @@ function goToHeading(fragment: string): void {
   const id = resolveFragment(decoded, headings.map((h) => h.id));
   const target = id === null ? undefined : headings.find((h) => h.id === id);
   if (!target) return;
-  const header = document.querySelector("header");
-  const covered = header && getComputedStyle(header).position === "sticky" ? header.getBoundingClientRect().height : 0;
-  const top = target.getBoundingClientRect().top + window.scrollY - covered - 12;
+  // The doc scrolls in the stage, under the header: the heading goes 12 px under the stage's top.
   const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  window.scrollTo({ top: Math.max(0, top), behavior: still ? "auto" : "smooth" });
+  scrollStageBy(target.getBoundingClientRect().top - stageBox().top - 12, !still);
   const url = new URL(window.location.href);
   url.hash = id!;
   history.replaceState(history.state, "", url);

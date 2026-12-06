@@ -1,11 +1,14 @@
 // Rendered web pages (HTML files and `roast url` apps), the tab's side of
 // them: threads as the bridge draws them, what to record when the bridge
-// re-attaches threads to a page, and how the threads list names a place on a
-// page. Pure, so tests can check it. Written for roast.
+// re-attaches threads to a page, how the threads list names a place on a
+// page, the dock's keys and the address you type. Pure, so tests can check
+// it. Written for roast.
 
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
+import { isTypingTarget, type ToolKeyEvent } from "../components/marks/keys.ts";
 import type { Stroke } from "../components/marks/types.ts";
+import { isImeCompositionKey } from "./submitKey.ts";
 import type { BridgeThread, FromBridge, PageAnchor } from "../bridge/protocol.ts";
 import type { Span } from "./anchor.ts";
 import { isTempId } from "./queue.ts";
@@ -122,4 +125,97 @@ export function pageWhere(anchor: Anchor, kind: FileKind | undefined, filePath?:
   const page = kind === "html" && filePath !== undefined && bare === filePath ? "rendered" : dom.url;
   const what = anchor.rect ? "marked area" : shortSelector(dom.selector);
   return what ? `${page} · ${what}` : page;
+}
+
+/**
+ * How far down the stage the pinned Threads panel starts over a web page
+ * (CSS pixels): below the page's own top bar (a 56 px nav and a gap, as in
+ * the mockup), so roast never covers it. Other views start it 16 px down.
+ */
+export const PAGE_TOP_CLEAR = 72;
+
+// ---- the dock's keys ----
+
+/** The web page's tools, in the dock's order: comment on text, mark an area, arrow, pen. */
+export const WEB_TOOLS = ["text", "box", "arrow", "pen"] as const;
+export type WebTool = (typeof WEB_TOOLS)[number];
+
+/** Each tool's key, as the tooltips show it. */
+export const WEB_TOOL_KEYS: Record<WebTool, string> = { text: "T", box: "R", arrow: "A", pen: "P" };
+/** Interact: the page behaves as on its own; again goes back to the last tool. */
+export const INTERACT_KEY = "I";
+/** Hide (and show) every thread's highlight and marks. */
+export const HIDE_KEY = "H";
+
+export type WebKeyAction = { tool: WebTool } | { interact: true } | { hide: true };
+
+/**
+ * What a keydown does in a web review, or null to leave it alone: T R A P
+ * pick a tool, I toggles Interact, H hides the marks; Escape goes back to
+ * text when nothing is under way (in Interact, Escape is the page's). Never
+ * while typing, with a modifier held, or inside an input method's
+ * composition (as the marks toolbar's keys, marks/keys.ts).
+ */
+export function webKey(e: ToolKeyEvent, ctx: { busy: boolean; interact: boolean }): WebKeyAction | null {
+  if (isTypingTarget(e.target) || isImeCompositionKey(e)) return null;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return null;
+  if (e.key === "Escape") return ctx.busy || ctx.interact ? null : { tool: "text" };
+  const k = letterOf(e);
+  if (k === INTERACT_KEY) return { interact: true };
+  if (k === HIDE_KEY) return { hide: true };
+  const tool = WEB_TOOLS.find((t) => WEB_TOOL_KEYS[t] === k);
+  return tool ? { tool } : null;
+}
+
+/** The key's letter, upper case; a non-Latin letter counts as the Latin one on its key. */
+function letterOf(e: ToolKeyEvent): string {
+  if (/^[a-z]$/i.test(e.key)) return e.key.toUpperCase();
+  if (e.key.length === 1 && /\p{L}/u.test(e.key)) return /^Key([A-Z])$/.exec(e.code ?? "")?.[1] ?? "";
+  return "";
+}
+
+// ---- the address you type ----
+
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * The page a typed address opens, as a path (and query, and hash) on the
+ * frame's origin: `/about`, `about`, `?tab=2`, or the app's own address typed
+ * whole (`localhost:3000/about`, `http://127.0.0.1:3000/about`). `host` is
+ * the app's, as `roast url` shows it (`localhost:3000`). Null: nothing typed,
+ * or another site (another host, port or scheme).
+ */
+export function typedPath(input: string, host: string): string | null {
+  let s = input.trim();
+  if (!s) return null;
+  const port = host.split(":").pop() ?? "";
+  const ownHost = (h: string) => {
+    const m = /^(\[[^\]]+\]|[^:/?#[\]]+)(?::(\d+))?$/.exec(h.toLowerCase());
+    return !!m && LOOPBACK.has(m[1]!) && (m[2] ?? "80") === port;
+  };
+  const hostFirst = /^(\[[^\]]+\]|[^:/?#[\]]+):\d+(?=[/?#]|$)/.exec(s)?.[0];
+  if (hostFirst) {
+    // The app's host and port first (no scheme): its own only.
+    if (!ownHost(hostFirst)) return null;
+    s = s.slice(hostFirst.length);
+  } else if (/^[a-z][a-z0-9+.-]*:/i.test(s)) {
+    // A whole URL: only the app's own, over http.
+    let u: URL;
+    try {
+      u = new URL(s);
+    } catch {
+      return null;
+    }
+    if (u.protocol !== "http:" || !ownHost(u.host)) return null;
+    return u.pathname + u.search + u.hash;
+  }
+  if (s.startsWith("//") || s.startsWith("\\")) return null;
+  if (!/^[/?#]/.test(s)) s = `/${s}`;
+  try {
+    const base = "http://roast.invalid";
+    const u = new URL(s, base);
+    return u.origin === base ? u.pathname + u.search + u.hash : null;
+  } catch {
+    return null;
+  }
 }

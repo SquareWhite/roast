@@ -2,27 +2,29 @@
 // runs in an iframe from the frame server (another origin: its scripts can't
 // reach roast), and the bridge inside it does the page's side (selections,
 // marks, highlights; see ../bridge). This view does the tab's side: the
-// toolbar, the comment popovers by what you selected or marked, and turning
-// what the bridge reports into threads, re-attaches and thread positions.
-// Written for roast; the popovers and toolbar are the PDF view's (PagedView).
+// tool dock (WebDock: back, forward, reload and the page's path, the tools,
+// Interact, Hide marks), the comment popovers by what you selected or
+// marked, and turning what the bridge reports into threads, re-attaches and
+// thread positions. The frame fills the stage edge to edge
+// (docs/ui-layout.md); the one dock floats at the bottom, so nothing of
+// roast covers the page's top bar. Written for roast; the popovers are the
+// PDF view's (PagedView).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { RotateCw } from "lucide-react";
 import type { StateResponse } from "../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import { BRIDGE_TAG, isFromBridge, type Box, type PageAnchor, type ToBridge } from "../bridge/protocol.ts";
 import { canCut } from "../lib/cut.ts";
 import { useLinger } from "../lib/linger.ts";
-import { anchorFromPage, bridgeThreads, pagePatches, type PagePatch } from "../lib/web.ts";
+import { toStage } from "../lib/stage.ts";
+import { anchorFromPage, bridgeThreads, pagePatches, webKey, type PagePatch, type WebTool } from "../lib/web.ts";
 import { CommentBox } from "./CommentBox.tsx";
-import { toolForKey } from "./marks/keys.ts";
-import { Toolbar } from "./marks/Toolbar.tsx";
-import { COLORS, type PageTool } from "./marks/types.ts";
+import { HudSlot } from "./hud/index.ts";
+import { COLORS } from "./marks/types.ts";
 import { NewThreadForm, SelectionButtons } from "./NewThread.tsx";
 import type { Locate } from "./PagedView.tsx";
-import { Button } from "./ui/button.tsx";
 import { AnchoredPopover } from "./ui/popover.tsx";
-import { Tip } from "./ui/tooltip.tsx";
+import { WebDock } from "./WebDock.tsx";
 
 export interface WebViewProps {
   loaded: StateResponse;
@@ -46,11 +48,12 @@ export interface WebViewProps {
   /** What the bridge found (and didn't) on the page shown, to record. */
   onPatches: (patches: PagePatch[]) => void;
   offline: boolean;
-  /** First in the tool bar: an HTML file's Rendered/Source toggle. */
+  /** In the tool dock, at its end: an HTML file's Rendered/Source switch. */
   lead?: ReactNode;
-  /** The tool bar sticks this far from the top (under the tab's header). */
-  stickyTop?: number;
 }
+
+/** Whether the frame's history has a page before and after (null: the browser can't tell). */
+type History = { back: boolean; forward: boolean } | null;
 
 interface Pending {
   anchor: PageAnchor;
@@ -66,7 +69,7 @@ interface Pending {
 /** Popover width, to keep it inside the frame. */
 const POP_W = 330;
 
-export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onCut, onMoveMarks, onPatches, offline, lead, stickyTop = 0 }: WebViewProps) {
+export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onCut, onMoveMarks, onPatches, offline, lead }: WebViewProps) {
   const frame = loaded.frame;
   const origin = frame?.origin ?? "";
   const boxRef = useRef<HTMLDivElement>(null);
@@ -77,7 +80,11 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
   const [ready, setReady] = useState(false);
   /** Goes up with every page the bridge starts on (a load, not a pushState): each needs the threads and the tool. */
   const [loads, setLoads] = useState(0);
-  const [tool, setTool] = useState<PageTool>("text");
+  /** The tool picked last: Interact sits over it, and leaving Interact goes back to it. */
+  const [tool, setTool] = useState<WebTool>("text");
+  const [interact, setInteract] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [history, setHistory] = useState<History>(null);
   const [color, setColor] = useState<string>(COLORS[0]);
   const [pending, setPending] = useState<Pending | null>(null);
   const shown = useLinger(pending);
@@ -104,19 +111,33 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
     if (ready) sendThreads();
   }, [ready, loads, threads, focusId, sendThreads]);
   useEffect(() => {
-    if (ready) post({ type: "tool", tool, color });
-  }, [ready, loads, tool, color, post]);
+    if (ready) post({ type: "tool", tool, color, interact, hidden });
+  }, [ready, loads, tool, color, interact, hidden, post]);
 
   const toolRef = useRef(tool);
   toolRef.current = tool;
+  const interactRef = useRef(interact);
+  interactRef.current = interact;
   const busyRef = useRef(false);
   busyRef.current = pending !== null && (pending.writing || pending.area);
 
-  const pickTool = useCallback((key: { key: string; code?: string; target?: EventTarget | null }) => {
-    const next = toolForKey({ key: key.key, code: key.code, target: (key.target as HTMLElement | null) ?? null }, { withText: true, busy: busyRef.current });
-    if (next) setTool(next);
-    return next;
+  const pickTool = useCallback((next: WebTool) => {
+    setInteract(false);
+    setTool(next);
   }, []);
+
+  /** A key for the dock (T R A P, I, H, Escape): does it, and says whether it was one. */
+  const dockKey = useCallback(
+    (key: { key: string; code?: string; target?: EventTarget | null }) => {
+      const a = webKey({ key: key.key, code: key.code, target: (key.target as HTMLElement | null) ?? null }, { busy: busyRef.current, interact: interactRef.current });
+      if (!a) return false;
+      if ("tool" in a) pickTool(a.tool);
+      else if ("interact" in a) setInteract((v) => !v);
+      else setHidden((v) => !v);
+      return true;
+    },
+    [pickTool],
+  );
 
   const clearPending = useCallback(() => {
     setPending(null);
@@ -139,10 +160,14 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
           if (m.type === "ready") {
             setReady(true);
             setLoads((n) => n + 1);
+            setHistory(null); // until the page says (a browser without the Navigation API never does)
           }
           return;
+        case "history":
+          setHistory({ back: m.back === true, forward: m.forward === true });
+          return;
         case "selection":
-          if (toolRef.current === "text") setPending({ anchor: m.anchor, box: m.box, writing: false, area: false });
+          if (toolRef.current === "text" && !interactRef.current) setPending({ anchor: m.anchor, box: m.box, writing: false, area: false });
           return;
         case "selection-clear":
           setPending((p) => (p && !p.writing && !p.area ? null : p));
@@ -187,31 +212,34 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
         }
         case "key":
           if (m.key === "Escape" && busyRef.current) return clearPending();
-          pickTool({ key: m.key, code: m.code });
+          // Not the dock's: the tab's own keys (N / Shift+N for the next open thread) get it, as if typed here.
+          if (!dockKey({ key: m.key, code: m.code }) && m.key !== "Escape") {
+            window.dispatchEvent(new KeyboardEvent("keydown", { key: m.key, code: m.code, shiftKey: m.key !== m.key.toLowerCase() }));
+          }
           return;
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [origin, onFocus, onPatches, onMoveMarks, post, pickTool, clearPending]);
+  }, [origin, onFocus, onPatches, onMoveMarks, post, dockKey, clearPending]);
 
-  // A tool's key typed in the tab (not in the page): the same as in the page.
+  // A dock's key typed in the tab (not in the page): the same as in the page.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (target instanceof Element && target.closest('[role="dialog"],[role="alertdialog"],[data-popover]')) return;
+      if (target instanceof Element && target.closest('[role="dialog"],[role="alertdialog"],[data-popover],[data-frame-address]')) return;
       if (e.key === "Escape" && busyRef.current) return clearPending();
-      if (pickTool({ key: e.key, code: e.code, target }) && e.key !== "Escape") e.preventDefault();
+      if (dockKey({ key: e.key, code: e.code, target }) && e.key !== "Escape") e.preventDefault();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [pickTool, clearPending]);
+  }, [dockKey, clearPending]);
 
-  // Leaving the text tool drops a selection's Comment button; leaving the marks drops nothing.
+  // Leaving the text tool (for a mark or Interact) drops a selection's Comment button; leaving the marks drops nothing.
   useEffect(() => {
-    if (tool !== "text") setPending((p) => (p && !p.area && !p.writing ? null : p));
-  }, [tool]);
+    if (tool !== "text" || interact) setPending((p) => (p && !p.area && !p.writing ? null : p));
+  }, [tool, interact]);
 
   useEffect(() => {
     if (!locate) return;
@@ -249,11 +277,18 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
     };
   });
 
-  /** Where a popover goes in the frame's box: under the box, kept inside. */
+  /** Where a popover goes in the frame's box: under the box, kept inside and clear of the pinned Threads panel. */
   const popAt = (box: Box) => {
-    const width = boxRef.current?.clientWidth ?? 800;
+    const el = boxRef.current;
+    const width = el?.clientWidth ?? 800;
     const height = frameRef.current?.clientHeight ?? 600;
-    return { top: Math.max(0, Math.min(box.y + box.h + 8, height - 60)), left: Math.max(0, Math.min(box.x + box.w - 40, width - POP_W)) };
+    const inset = el ? parseFloat(getComputedStyle(el).getPropertyValue("--threads-inset")) || 0 : 0;
+    return { top: Math.max(0, Math.min(box.y + box.h + 8, height - 60)), left: Math.max(0, Math.min(box.x + box.w - 40, width - inset - POP_W)) };
+  };
+
+  /** Opens a page of the site (or the app) in the frame: a new entry in its history. */
+  const open = (to: string) => {
+    if (frameRef.current) frameRef.current.src = origin + to;
   };
 
   const write = () => {
@@ -265,7 +300,7 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
     const box = boxRef.current?.getBoundingClientRect();
     if (!pending || !onCut || !box) return;
     const at = popAt(pending.box);
-    onCut(anchorFromPage(pending.anchor), { top: box.top + window.scrollY + at.top, left: box.left + window.scrollX + at.left });
+    onCut(anchorFromPage(pending.anchor), toStage(box.left + at.left, box.top + at.top));
     clearPending();
   };
   const send = (text: string) => {
@@ -277,40 +312,47 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
   /** Stops a press in a popover from reaching the page under it. */
   const keep = { onPointerDown: (e: { stopPropagation(): void }) => e.stopPropagation(), onMouseUp: (e: { stopPropagation(): void }) => e.stopPropagation() };
 
-  // An app: its own address (as `roast url` was given it), with the page the frame is on.
-  const where = loaded.kind === "url" ? `${loaded.displayPath.split("/")[0]}${path ?? frame?.path ?? ""}` : (path ?? frame?.path ?? "");
+  // An app: its host and port (as `roast url` was given it); the page's path shows in the dock.
+  const host = loaded.kind === "url" ? loaded.displayPath.split("/")[0] : undefined;
+  const pagePath = path ?? frame?.path ?? "";
   const shownPending = shown.value;
 
   return (
-    <div className="min-w-0" data-web-view>
-      {/* Sticks under the tab's header: the tools (and an HTML file's toggle) stay at hand however far down the tab is. */}
-      <div className="sticky z-20 -mt-2 mb-1 flex flex-wrap items-center gap-2 bg-background/88 py-2 backdrop-blur-md" style={{ top: stickyTop }} data-sticky-bar>
-        {lead}
-        <Toolbar
+    <div className="relative h-full min-w-0" data-web-view>
+      <HudSlot at="bottom-center">
+        <WebDock
+          path={ready ? pagePath : frame ? "Loading…" : "Not running"}
+          where={`${host ?? ""}${pagePath}`}
+          host={ready ? host : undefined}
+          canBack={ready && history?.back !== false}
+          canForward={ready && history?.forward !== false}
+          canReload={!!frame}
+          onBack={() => post({ type: "go", step: -1 })}
+          onForward={() => post({ type: "go", step: 1 })}
+          onReload={() => frame && open(pathRef.current ?? frame.path)}
+          onGo={open}
           tool={tool}
-          withText
+          interact={interact}
+          hidden={hidden}
           color={color}
           canUndo={pending?.area === true}
-          onToolChange={setTool}
-          onColorChange={setColor}
+          onTool={pickTool}
+          onInteract={() => setInteract((v) => !v)}
+          onHide={() => setHidden((v) => !v)}
+          onColor={setColor}
           onUndo={() => post({ type: "undo" })}
-          wideHint
-          hint={tool === "text" ? "Select text to comment, or pick a tool (B, A, C, P) to mark an area" : "Draw on the page; V goes back to selecting text"}
-        />
-        <div className="flex min-w-0 items-center gap-1 rounded-md border border-border bg-card px-2 py-1 font-mono text-[12px] text-soft-foreground" data-frame-path>
-          <span className="truncate" title={where}>
-            {ready ? where : frame ? "Loading the page…" : "The page shows when roast is running."}
-          </span>
-          {frame && (
-            <Tip label="Reload the page" side="bottom">
-              <Button variant="ghost" size="icon-xs" aria-label="Reload the page" onClick={() => frameRef.current && (frameRef.current.src = origin + (pathRef.current ?? frame.path))}>
-                <RotateCw className="size-3" />
-              </Button>
-            </Tip>
-          )}
-        </div>
-      </div>
-      <div ref={boxRef} className="relative">
+          hint={
+            interact
+              ? "Interact: the page works as on its own; I goes back to the last tool"
+              : tool === "text"
+                ? "Select text to comment, or pick a tool (R, A, P) to mark an area"
+                : "Draw on the page; T goes back to commenting on text"
+          }
+        >
+          {lead}
+        </WebDock>
+      </HudSlot>
+      <div ref={boxRef} className="relative h-full">
         {src && (
           <iframe
             key={loaded.session}
@@ -319,7 +361,7 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
             title="The page under review"
             data-review-frame
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
-            className="block h-[calc(100vh-150px)] min-h-[420px] w-full rounded-md border-0 bg-white shadow-[0_1px_3px_rgb(0_0_0/0.15),0_0_0_1px_rgb(0_0_0/0.06)]"
+            className="absolute inset-0 block h-full w-full border-0 bg-white"
           />
         )}
         {shownPending && (

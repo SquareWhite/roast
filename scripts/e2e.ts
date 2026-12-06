@@ -8,7 +8,12 @@
 //                                       raw HTML and mermaid; figure marking), or
 //                                       `cuts` (Cut in markdown, code, a diff, a PDF),
 //                                       `clear` (Clear resolved, wide and narrow),
-//                                       `web` (an HTML file rendered; a `roast url` app)
+//                                       `web` (an HTML file rendered; a `roast url` app;
+//                                       the web dock), `webdock` (the web dock only),
+//                                       `threads` (the Threads component: tabs, pin, menu, N),
+//                                       `diff` (a `roast diff` review and the diff view),
+//                                       `pdf` (a PDF review, and the PDF stage: zoom, pages, pins),
+//                                       `image` (an image review; its canvas: zoom, pan, minimap)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -464,7 +469,7 @@ const CARD = (quote: string | null) =>
 async function settle(): Promise<void> {
   let last = "";
   for (let i = 0; i < 40; i++) {
-    const now = await js<string>(`[scrollX, scrollY, ...[...document.querySelectorAll("aside")].map((a) => a.scrollTop)].join()`);
+    const now = await js<string>(`[scrollX, scrollY, ...[...document.querySelectorAll("[data-stage], [data-threads-list]")].map((a) => a.scrollTop)].join()`);
     const moving = await js<boolean>(`document.getAnimations().some((a) => a.playState === "running" && a.effect?.getComputedTiming().iterations !== Infinity)`);
     if (now === last && !moving) return;
     last = now;
@@ -472,8 +477,23 @@ async function settle(): Promise<void> {
   }
 }
 
-/** Clicks the icon button with this label (its tooltip says the same) inside a thread card. */
-async function clickTitled(title: string, card: string | null): Promise<void> {
+/** The Threads list shows every thread (its All tab), when it's on screen. */
+async function allTab(): Promise<void> {
+  await js(`(() => { const t = document.querySelector('[data-threads-tab="all"]'); if (t && t.getAttribute("aria-selected") !== "true") t.click(); })()`);
+}
+
+/** A card in the Threads list, unfolded (its messages and buttons there), in the All tab. */
+async function showCard(card: string | null): Promise<void> {
+  await allTab();
+  await waitFor(`the card ${card ?? "(whole file)"}`, () => js<boolean>(`!!(${CARD(card)})()`));
+  if (await js<boolean>(`(${CARD(card)})().hasAttribute("data-expanded")`)) return;
+  await clickTitled("Unfold", card, false);
+  await waitFor("the card unfolded", () => js<boolean>(`!!(${CARD(card)})()?.querySelector("ul")`));
+}
+
+/** Clicks the icon button with this label (its tooltip says the same) inside a thread card (unfolded first). */
+async function clickTitled(title: string, card: string | null, unfold = true): Promise<void> {
+  if (unfold) await showCard(card);
   const find = `(() => { const c = (${CARD(card)})(); const b = c?.querySelector('button[aria-label=${JSON.stringify(title)}]'); if (!b) return null; b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`;
   await waitFor(`button titled "${title}"`, () => js(find));
   await settle();
@@ -493,6 +513,11 @@ async function doubleClickButton(label: string): Promise<void> {
 
 async function clickButton(label: string, card?: string | null): Promise<void> {
   const scope = card === undefined ? "null" : CARD(card);
+  if (card !== undefined) {
+    // A folded card has Reopen on it; anything else is in the unfolded card.
+    await allTab();
+    if (!(await js(`(${FIND_BUTTON})(${scope}, ${JSON.stringify(label)})`).catch(() => null))) await showCard(card);
+  }
   const at = await waitFor(`button "${label}"`, () => js<{ x: number; y: number; disabled: boolean } | null>(`(${FIND_BUTTON})(${scope}, ${JSON.stringify(label)})`));
   if (at.disabled) throw new Error(`button "${label}" is disabled`);
   await settle();
@@ -535,8 +560,8 @@ async function hoverSubmit(): Promise<{ shown: boolean; text: string }> {
   return tip;
 }
 
-/** Selects a passage of the rendered doc by dragging the mouse across it. */
-async function selectPassage(quote: string, rootSelector = "article.doc"): Promise<void> {
+/** Selects a passage of the rendered doc by dragging the mouse across it. `verify`: check the selection after (a Cut tool's drag cuts it at once). */
+async function selectPassage(quote: string, rootSelector = "article.doc", verify = true): Promise<void> {
   await settle();
   const at = await js<{ x1: number; y1: number; x2: number; y2: number } | null>(
     fn(
@@ -569,8 +594,8 @@ async function selectPassage(quote: string, rootSelector = "article.doc"): Promi
   if (!at) throw new Error(`passage not in the doc: ${quote}`);
   if (at.y1 < 120 || at.y2 > 900) {
     // At the end of the page the scroll can't move it any further: select it where it is.
-    const moved = await js<number>(`(() => { const y = window.scrollY; window.scrollBy(0, ${at.y1 - 500}); return window.scrollY - y; })()`);
-    if (moved !== 0) return selectPassage(quote, rootSelector);
+    const moved = await js<number>(`(() => { const s = document.querySelector("[data-stage]"); const y = s.scrollTop; s.scrollBy(0, ${at.y1 - 500}); return s.scrollTop - y; })()`);
+    if (moved !== 0) return selectPassage(quote, rootSelector, verify);
   }
   await mouse("mouseMoved", at.x1, at.y1, { button: "none" });
   await mouse("mousePressed", at.x1, at.y1, { clickCount: 1, buttons: 1 });
@@ -578,6 +603,7 @@ async function selectPassage(quote: string, rootSelector = "article.doc"): Promi
     await mouse("mouseMoved", at.x1 + ((at.x2 - at.x1) * i) / 5, at.y1 + ((at.y2 - at.y1) * i) / 5, { buttons: 1 });
   }
   await mouse("mouseReleased", at.x2, at.y2, { clickCount: 1, buttons: 0 });
+  if (!verify) return;
   const got = await js<string>(`String(window.getSelection())`);
   equal(`drag selects "${quote}"`, got.replace(/\s+/g, " ").trim(), quote);
 }
@@ -613,16 +639,20 @@ interface Card {
   /** A resolved card folded to its message count. */
   collapsed: boolean;
 }
-const cards = () =>
+const cards = async () => {
+  await allTab();
+  return readCards();
+};
+const readCards = () =>
   js<Card[]>(`[...document.querySelectorAll('article[id^="thread-"]')].map((c) => ({
     quote: c.querySelector("blockquote")?.textContent ?? null,
     lines: c.querySelector("blockquote")?.nextElementSibling?.textContent ?? "",
     text: c.innerText,
-    drafts: [...c.querySelectorAll("span")].filter((s) => s.textContent === "Draft").length,
+    drafts: Number(c.dataset.drafts ?? 0),
     lost: !!c.closest("section")?.querySelector("h3")?.textContent.includes("Lost"),
     resolved: c.innerText.includes("Resolved"),
     badge: [...c.querySelectorAll("span")].find((s) => s.textContent.trim().startsWith("Resolved"))?.textContent.trim() ?? "",
-    collapsed: !c.querySelector("ul") && /\\d+ messages?/.test(c.innerText),
+    collapsed: !c.hasAttribute("data-expanded") && /\\d+ messages?/.test(c.innerText),
   }))`);
 const cardFor = async (quote: string | null) => (await cards()).find((c) => (quote === null ? c.quote === null : c.quote?.includes(quote)));
 const submitButton = () =>
@@ -632,8 +662,8 @@ const submitButton = () =>
 async function shot(name: string, show?: string): Promise<void> {
   if (!SHOTS) return;
   fs.mkdirSync(SHOTS, { recursive: true });
-  await js(`window.scrollTo(0, 0)`);
-  if (show) await js(`document.querySelector(${JSON.stringify(show)})?.scrollIntoView({ block: "center" }); window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
+  if (show) await js(`document.querySelector(${JSON.stringify(show)})?.scrollIntoView({ block: "center" }); document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await sleep(300);
   const { data } = await cdp.send<{ data: string }>("Page.captureScreenshot", { format: "png", captureBeyondViewport: false });
   fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(data, "base64"));
@@ -655,10 +685,25 @@ async function main(): Promise<void> {
     if (only.includes("figures")) await markdownFigures();
     if (only.includes("cuts")) await cuts();
     if (only.includes("clear")) await clearResolvedThreads();
+    if (only.includes("threads")) await threadsComponent();
+    if (only.includes("text")) await textStage();
+    if (only.includes("diff")) {
+      await diffReview();
+      await diffView();
+    }
+    if (only.includes("pdf")) {
+      await pdfReview();
+      await pdfStage();
+    }
+    if (only.includes("image")) {
+      await imageReview();
+      await imageCanvas();
+    }
     if (only.includes("web")) {
       await webPage();
       await liveApp();
     }
+    if (only.includes("web") || only.includes("webdock")) await webDock();
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -826,7 +871,7 @@ ${NEXT_ROUND}`,
   equal("the tab says the agent resolved it", costCard.badge, "Resolved by agent");
   check("the agent-resolved thread is collapsed", costCard.collapsed, costCard);
   equal("threads the agent pushed back on stay open", (await cards()).filter((c) => c.resolved).length, 1);
-  await shot("2-lost-thread", "aside section");
+  await shot("2-lost-thread", "[data-threads-pinned] section");
 
   step("5. Another @agent mid-round, then resolve some, reopen the one the agent resolved, push back on one, Submit round 2");
   await replyTo(null, "@agent when will the timeline land?");
@@ -1023,16 +1068,22 @@ ${NEXT_ROUND}`,
   await narrowScreen();
   await codeFile();
   await pdfReview();
+  await pdfStage();
   await imageReview();
+  await imageCanvas();
   await diffReview();
+  await diffView();
   await cuts();
   await clearResolvedThreads();
+  await threadsComponent();
+  await textStage();
   await markdownLinks();
   await markdownTables();
   await markdownRendering();
   await markdownFigures();
   await webPage();
   await liveApp();
+  await webDock();
   await closesItself();
 
   step("13. Errors the user never sees");
@@ -1185,7 +1236,7 @@ ${next}`,
   equal("cards show the new lines", [(await cardFor(CQ.nulls))?.lines, (await cardFor(codeQuote(5, 9)))?.lines], ["lines 14–15", "lines 7–11"]);
   check("the lost card keeps its old line", ((await cardFor(CQ.imports))?.lines ?? "").includes("was line 1"));
   equal("open threads painted on their new lines", await layer("roast-thread"), [CQ.nulls, codeQuote(5, 9)].sort());
-  await themedShots("code-2-reattached", "aside section");
+  await themedShots("code-2-reattached", "[data-threads-pinned] section");
 
   await replyTo(CQ.nulls, "Fine by me.");
   await clickButton("Resolve", CQ.nulls);
@@ -1334,15 +1385,23 @@ async function diffReview(): Promise<void> {
   const name = "feature/rota (changes since main)";
 
   let run = await startRoast([], "diff");
+  // Run on its own (ROAST_E2E_ONLY=diff), the tab isn't on the review yet.
+  if (!(await js<string>(`location.href`)).startsWith(`http://127.0.0.1:${reviewPort}/`)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitText("the diff review", "feature/rota: changes since main");
   await waitFor("every file drawn", () => js<boolean>(`document.querySelectorAll("[data-diff-path]").length === 3`));
   equal(
-    "the file list: status letter, path, counts",
-    await js<string[]>(
-      `[...document.querySelectorAll('nav[aria-label="Changed files"] li')].map((li) => [li.querySelector("[data-change-letter]").textContent, li.querySelector("button").title, li.querySelector('[title$=" removed"]').textContent].join(" "))`,
-    ),
-    ["A src/audit.ts +4", "R src/dates.ts → src/lib/dates.ts +1 −1", "M src/rota.ts +6 −4"],
+    "the Files tree: folders, then files, in the page's order",
+    await js<string[]>(`[...document.querySelectorAll("[data-file-tree] li")].map((li) => (li.querySelector("button")?.title ?? "") || li.textContent)`),
+    ["src", "lib", "src/dates.ts → src/lib/dates.ts", "src/audit.ts", "src/rota.ts"],
   );
+  equal(
+    "file headers: badge and counts",
+    await js<string[]>(`[...document.querySelectorAll("section[data-diff-path]")].map((s) => [s.dataset.diffPath, s.querySelector("[data-file-badge]")?.textContent ?? "", s.querySelector('[title$=" removed"]').textContent].join(" "))`),
+    ["src/lib/dates.ts renamed +1 −1", "src/audit.ts new +4", "src/rota.ts  +6 −4"],
+  );
+  check("split by default", await js<boolean>(`document.querySelector(".diff-review")?.dataset.layout === "split"`));
+  await clickLabelled("Unified", '[data-diff-layout] [data-view="unified"]');
+  await waitFor("the unified layout", () => js<boolean>(`document.querySelector(".diff-review")?.dataset.layout === "unified"`));
   equal(
     "old and new numbers on the rota rows",
     await js<string[]>(`[...document.querySelector('[data-diff-path="src/rota.ts"]').querySelectorAll(".diff-row")].slice(2, 7).map((r) => [...r.querySelectorAll(".diff-ln")].map((c) => c.dataset.ln || "·").join("/") + " " + r.className.match(/diff-(add|del|context)/)[1])`),
@@ -1386,16 +1445,21 @@ async function diffReview(): Promise<void> {
   equal("rows of open threads are marked", await js<number>(`document.querySelectorAll(".diff-row.is-thread").length`), 4);
   equal(
     "the panel groups threads by file",
-    await js<string[]>(`[...document.querySelectorAll("aside section h3")].map((h) => h.textContent)`),
-    ["src/audit.ts", "src/lib/dates.ts", "src/rota.ts"],
+    await allTab().then(() => js<string[]>(`[...document.querySelectorAll("[data-threads-pinned] section h3")].map((h) => h.textContent)`)),
+    ["src/lib/dates.ts", "src/audit.ts", "src/rota.ts"],
   );
   equal(
-    "open-thread counts in the file list",
-    await js<string[]>(`[...document.querySelectorAll('nav[aria-label="Changed files"] li [title$="open thread"], nav[aria-label="Changed files"] li [title$="open threads"]')].map((s) => s.textContent)`),
-    ["1", "1", "2"],
+    "open-thread counts in the Files tree",
+    await js<string[]>(`[...document.querySelectorAll("[data-tree-file]")].map((b) => b.dataset.treeFile + " " + (b.querySelector("[data-tree-open]")?.textContent ?? "0"))`),
+    ["src/lib/dates.ts 1", "src/audit.ts 1", "src/rota.ts 2"],
+  );
+  equal(
+    "each thread shows as a card in the diff",
+    await js<number>(`document.querySelectorAll(".diff-review [data-inline-thread]").length`),
+    4,
   );
   await themedShots("diff-2-threads");
-  await narrowShots("diff-3-narrow", `document.querySelector(".diff-filelist [data-slot=collapsible-trigger]").click()`);
+  await narrowShots("diff-3-narrow", `document.querySelector('[data-diff-dock] button[aria-label="Files"]').click()`);
 
   await clickButton("Submit");
   let out = await ended(run, "Submit of the diff");
@@ -1418,11 +1482,11 @@ async function diffReview(): Promise<void> {
   fs.writeFileSync(path.join(repo, "src", "rota.ts"), ROTA_EDITED);
   run = await startRoast([], "diff");
   await waitFor("the Code changed section", () =>
-    js<boolean>(`[...document.querySelectorAll("aside section")].some((s) => s.querySelector("h3")?.textContent.includes("Code changed") && s.innerText.includes(${JSON.stringify(DQ.guard.trim())}))`),
+    allTab().then(() => js<boolean>(`[...document.querySelectorAll("[data-threads-pinned] section")].some((s) => s.querySelector("h3")?.textContent.includes("Code changed") && s.innerText.includes(${JSON.stringify(DQ.guard.trim())}))`)),
   );
   check("the changed card keeps the old place", ((await cardFor(DQ.guard.trim()))?.lines ?? "").includes("was src/rota.ts, line 5 (new)"));
   check("the old-side thread stays on its lines", (await cardFor("readFile(path"))?.lines === "lines 4–5 (old)", await cardFor("readFile(path"));
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await clickButton("Show the code now", DQ.guard.trim());
   await waitFor("the flash on the new code", () => js<boolean>(`!!document.querySelector('[data-diff-path="src/rota.ts"] .diff-row.is-flash[data-new="5"]')`), 3000);
   await settle();
@@ -1430,22 +1494,24 @@ async function diffReview(): Promise<void> {
     "the link scrolled to the same spot in the new diff",
     await js<boolean>(`(() => { const r = document.querySelector('[data-diff-path="src/rota.ts"] .diff-row[data-new="5"]'); const b = r.getBoundingClientRect(); return b.top >= 60 && b.bottom <= innerHeight && r.textContent.includes("if (!text) {"); })()`),
   );
-  await themedShots("diff-4-changed", "aside section");
+  await themedShots("diff-4-changed", "[data-threads-pinned] section");
 
-  // Narrow: a click on a commented row opens its popover; the drawer groups by file and lists Code changed.
+  // Narrow: a click on a commented row focuses its card under the lines (no popover); the drawer groups by file and lists Code changed.
   await setViewport(420, 900);
-  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("aside") && !!document.querySelector("[data-threads-toggle]")`));
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]") && !!document.querySelector("[data-threads-toggle]")`));
   const rowPoint = await js<{ x: number; y: number }>(
     `(() => { const r = document.querySelector('[data-diff-path="src/rota.ts"] .diff-row.diff-del[data-old="4"] .code-text'); r.scrollIntoView({ block: "center" }); const b = r.getBoundingClientRect(); return { x: b.left + 30, y: b.top + 8 }; })()`,
   );
   await clickAt(rowPoint.x, rowPoint.y);
-  await waitFor("the diff thread's popover", async () => (await popover())?.id === ids.dropped);
-  await shotHere("diff-5-narrow-popover");
+  await waitFor("the diff thread's card focused", () => js<boolean>(`!!document.querySelector('[data-inline-thread="${ids.dropped}"][data-focused]')`));
+  check("no popover for a thread with a card", (await popover()) === null);
+  await shotHere("diff-5-narrow-card");
   await pressKey("Escape");
   const toggle = (await centreOf("[data-threads-toggle]"))!;
   await clickAt(toggle.x, toggle.y);
   await waitFor("the drawer", () => js<boolean>(`!!document.querySelector("[data-drawer]")`));
   await settle(); // it slides in
+  await allTab();
   const headings = await js<string[]>(`[...document.querySelectorAll("[data-drawer] section h3")].map((h) => h.textContent)`);
   check("the drawer groups by file and lists Code changed", headings.includes("src/rota.ts") && headings.some((h) => h.includes("Code changed")), headings);
   await shotHere("diff-6-narrow-drawer");
@@ -1462,7 +1528,7 @@ async function diffReview(): Promise<void> {
   await shotHere("diff-7-narrow-changed");
   await pressKey("Escape");
   await setViewport(1400, 1000);
-  await waitFor("the wide layout", () => js<boolean>(`!!document.querySelector("aside")`));
+  await waitFor("the wide layout", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]")`));
 
   await replyTo(DQ.guard.trim(), "Good, thanks.");
   await waitFor("changes saved", async () => (await queuedCount()) === 0);
@@ -1473,6 +1539,282 @@ async function diffReview(): Promise<void> {
     out.stdout.split("\n").includes(`[${ids.guard}] changed, was src/rota.ts:5 (new): "if (!text) return [];"`),
     out.stdout,
   );
+  workDir = fileDir;
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- the diff view (phase B)
+// Its own step: Split / Unified kept over a reload, word highlights, the
+// Files tree (jump, Viewed tick, fold, footer), file steps in the dock,
+// comments on old and new lines shown as cards under them (reply, resolve),
+// next open thread, the whole-change comment, a 390 px screen, and a tick
+// that goes when its file changes.
+
+const FORM_MAIN = `export function SettingsForm({ user }: Props) {
+  const api = useApi();
+  const [name, setName] = useState(user.name);
+  const [digest, setDigest] = useState(true);
+  const save = () => api.save({ name, digest });
+
+  return (
+    <form className="settings">
+      <button onClick={save}>Save</button>
+    </form>
+  );
+}
+`;
+// Old line 4 pairs with new line 4 (one word changed); old 5 with new 5; new 6-9 have no old line (filler).
+const FORM_BRANCH = `export function SettingsForm({ user }: Props) {
+  const api = useApi();
+  const [name, setName] = useState(user.name);
+  const [digest, setDigest] = useState(user.digest);
+  const dirty = name !== user.name || digest !== user.digest;
+  const save = async () => {
+    if (!dirty) return;
+    await api.save({ name, digest });
+  };
+
+  return (
+    <form className="settings">
+      <button onClick={save} disabled={!dirty}>Save</button>
+    </form>
+  );
+}
+`;
+const API_MAIN = `export const api = {
+  async save(body: Settings) {
+    return fetch("/api/settings", { method: "POST", body: JSON.stringify(body) });
+  },
+};
+`;
+const API_BRANCH = `export const api = {
+  async save(body: Settings) {
+    const res = await fetch("/api/settings", { method: "POST", body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(\`Save failed: \${res.status}\`);
+  },
+};
+`;
+const USER_MAIN = `export interface User {
+  name: string;
+}
+`;
+const USER_BRANCH = `export interface User {
+  name: string;
+  digest: boolean;
+}
+`;
+const TOAST = `export function Toast({ text }: { text: string }) {
+  return <div role="status">{text}</div>;
+}
+`;
+// A long new file last, so every file before it can scroll to the stage's top.
+const ZONES = Array.from({ length: 70 }, (_, i) => `export const ZONE_${i + 1} = "zone-${i + 1}";`).join("\n") + "\n";
+
+const layoutNow = () => js<string>(`document.querySelector(".diff-review")?.dataset.layout ?? ""`);
+const fileStep = () => js<string>(`document.querySelector("[data-file-step]")?.textContent.replace(/\\s+/g, " ").trim() ?? ""`);
+/** How far file `path`'s header is from the stage's top (px). */
+const headFromTop = (path: string) =>
+  js<number>(`(() => { const s = document.querySelector("[data-stage]").getBoundingClientRect(); const h = document.querySelector('section[data-diff-path="${path}"] .diff-file-head').getBoundingClientRect(); return Math.round(h.top - s.top); })()`);
+const viewedFooter = () => js<string>(`document.querySelector("[data-viewed-count]")?.textContent.trim() ?? ""`);
+/** The marked words under `root`: each run of marked pieces in a line, "-" on a removed line, "+" on an added one. */
+const markedWords = (root: string) =>
+  js<string[]>(
+    `[...document.querySelectorAll('${root} .diff-row .code-text')].flatMap((ct) => { const sign = ct.closest(".diff-del") ? "-" : "+"; const out = []; let cur = null; for (const p of ct.children) { if (p.querySelector(".diff-word") || p.classList.contains("diff-word")) cur = (cur ?? "") + p.textContent; else if (cur !== null) { out.push(sign + cur); cur = null; } } if (cur !== null) out.push(sign + cur); return out; })`,
+  );
+
+async function diffView(): Promise<void> {
+  step("16. The diff view: Split / Unified, word highlights, the Files tree, Viewed, file steps, cards under old and new lines, a phone");
+  const fileDir = workDir;
+  const repo = tempDir("roast-e2e-view-");
+  fs.mkdirSync(path.join(repo, "src", "settings"), { recursive: true });
+  fs.mkdirSync(path.join(repo, "src", "ui"));
+  fs.writeFileSync(path.join(repo, "src", "settings", "SettingsForm.tsx"), FORM_MAIN);
+  fs.writeFileSync(path.join(repo, "src", "api.ts"), API_MAIN);
+  fs.writeFileSync(path.join(repo, "src", "user.ts"), USER_MAIN);
+  gitIn(repo, "init", "-q", "-b", "main");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "initial");
+  gitIn(repo, "switch", "-q", "-c", "feature/settings-save");
+  fs.writeFileSync(path.join(repo, "src", "settings", "SettingsForm.tsx"), FORM_BRANCH);
+  fs.writeFileSync(path.join(repo, "src", "api.ts"), API_BRANCH);
+  fs.writeFileSync(path.join(repo, "src", "user.ts"), USER_BRANCH);
+  fs.writeFileSync(path.join(repo, "src", "ui", "Toast.tsx"), TOAST);
+  fs.writeFileSync(path.join(repo, "src", "zones.ts"), ZONES);
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "save only when dirty");
+  workDir = repo;
+  reviewFile = "diff/feature~settings-save@main";
+  await setViewport(1440, 900);
+  // A clean slate: Split, nothing viewed.
+  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); } catch {} })()`);
+
+  // The tab moves to the new review by itself (a reload now would first show the last review's cached state).
+  let run = await startRoast([], "diff");
+  await waitText("the diff review", "feature/settings-save: changes since main");
+  await waitFor("five files drawn", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 5`));
+  const order = ["src/settings/SettingsForm.tsx", "src/ui/Toast.tsx", "src/api.ts", "src/user.ts", "src/zones.ts"];
+  equal("files in the tree's order", await js<string[]>(`[...document.querySelectorAll("section[data-diff-path]")].map((s) => s.dataset.diffPath)`), order);
+  equal("the tree rows", await js<string[]>(`[...document.querySelectorAll("[data-file-tree] li")].map((li) => li.textContent.trim())`), ["src", "settings", "SettingsForm.tsx", "ui", "Toast.tsx", "api.ts", "user.ts", "zones.ts"]);
+  equal("Split by default", await layoutNow(), "split");
+  check("the file name is bold in its header", await js<boolean>(`document.querySelector('section[data-diff-path="src/api.ts"] .diff-file-head strong')?.textContent === "api.ts"`));
+  check("a new file says so", await js<boolean>(`document.querySelector('section[data-diff-path="src/ui/Toast.tsx"] [data-file-badge]')?.textContent === "new"`));
+  check(
+    "the content keeps clear of the open Files panel",
+    await js<boolean>(`(() => { const p = document.querySelector('[data-floating-panel="Files"][data-state="open"]').getBoundingClientRect(); const h = document.querySelector(".diff-file-head").getBoundingClientRect(); return h.left >= p.right; })()`),
+  );
+
+  // Split: pairs side by side, filler where a side has no line, every row level.
+  const form = `section[data-diff-path="src/settings/SettingsForm.tsx"]`;
+  equal(
+    "split rows: old | new, ~ for filler",
+    await js<string[]>(
+      `[...document.querySelectorAll('${form} .diff-split-row')].map((r) => [...r.children].map((c) => c.classList.contains("diff-filler") ? "~" : (c.dataset.old ?? c.dataset.new) + c.className.match(/diff-(add|del|context)/)[1][0]).join(" | "))`,
+    ),
+    ["1c | 1c", "2c | 2c", "3c | 3c", "4d | 4a", "5d | 5a", "~ | 6a", "~ | 7a", "~ | 8a", "~ | 9a", "6c | 10c", "7c | 11c", "8c | 12c", "9d | 13a", "10c | 14c", "11c | 15c", "12c | 16c"],
+  );
+  check(
+    "both halves of every split row are the same height",
+    await js<boolean>(`[...document.querySelectorAll('${form} .diff-split-row')].every((r) => { const [a, b] = [...r.children].map((c) => c.getBoundingClientRect()); return Math.abs(a.height - b.height) < 0.5 && Math.abs(a.top - b.top) < 0.5; })`),
+  );
+  check("filler is hatched", await js<boolean>(`getComputedStyle(document.querySelector('${form} .diff-filler')).backgroundImage.includes("repeating-linear-gradient")`));
+  check("hunk header drawn across", await js<boolean>(`document.querySelector('${form} .diff-hunk')?.textContent.startsWith("@@ -1,12 +1,16 @@")`));
+  await waitFor("highlighted sides", () => js<boolean>(`!!document.querySelector('${form} .hljs-keyword')`));
+  equal("word highlights on the changed pairs", await markedWords(form), ["-true", "+user.digest", "+disabled={!dirty}"]);
+  check(
+    "a changed pair's marks sit on one split row",
+    await js<boolean>(`(() => { const r = document.querySelector('${form} .diff-row[data-old="4"]').parentElement; return r.classList.contains("diff-split-row") && !!r.querySelector('.diff-del .diff-word') && !!r.querySelector('.diff-add .diff-word'); })()`),
+  );
+  check("marks keep the syntax colours inside them", await js<boolean>(`!!document.querySelector('${form} .diff-del .diff-word .hljs-literal')`));
+  equal(
+    "a rewritten line gets no word marks",
+    await js<number>(`document.querySelectorAll('${form} .diff-row[data-old="5"] .diff-word').length`),
+    0,
+  );
+  await themedShots("diffview-1-split");
+
+  // Unified, kept over a reload; then Split again, kept too.
+  await clickLabelled("Unified", '[data-diff-layout] [data-view="unified"]');
+  await waitFor("unified", async () => (await layoutNow()) === "unified");
+  check("no split rows in Unified", await js<boolean>(`!document.querySelector(".diff-split-row")`));
+  equal("word highlights in Unified too", await markedWords(form), ["-true", "+user.digest", "+disabled={!dirty}"]);
+  await cdp.send("Page.reload");
+  await waitFor("five files after a reload", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 5`));
+  equal("Unified kept over a reload", await layoutNow(), "unified");
+  await themedShots("diffview-2-unified");
+  await clickLabelled("Split", '[data-diff-layout] [data-view="split"]');
+  await waitFor("split", async () => (await layoutNow()) === "split");
+  await cdp.send("Page.reload");
+  await waitFor("five files after a reload", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 5`));
+  equal("Split kept over a reload", await layoutNow(), "split");
+
+  // The Files tree jumps; the dock steps file by file.
+  equal("the dock starts on the first file", await fileStep(), "1 / 5");
+  await clickSel('[data-tree-file="src/api.ts"]');
+  await settle();
+  equal("the tree jumps to a file: its header at the top", await headFromTop("src/api.ts"), 0);
+  equal("the dock follows", await fileStep(), "3 / 5");
+  check("the tree marks the current file", await js<boolean>(`document.querySelector('[data-tree-file="src/api.ts"]').getAttribute("aria-current") === "true"`));
+  await clickLabelled("Previous file", '[data-diff-dock] button[aria-label="Previous file"]');
+  await settle();
+  equal("previous file", await fileStep(), "2 / 5");
+  equal("its header at the top", await headFromTop("src/ui/Toast.tsx"), 0);
+  await clickLabelled("Next file", '[data-diff-dock] button[aria-label="Next file"]');
+  await settle();
+  equal("next file", await fileStep(), "3 / 5");
+  equal("its header at the top", await headFromTop("src/api.ts"), 0);
+
+  // Viewed: ticks, folds, the tree's tick, the footer; kept over a reload; the chevron opens it again.
+  equal("nothing viewed yet", await viewedFooter(), "0 of 5 viewed");
+  await clickSel('section[data-diff-path="src/user.ts"] [data-viewed-tick]');
+  await waitFor("user.ts folded", () => js<boolean>(`document.querySelector('section[data-diff-path="src/user.ts"]').hasAttribute("data-folded")`));
+  check("a folded file draws no rows", await js<boolean>(`!document.querySelector('section[data-diff-path="src/user.ts"] .diff-body')`));
+  check("the tree ticks it", await js<boolean>(`!!document.querySelector('[data-tree-file="src/user.ts"] [data-tree-viewed]')`));
+  equal("the footer counts it", await viewedFooter(), "1 of 5 viewed");
+  await clickSel('section[data-diff-path="src/api.ts"] [data-viewed-tick]');
+  await waitFor("2 of 5", async () => (await viewedFooter()) === "2 of 5 viewed");
+  await cdp.send("Page.reload");
+  await waitFor("five files after a reload", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 5`));
+  equal("ticks kept over a reload", await viewedFooter(), "2 of 5 viewed");
+  check("viewed files start folded", await js<boolean>(`["src/user.ts", "src/api.ts"].every((p) => document.querySelector('section[data-diff-path="' + p + '"]').hasAttribute("data-folded"))`));
+  await clickLabelled("Show src/api.ts");
+  await waitFor("api.ts open again", () => js<boolean>(`!!document.querySelector('section[data-diff-path="src/api.ts"] .diff-body')`));
+  check("still ticked", await js<boolean>(`document.querySelector('section[data-diff-path="src/api.ts"] [data-viewed-tick]').checked`));
+  await themedShots("diffview-3-viewed");
+
+  // Comments on an old line and a new line in Split: cards under their side; reply and resolve in the card.
+  await diffGutter("src/settings/SettingsForm.tsx", "old", 5, 5);
+  await type("Why not keep this sync?");
+  await clickButton("Add draft");
+  await diffGutter("src/settings/SettingsForm.tsx", "new", 8, 8);
+  await type("No error handling. What does the user see if this throws?");
+  await clickButton("Add draft");
+  await waitFor("two threads stored", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
+  const sides = stored().threads.map((t) => [(t.anchor as unknown as { side: string }).side, t.anchor!.startLine]);
+  equal("stored on the old and the new side", sides, [["old", 5], ["new", 8]]);
+  const [oldT, newT] = stored().threads.map((t) => t.id) as [string, string];
+  const cardSide = (id: string) =>
+    js<string>(`(() => { const c = document.querySelector('[data-inline-thread="${id}"]'); const cell = c?.closest(".diff-cards"); if (!cell) return "none"; const row = cell.parentElement; return row.classList.contains("diff-split-cards") ? ([...row.children].indexOf(cell) === 0 ? "left" : "right") : "unified"; })()`);
+  equal("the old-side card sits under the left side", await cardSide(oldT), "left");
+  equal("the new-side card sits under the right side", await cardSide(newT), "right");
+  check(
+    "the card comes right after its line",
+    await js<boolean>(`(() => { const cell = document.querySelector('[data-inline-thread="${newT}"]').closest(".diff-split-cards"); return cell.previousElementSibling.querySelector('[data-side="new"]')?.dataset.new === "8"; })()`),
+  );
+  check("the card says where", (await js<string>(`document.querySelector('[data-inline-thread="${oldT}"] [data-where]')?.textContent ?? ""`)).includes("line 5 (old)"));
+  check("no popover for a new diff thread", (await popover()) === null);
+  await themedShots("diffview-4-cards");
+  const inCard = (id: string) => `() => document.querySelector('[data-inline-thread="${id}"]')`;
+  const reply = await js<{ x: number; y: number }>(`(${FIND_BUTTON})(${inCard(newT)}, "Reply…")`);
+  await clickAt(reply.x, reply.y);
+  await type("Also: keep the form dirty.");
+  await pressEnter();
+  await waitFor("the reply in the card", () => js<boolean>(`document.querySelector('[data-inline-thread="${newT}"]')?.innerText.includes("Also: keep the form dirty.")`));
+  const resolve = await js<{ x: number; y: number }>(`(${FIND_BUTTON})(${inCard(oldT)}, "Resolve")`);
+  await clickAt(resolve.x, resolve.y);
+  await waitFor("the resolved card folds to a line", () => js<boolean>(`!!document.querySelector('[data-inline-thread="${oldT}"][data-folded]')`));
+  await waitFor("resolved stored", async () => stored().threads.find((t) => t.id === oldT)?.state === "resolved" && (await queuedCount()) === 0);
+
+  // Next open thread from the dock; the whole-change comment box.
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
+  await js(`document.activeElement?.blur()`);
+  await clickLabelled("Next open thread", '[data-diff-dock] button[aria-label="Next open thread"]');
+  await waitFor("the open thread's card focused", () => js<boolean>(`!!document.querySelector('[data-inline-thread="${newT}"][data-focused]')`));
+  await clickLabelled("Comment on the whole change", '[data-diff-dock] button[aria-label="Comment on the whole change"]');
+  await waitFor("the whole-change box in the Threads panel", () => js<boolean>(`!!document.activeElement?.closest("[data-threads-pinned]") && document.activeElement.tagName === "TEXTAREA"`));
+  await pressKey("Escape");
+
+  // A phone: Unified whatever the setting, the Files panel from the dock, a compact dock.
+  await setViewport(390, 844);
+  await waitFor("unified on a phone", async () => (await layoutNow()) === "unified");
+  check("no Split / Unified switch on a phone", await js<boolean>(`!document.querySelector("[data-diff-layout]")`));
+  check("no Files panel until asked", await js<boolean>(`!document.querySelector('[data-floating-panel="Files"]')`));
+  check("the dock fits the screen", await js<boolean>(`(() => { const d = document.querySelector("[data-diff-dock]").getBoundingClientRect(); return d.left >= 0 && d.right <= innerWidth && d.height <= 48; })()`));
+  check("nothing scrolls sideways", await js<boolean>(`document.documentElement.scrollWidth <= innerWidth && document.querySelector("[data-stage]").scrollWidth <= innerWidth`));
+  await clickLabelled("Files", '[data-diff-dock] button[aria-label="Files"]');
+  await waitFor("the Files panel", () => js<boolean>(`!!document.querySelector('[data-floating-panel="Files"][data-state="open"]')`));
+  await shotHere("diffview-5-phone-files");
+  await clickSel('[data-tree-file="src/ui/Toast.tsx"]');
+  await waitFor("the panel closes after a jump", () => js<boolean>(`!document.querySelector('[data-floating-panel="Files"]')`));
+  await settle();
+  equal("the phone jumped to the file", await headFromTop("src/ui/Toast.tsx"), 0);
+  await shotHere("diffview-6-phone");
+  await setViewport(1440, 900);
+  await waitFor("split again on a wide screen", async () => (await layoutNow()) === "split");
+
+  // A new round where api.ts changed: its tick goes, user.ts keeps its.
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  fs.writeFileSync(path.join(repo, "src", "api.ts"), API_BRANCH.replace("Save failed", "Saving failed"));
+  run = await startRoast([], "diff");
+  await cdp.send("Page.reload");
+  await waitFor("five files again", () => js<boolean>(`document.querySelectorAll("section[data-diff-path]").length === 5`));
+  await waitFor("the changed file un-ticked", async () => (await viewedFooter()) === "1 of 5 viewed");
+  check("api.ts open and un-ticked", await js<boolean>(`(() => { const s = document.querySelector('section[data-diff-path="src/api.ts"]'); return !s.hasAttribute("data-folded") && !s.querySelector("[data-viewed-tick]").checked; })()`));
+  check("user.ts still ticked and folded", await js<boolean>(`document.querySelector('section[data-diff-path="src/user.ts"]').hasAttribute("data-folded")`));
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  await js(`(() => { try { localStorage.removeItem("roast-diff-layout"); localStorage.removeItem("roast-diff-viewed"); } catch {} })()`);
+  await setViewport(1400, 1000);
   workDir = fileDir;
   reviewFile = "doc.md";
 }
@@ -1596,7 +1938,7 @@ async function cuts(): Promise<void> {
   const cutAt = await waitFor("the Cut button", () =>
     js<{ x: number; y: number } | null>(`(() => { const b = [...document.querySelectorAll("[data-comment-popover] button")].find((x) => x.textContent.trim() === "Cut"); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`),
   );
-  const scrollBefore = await js<string>(`[scrollX, scrollY].join()`);
+  const scrollBefore = await js<string>(`(() => { const s = document.querySelector("[data-stage]"); return [scrollX, scrollY, s.scrollLeft, s.scrollTop].join(); })()`);
   await clickAt(cutAt.x, cutAt.y);
   await waitFor("the note box, focused (narrow)", () => js<boolean>(`!!document.activeElement?.closest("[data-cut-popover]")`));
   await sleep(300);
@@ -1604,7 +1946,7 @@ async function cuts(): Promise<void> {
     `(() => { const r = document.querySelector("[data-cut-popover]").getBoundingClientRect(); return { left: r.left, right: r.right, width: document.documentElement.clientWidth, wide: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })()`,
   );
   check("narrow: the note box fits the screen", narrowBox.left >= 0 && narrowBox.right <= narrowBox.width && !narrowBox.wide, narrowBox);
-  equal("narrow: Cut doesn't scroll the page", await js<string>(`[scrollX, scrollY].join()`), scrollBefore);
+  equal("narrow: Cut doesn't scroll the page", await js<string>(`(() => { const s = document.querySelector("[data-stage]"); return [scrollX, scrollY, s.scrollLeft, s.scrollTop].join(); })()`), scrollBefore);
   await clickButton("Undo");
   await waitFor("narrow Undo deletes the cut", async () => stored().threads.length === 2 && (await queuedCount()) === 0);
   await setViewport(1400, 1000);
@@ -1749,7 +2091,7 @@ async function clearResolvedThreads(): Promise<void> {
   await waitText("the clear doc", "Canal Notes");
   await waitFor("three cards", async () => (await cards()).length === 3);
   equal("resolved passages painted faint", await layer("roast-resolved"), [CLEAR_Q[0], CLEAR_Q[1]]);
-  check("the panel offers Clear resolved", await js<boolean>(`!!document.querySelector("aside [data-clear-resolved]")`));
+  check("the panel offers Clear resolved", await js<boolean>(`!!document.querySelector("[data-threads-pinned] [data-clear-resolved]")`));
   await shot("clear-0-before");
 
   // Cancel keeps everything.
@@ -1777,7 +2119,7 @@ async function clearResolvedThreads(): Promise<void> {
   roastReply("c_0a03", "Lengthened it.", true);
   await waitFor("the agent's resolve shows", async () => (await cards())[0]?.resolved === true);
   await setViewport(420, 900);
-  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("aside") && !!document.querySelector("[data-threads-toggle]")`));
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]") && !!document.querySelector("[data-threads-toggle]")`));
   const toggle = (await centreOf("[data-threads-toggle]"))!;
   await clickAt(toggle.x, toggle.y);
   await waitFor("the drawer's Clear resolved", () => js<boolean>(`!!document.querySelector("[data-drawer] [data-clear-resolved]")`));
@@ -1792,6 +2134,201 @@ async function clearResolvedThreads(): Promise<void> {
   equal("no threads left: Submit finishes the review", (await submitButton()).disabled, false);
   await pressKey("Escape");
   await waitFor("the drawer closed", () => js<boolean>(`!document.querySelector("[data-drawer]")`));
+  await setViewport(1400, 1000);
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- the Threads component
+
+const MENU_DOC = `# Tram Notes
+
+The first stop is by the old pier.
+
+The second stop is at the market square.
+
+The third stop is under the clock tower.
+
+The fourth stop is past the canal bridge.
+
+The fifth stop is the lantern shed.
+`;
+const MENU_Q = ["The first stop is by the old pier.", "The second stop is at the market square.", "The third stop is under the clock tower.", "The fourth stop is past the canal bridge.", "The fifth stop is the lantern shed."];
+
+/** A review a round in: two open threads (one asked @agent, waiting), two drafts (one on the whole file), two resolved. */
+function menuState() {
+  const at = "2026-01-01T00:00:00.000Z";
+  const m = (id: string, author: "you" | "agent", text: string, status: "sent" | "draft" = "sent", mentionsAgent = false) => ({ id, author, text, createdAt: at, status, mentionsAgent, ...(status === "sent" ? { round: 1 } : {}) });
+  const anchor = (k: number) => ({ quote: MENU_Q[k]!, startLine: 3 + 2 * k, endLine: 3 + 2 * k });
+  return {
+    version: 1,
+    file: "menu.md",
+    round: 2,
+    finished: false,
+    threads: [
+      { id: "c_0b01", anchor: anchor(0), state: "open", lost: false, messages: [m("m_000000d1", "you", "Which pier?"), m("m_000000d2", "agent", "The north one, named now.")] },
+      { id: "c_0b02", anchor: anchor(1), state: "resolved", resolvedBy: "agent", lost: false, messages: [m("m_000000d3", "you", "Market hours?"), m("m_000000d4", "agent", "Added them.")] },
+      { id: "c_0b03", anchor: anchor(2), state: "open", lost: false, messages: [m("m_000000d5", "you", "@agent is the clock still there?", "sent", true)] },
+      { id: "c_0b04", anchor: anchor(3), state: "open", lost: false, messages: [m("m_000000d6", "you", "Name the bridge.", "draft")] },
+      { id: "c_0b05", anchor: anchor(4), state: "resolved", resolvedBy: "you", lost: false, messages: [m("m_000000d7", "you", "Fine."), m("m_000000d8", "agent", "Thanks.")] },
+      { id: "c_0b06", anchor: null, state: "open", lost: false, messages: [m("m_000000d9", "you", "Add a map.", "draft")] },
+    ],
+  };
+}
+
+const tabCount = () =>
+  js<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll("[data-threads-tab]")].map((t) => [t.dataset.threadsTab, t.querySelector("span").textContent]))`);
+const listedIds = () => js<string[]>(`[...document.querySelectorAll('[data-threads-list] article[id^="thread-"]')].map((c) => c.dataset.thread)`);
+const clickTab = async (tab: string) => {
+  const at = (await centreOf(`[data-threads-tab="${tab}"]`))!;
+  await clickAt(at.x, at.y);
+  await waitFor(`the ${tab} tab`, () => js<boolean>(`document.querySelector('[data-threads-tab="${tab}"]').getAttribute("aria-selected") === "true"`));
+};
+const clickSel = async (selector: string) => {
+  const at = await waitFor(selector, () => centreOf(selector));
+  await clickAt(at.x, at.y);
+};
+
+/**
+ * The Threads component: the header, the pinned panel and its tabs, the
+ * drafts strip and the folded resolved row, N / Shift+N, unpinning (kept
+ * over a reload) to the header's menu, Clear resolved from the menu, and a
+ * phone-width screen.
+ */
+async function threadsComponent(): Promise<void> {
+  step("17b. The Threads component: tabs, drafts strip, resolved row, N / Shift+N, pin and unpin (kept), the menu, Clear resolved from it, a phone");
+  reviewFile = "menu.md";
+  fs.writeFileSync(path.join(workDir, "menu.md"), MENU_DOC);
+  fs.mkdirSync(path.join(workDir, ".roast"), { recursive: true });
+  fs.writeFileSync(path.join(workDir, ".roast", "menu.md.json"), JSON.stringify(menuState(), null, 2));
+  const run = await startRoast([], "menu.md");
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the menu doc", "Tram Notes");
+
+  // The header: roast, the file, the round, Threads (open count), Submit; the stage under it, the body never scrolls.
+  const head = await js<{ text: string; stage: boolean; bodyScrolls: boolean }>(
+    `({ text: document.querySelector("header > div").innerText.replace(/\\s+/g, " ").trim(), stage: !!document.querySelector("[data-stage] article.doc"), bodyScrolls: document.documentElement.scrollHeight > innerHeight + 1 })`,
+  );
+  check("the header: roast, the file, the round, Threads with the open count, Submit", head.text.startsWith("🔥roast menu.md round 2 Threads (2 open) Submit"), head.text);
+  check("the doc is on the stage, and the page itself doesn't scroll", head.stage && !head.bodyScrolls, head);
+
+  // Pinned by default, on the Open tab: the open threads, a drafts strip, a folded resolved row.
+  await waitFor("the pinned panel", () => js<boolean>(`!!document.querySelector("[data-threads-pinned] [data-threads-list]")`));
+  await js(`localStorage.removeItem("roast-threads-pinned")`);
+  equal("the tabs count", await tabCount(), { open: "2", drafts: "2", resolved: "2", all: "6" });
+  await clickTab("open");
+  equal("Open lists the open threads the agent has seen", await listedIds(), ["c_0b01", "c_0b03"]);
+  const strip = await js<string>(`document.querySelector("[data-drafts-strip]")?.innerText ?? ""`);
+  check("the drafts strip says what Submit sends", strip.includes("2 drafts go to the agent when you submit"), strip);
+  const fold = await js<string>(`document.querySelector("[data-resolved-fold]")?.innerText ?? ""`);
+  check("the resolved row says who resolved them", fold.includes("2 resolved · 1 by the agent"), fold);
+  const waiting = await js<string>(`document.querySelector("#thread-c_0b03").innerText`);
+  check("a card asked of the agent says so, and that it's waiting", waiting.includes("asked @agent") && waiting.includes("waiting for the agent"), waiting);
+  check("a card shows the agent's last reply", (await js<string>(`document.querySelector("#thread-c_0b01").innerText`)).includes("The north one, named now."));
+  await shot("menu-0-pinned");
+  await clickSel("[data-resolved-fold]");
+  await waitFor("the resolved row unfolded", async () => (await listedIds()).length === 4);
+  equal("it unfolds to the resolved cards", await listedIds(), ["c_0b01", "c_0b03", "c_0b02", "c_0b05"]);
+  await clickButton("Show");
+  await waitFor("Show goes to the Drafts tab", () => js<boolean>(`document.querySelector('[data-threads-tab="drafts"]').getAttribute("aria-selected") === "true"`));
+  equal("Drafts lists the drafts", await listedIds(), ["c_0b06", "c_0b04"]);
+  await clickTab("resolved");
+  equal("Resolved lists the resolved", await listedIds(), ["c_0b02", "c_0b05"]);
+  await clickTab("open");
+
+  // N / Shift+N: the next and previous open thread, in the list's order, wrapping round; not while typing.
+  await mouse("mouseMoved", 5, 600, { button: "none" });
+  const focused = () => js<string | null>(`document.querySelector('[data-threads-list] article[data-expanded]')?.dataset.thread ?? null`);
+  await pressKey("n", "KeyN");
+  await waitFor("N focuses the first open thread", async () => (await focused()) === "c_0b06");
+  equal("N: the first open thread (the whole-file draft comes first)", await focused(), "c_0b06");
+  await pressKey("n", "KeyN");
+  await waitFor("N again", async () => (await focused()) === "c_0b01");
+  equal("N again: the next, in reading order", await layer("roast-focus"), [MENU_Q[0]]);
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "N", code: "KeyN", modifiers: SHIFT });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "N", code: "KeyN", modifiers: SHIFT });
+  await waitFor("Shift+N goes back", async () => (await focused()) === "c_0b06");
+  equal("Shift+N: the previous", await focused(), "c_0b06");
+  await pressKey("n", "KeyN");
+  await pressKey("n", "KeyN");
+  await pressKey("n", "KeyN");
+  await waitFor("N past the last wraps round", async () => (await focused()) === "c_0b04");
+  await pressKey("n", "KeyN");
+  await waitFor("to the first", async () => (await focused()) === "c_0b06");
+  equal("N wraps round", await focused(), "c_0b06");
+
+  // Unpin: the panel goes, the choice is kept over a reload, and the header's button opens the menu.
+  await clickSel("[data-threads-pin]");
+  await waitFor("unpinned", () => js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
+  equal("the choice is kept per viewer", await js<string | null>(`localStorage.getItem("roast-threads-pinned")`), "0");
+  await cdp.send("Page.reload");
+  await waitText("the menu doc again", "Tram Notes");
+  await sleep(400);
+  check("still unpinned after a reload", await js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
+  await clickSel("[data-threads-toggle]");
+  await waitFor("the menu", () => js<boolean>(`!!document.querySelector("[data-threads-menu] [data-threads-list]")`));
+  check("the menu has the tabs and the pin button", await js<boolean>(`!!document.querySelector('[data-threads-menu] [data-threads-tab="all"]') && !!document.querySelector("[data-threads-menu] [data-threads-pin]")`));
+  await shot("menu-1-menu");
+  await pressKey("Escape");
+  await waitFor("Escape closes the menu", () => js<boolean>(`!document.querySelector("[data-threads-menu]")`));
+  await clickSel("[data-threads-toggle]");
+  await waitFor("the menu again", () => js<boolean>(`!!document.querySelector("[data-threads-menu]")`));
+  await settle(); // it opens
+  const outside = { x: 30, y: 600 }; // the stage, left of the doc
+  await clickAt(outside.x, outside.y);
+  await waitFor("a click outside closes it", () => js<boolean>(`!document.querySelector("[data-threads-menu]")`));
+
+  // Unpinned and wide, an open thread sits in a margin card (step 12g): its highlight opens the card, and so
+  // does picking it in the menu. A resolved one (no card) opens in a popover by its passage.
+  const clock = (await paintedPoint("roast-thread", "third stop"))!;
+  await clickAt(clock.x, clock.y);
+  await waitFor("the thread's margin card opens", () => js<boolean>(`!!document.querySelector('[data-margin-card="c_0b03"][data-focused]')`));
+  check("no popover beside a margin card", !(await popover()));
+  await pressKey("Escape");
+  await waitFor("the card folds", () => js<boolean>(`!document.querySelector("[data-margin-card][data-focused]")`));
+  const market = (await paintedPoint("roast-resolved", "second stop"))!;
+  await clickAt(market.x, market.y);
+  await waitFor("the resolved thread's popover", async () => (await popover())?.id === "c_0b02");
+  await pressKey("Escape");
+  await waitFor("the popover closed", async () => (await popover()) === null);
+  await clickSel("[data-threads-toggle]");
+  await waitFor("the menu", () => js<boolean>(`!!document.querySelector("[data-threads-menu] #thread-c_0b01 [data-card-summary]")`));
+  await clickSel("[data-threads-menu] #thread-c_0b01 [data-card-summary] p");
+  await waitFor("picking a card closes the menu and opens its margin card", () => js<boolean>(`!!document.querySelector('[data-margin-card="c_0b01"][data-focused]') && !document.querySelector("[data-threads-menu]")`));
+  await pressKey("Escape");
+
+  // Clear resolved from the menu.
+  await clickSel("[data-threads-toggle]");
+  await waitFor("the menu", () => js<boolean>(`!!document.querySelector("[data-threads-menu] [data-clear-resolved]")`));
+  await clickSel("[data-threads-menu] [data-clear-resolved]");
+  await waitFor("the confirmation", () => js<boolean>(`!!document.querySelector("[data-clear-resolved-dialog]")`));
+  await clickButton("Clear");
+  await waitFor("the resolved threads cleared", async () => stored().threads.length === 4 && (await queuedCount()) === 0);
+  equal("Clear resolved from the menu keeps the rest", stored().threads.map((t) => t.id).sort(), ["c_0b01", "c_0b03", "c_0b04", "c_0b06"]);
+
+  // Pin again from the menu.
+  if (!(await js<boolean>(`!!document.querySelector("[data-threads-menu]")`))) await clickSel("[data-threads-toggle]");
+  await clickSel("[data-threads-menu] [data-threads-pin]");
+  await waitFor("pinned again", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]") && !document.querySelector("[data-threads-menu]")`));
+  equal("kept", await js<string | null>(`localStorage.getItem("roast-threads-pinned")`), "1");
+
+  // A phone: one header line, nothing wider than the screen, the dock on screen, the sheet with the tabs.
+  await setViewport(390, 844);
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
+  const phone = await js<{ overflow: boolean; header: number; dock: { left: number; right: number; bottom: number } | null }>(`(() => {
+    const d = document.querySelector("[data-tool-dock]")?.getBoundingClientRect();
+    return { overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, header: document.querySelector("header > div").getBoundingClientRect().height,
+      dock: d ? { left: d.left, right: d.right, bottom: d.bottom } : null };
+  })()`);
+  check("390 px: one header line, nothing sticks out, the dock fits", !phone.overflow && phone.header < 60 && !!phone.dock && phone.dock.left >= 0 && phone.dock.right <= 390 && phone.dock.bottom <= 844, phone);
+  await clickSel("[data-threads-toggle]");
+  await waitFor("the sheet with its tabs", () => js<boolean>(`!!document.querySelector('[data-drawer] [data-threads-tab="open"]')`));
+  check("the sheet has no pin button", await js<boolean>(`!document.querySelector("[data-drawer] [data-threads-pin]")`));
+  await shotHere("menu-2-phone-sheet");
+  await pressKey("Escape");
+  await waitFor("the sheet closed", () => js<boolean>(`!document.querySelector("[data-drawer]")`));
   await setViewport(1400, 1000);
 
   await stop(run.child);
@@ -1844,7 +2381,7 @@ async function markdownLinks(): Promise<void> {
     ["rollout-notes", "contents", "goals", "rollout-plan", "risks--fallbacks"],
   );
   const page = await js<number>(`performance.timeOrigin`);
-  const where = () => js<{ path: string; hash: string; y: number }>(`({ path: location.pathname, hash: location.hash, y: Math.round(scrollY) })`);
+  const where = () => js<{ path: string; hash: string; y: number }>(`({ path: location.pathname, hash: location.hash, y: Math.round(document.querySelector("[data-stage]").scrollTop) })`);
   // The links sit at the top of the doc: no scrolling needed to reach them.
   const linkAt = (selector: string) =>
     js<{ x: number; y: number; left: number; right: number }>(
@@ -1856,7 +2393,7 @@ async function markdownLinks(): Promise<void> {
         selector,
       ),
     );
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   const start = await where();
 
   // Dragging to comment across a link, or inside its text, never follows it.
@@ -1889,7 +2426,7 @@ async function markdownLinks(): Promise<void> {
   equal("the server path stays, the hash names the heading", [after.path, after.hash], [start.path, "#risks--fallbacks"]);
   check("no reload", (await js<number>(`performance.timeOrigin`)) === page);
 
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await settle();
   at = await linkAt(`article.doc a[href="#no-such-heading"]`);
   await clickAt(at.x, at.y);
@@ -1915,6 +2452,307 @@ async function markdownLinks(): Promise<void> {
   await stop(run.child);
   await ended(run, "SIGTERM");
 }
+
+// ================================================================ text views on the stage: markdown and code (phase B)
+// Margin cards beside their passages, the Contents panel, the dock's tools
+// (Select, Cut, a comment on the whole file, Source), the Source view, and
+// the code view's dock. Run alone with ROAST_E2E_ONLY=text.
+
+const STAGE_DOC = `# Onboarding Plan
+
+Draft for the first two weeks of a new crew member.
+
+## Week one
+
+Day one is for the laptop, accounts and a walk through the depot with a buddy. By Friday they ship one small fix to the timetable.
+
+They also read every design note from the last two years before touching anything.
+
+${filler("Week one", 6)}
+
+## Week two
+
+They pick a starter ticket from the board and pair on it for two days. The buddy steps back to answering questions only.
+
+At the end of the week we ask what was confusing about the **lantern** shed.
+
+${filler("Week two", 10)}
+
+## Wrap-up
+
+A short retro closes the fortnight.
+
+${filler("Wrap-up", 12)}
+`;
+const SQ = {
+  friday: "By Friday they ship one small fix to the timetable.",
+  walk: "a walk through the depot",
+  read: "They also read every design note from the last two years before touching anything.",
+  buddy: "The buddy steps back to answering questions only.",
+  pair: "pair on it for two days",
+};
+
+/** A review a round in: an open thread with the agent's reply, a draft on the same line, a cut draft, one waiting on the agent, a resolved one, a whole-file draft. */
+function stageState() {
+  const at = "2026-01-01T00:00:00.000Z";
+  const m = (id: string, author: "you" | "agent", text: string, status: "sent" | "draft" = "sent", mentionsAgent = false) => ({ id, author, text, createdAt: at, status, mentionsAgent, ...(status === "sent" ? { round: 1 } : {}) });
+  const anchor = (quote: string) => ({ quote, startLine: lineOf(STAGE_DOC, quote), endLine: lineOf(STAGE_DOC, quote) });
+  return {
+    version: 1,
+    file: "stage.md",
+    round: 2,
+    finished: false,
+    threads: [
+      { id: "c_0c01", anchor: anchor(SQ.friday), state: "open", lost: false, messages: [m("m_000000e1", "you", "Production on day five is scary. Staging first?"), m("m_000000e2", "agent", "Kept it, behind a flag. Happy to switch to staging.")] },
+      { id: "c_0c02", anchor: anchor(SQ.walk), state: "open", lost: false, messages: [m("m_000000e3", "you", "Which depot?", "draft")] },
+      { id: "c_0c03", kind: "cut", anchor: anchor(SQ.read), state: "open", lost: false, messages: [m("m_000000e4", "you", "", "draft")] },
+      { id: "c_0c04", anchor: anchor(SQ.buddy), state: "open", lost: false, messages: [m("m_000000e5", "you", "@agent too soon? Week three maybe.", "sent", true)] },
+      { id: "c_0c05", anchor: anchor(SQ.pair), state: "resolved", resolvedBy: "agent", lost: false, messages: [m("m_000000e6", "you", "Two days?"), m("m_000000e7", "agent", "Kept two.")] },
+      { id: "c_0c06", anchor: null, state: "open", lost: false, messages: [m("m_000000e8", "you", "Add a checklist.", "draft")] },
+    ],
+  };
+}
+
+interface MarginCardBox {
+  id: string;
+  top: number;
+  bottom: number;
+  left: number;
+  width: number;
+  text: string;
+  focused: boolean;
+}
+/** The margin cards on screen, top to bottom, with where their passages are. */
+const marginCards = () =>
+  js<MarginCardBox[]>(`[...document.querySelectorAll("[data-margin-card]")].map((c) => {
+    const r = c.getBoundingClientRect();
+    return { id: c.dataset.marginCard, top: r.top, bottom: r.bottom, left: r.left, width: r.width, text: c.innerText, focused: c.hasAttribute("data-focused") };
+  }).sort((a, b) => a.top - b.top)`);
+/** The top of the first line box of the painted range holding `needle`. */
+const paintedTop = (needle: string) =>
+  js<number | null>(
+    fn(
+      `(needle) => {
+        for (const name of ["roast-focus", "roast-thread", "roast-cut-focus", "roast-cut"]) {
+          const r = [...(CSS.highlights.get(name) ?? [])].find((x) => x.toString().replace(/\\s+/g, " ").includes(needle));
+          const b = r && [...r.getClientRects()].find((x) => x.width > 2);
+          if (b) return b.top;
+        }
+        return null;
+      }`,
+      needle,
+    ),
+  );
+const contentsState = () =>
+  js<{ open: boolean; items: string[]; counts: Record<string, string>; current: string | null }>(`(() => {
+    const p = document.querySelector('[data-floating-panel="Contents"]');
+    const items = [...document.querySelectorAll("[data-contents-item]")];
+    return {
+      open: p?.dataset.state === "open",
+      items: items.map((b) => b.querySelector("span").textContent),
+      counts: Object.fromEntries(items.filter((b) => b.querySelector("[data-contents-count]")).map((b) => [b.querySelector("span").textContent, b.querySelector("[data-contents-count]").textContent])),
+      current: items.find((b) => b.getAttribute("aria-current") === "location")?.querySelector("span").textContent ?? null,
+    };
+  })()`);
+const dockTools = () => js<{ tools: string[]; checked: string | null }>(`(() => {
+  const items = [...document.querySelectorAll('[data-text-dock] [role="radio"]')];
+  return { tools: items.map((b) => b.getAttribute("aria-label")), checked: items.find((b) => b.getAttribute("aria-checked") === "true")?.getAttribute("aria-label") ?? null };
+})()`);
+/** The stage's middle, left of the pinned panel's room (`inset`), in viewport pixels. */
+const stageMid = (inset = 0) => js<number>(`(() => { const s = document.querySelector("[data-stage]"); return s.getBoundingClientRect().left + (s.clientWidth - ${inset}) / 2; })()`);
+
+function checkStacked(what: string, cards: MarginCardBox[]): void {
+  const overlaps = cards.slice(1).filter((c, i) => c.top < cards[i]!.bottom - 0.5);
+  check(`${what}: no two cards overlap`, overlaps.length === 0, cards.map((c) => [c.id, Math.round(c.top), Math.round(c.bottom)]));
+  const widths = [...new Set(cards.map((c) => Math.round(c.width)))];
+  equal(`${what}: every card is the same width`, widths, [300]);
+}
+
+async function textStage(): Promise<void> {
+  step("12g. Markdown and code on the stage: margin cards beside their passages, Contents, the dock (Select, Cut, whole file, Source), the Source view, a code file's dock");
+  reviewFile = "stage.md";
+  fs.writeFileSync(path.join(workDir, "stage.md"), STAGE_DOC);
+  fs.mkdirSync(path.join(workDir, ".roast"), { recursive: true });
+  fs.writeFileSync(path.join(workDir, ".roast", "stage.md.json"), JSON.stringify(stageState(), null, 2));
+  let run = await startRoast([], "stage.md");
+  await setViewport(1440, 900);
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitText("the stage doc", "Onboarding Plan");
+  await js(`localStorage.setItem("roast-threads-pinned", "0")`);
+  await cdp.send("Page.reload");
+  await waitText("the stage doc, unpinned", "Onboarding Plan");
+
+  // Unpinned and wide: a card per open thread on a passage, beside it, stacked.
+  await waitFor("the margin cards", async () => (await marginCards()).length === 4);
+  await settle(); // they fade in
+  let cards = await marginCards();
+  equal("a card per open thread on a passage (not the resolved one, not the whole file)", cards.map((c) => c.id).sort(), ["c_0c01", "c_0c02", "c_0c03", "c_0c04"]);
+  checkStacked("unpinned at 1440", cards);
+  const column = await js<{ left: number; right: number; width: number }>(`(() => { const r = document.querySelector("[data-text-column]").getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
+  const mid = await stageMid();
+  check("the reading column is ~680 px, centred", Math.abs(column.width - 680) < 2 && Math.abs(column.left + column.width / 2 - mid) < 2, { column, mid });
+  check("the cards sit right of the column, on screen", cards.every((c) => c.left >= column.right + 8 && c.left + c.width <= 1440 - 8), cards);
+  const fridayTop = (await paintedTop("By Friday"))!;
+  const walkTop = (await paintedTop("a walk through"))!;
+  const first = cards[0]!;
+  check("the first card lines up with its passage", Math.abs(first.top - Math.min(fridayTop, walkTop)) <= 2, { card: first.top, friday: fridayTop, walk: walkTop });
+  const buddy = cards.find((c) => c.id === "c_0c04")!;
+  check("a card far down lines up with its passage", Math.abs(buddy.top - (await paintedTop("The buddy steps back"))!) <= 2, buddy);
+  const read = cards.find((c) => c.id === "c_0c03")!;
+  check("a card that would collide is nudged down, never up", read.top >= (await paintedTop("They also read"))! - 1, read);
+  const friday = cards.find((c) => c.id === "c_0c01")!;
+  check("an open card: where, your message, the agent's reply", friday.text.includes("line 7") && friday.text.includes("Staging first?") && friday.text.includes("agent Kept it, behind a flag"), friday.text);
+  check("a draft card says draft", cards.find((c) => c.id === "c_0c02")!.text.includes("draft"));
+  check("the cut draft is one line with Add note", read.text.includes("Cut · draft") && read.text.includes("Add note") && read.bottom - read.top < 48, read);
+  check("a card asked of the agent says it's waiting", buddy.text.includes("waiting for the agent"), buddy.text);
+  await themedShots("text-0-margin-cards");
+
+  // Click a card: it opens to the whole thread, the rest move out of its way; Escape folds it.
+  await clickSel('[data-margin-card="c_0c01"] [data-margin-folded]');
+  await waitFor("the card opened", async () => (await marginCards()).find((c) => c.id === "c_0c01")?.focused === true);
+  await settle();
+  cards = await marginCards();
+  const opened = cards.find((c) => c.id === "c_0c01")!;
+  check("the opened card shows the thread: Reply, Resolve", opened.text.includes("Reply…") && opened.text.includes("Resolve"), opened.text);
+  checkStacked("one card open", cards);
+  equal("its passage is focused", await layer("roast-focus"), [SQ.friday]);
+  check("no popover: the card is the thread's place", !(await popover()));
+  await pressKey("Escape");
+  await waitFor("Escape folds it", async () => !(await marginCards()).some((c) => c.focused));
+
+  // A click on a highlight opens its card, not a popover.
+  const at = (await paintedPoint("roast-thread", "The buddy steps back"))!;
+  await clickAt(at.x, at.y);
+  await waitFor("its card opened", async () => (await marginCards()).find((c) => c.id === "c_0c04")?.focused === true);
+  check("still no popover", !(await popover()));
+  await pressKey("Escape");
+  await waitFor("folded again", async () => !(await marginCards()).some((c) => c.focused));
+
+  // The cut card's Add note.
+  await clickSel('[data-margin-card="c_0c03"] button');
+  await type("Nobody reads two years.");
+  await pressEnter();
+  await waitFor("the note stored", () => stored().threads.find((t) => t.id === "c_0c03")?.messages[0]?.text === "Nobody reads two years.");
+  check("the cut card shows its note", (await marginCards()).find((c) => c.id === "c_0c03")!.text.includes("Nobody reads two years."));
+
+  // Contents: the headings, the open threads per section, the section being read; a click goes there.
+  await waitFor("the Contents panel", async () => (await contentsState()).open);
+  let contents = await contentsState();
+  equal("Contents lists h1 to h3", contents.items, ["Onboarding Plan", "Week one", "Week two", "Wrap-up"]);
+  equal("an amber count of open threads per section", contents.counts, { "Week one": "3", "Week two": "1" });
+  equal("at the top, the first section is current", contents.current, "Onboarding Plan");
+  await clickSel('[data-contents-item="week-two"]');
+  await waitFor("the stage at Week two", async () => (await contentsState()).current === "Week two");
+  await settle();
+  const head = await js<number>(`document.querySelector("#week-two").getBoundingClientRect().top - document.querySelector("[data-stage]").getBoundingClientRect().top`);
+  check("a click scrolls its heading to the stage's top", head >= 0 && head < 40, head);
+  equal("the current section follows", (await contentsState()).current, "Week two");
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 1e6)`);
+  await waitFor("Contents tracks the scroll", async () => (await contentsState()).current === "Wrap-up");
+  equal("scrolled to the end, the last section is current", (await contentsState()).current, "Wrap-up");
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
+  await waitFor("back to the top", async () => (await contentsState()).current === "Onboarding Plan");
+
+  // The dock: Select text, Cut (no Area: no figures), a comment on the whole doc, Source.
+  const dock = await dockTools();
+  equal("the dock's tools", dock.tools, ["Select text", "Cut"]);
+  equal("Select is on", dock.checked, "Select text");
+  check("the dock has the whole-doc comment and Source", await js<boolean>(`!!document.querySelector('[data-text-dock] button[aria-label="Comment on the whole doc"]') && !!document.querySelector("[data-text-dock] [data-doc-source]")`));
+
+  // Cut (X): a selection cuts at once, the note box after.
+  await pressKey("x", "KeyX");
+  await waitFor("Cut on", async () => (await dockTools()).checked === "Cut");
+  const before = stored().threads.length;
+  await selectPassage("A short retro closes the fortnight.", "article.doc", false);
+  await waitFor("the cut stored", () => stored().threads.length === before + 1);
+  const cutThread = stored().threads.find((t) => t.anchor?.quote === "A short retro closes the fortnight.") as (StoredThread & { kind?: string }) | undefined;
+  equal("the Cut tool cuts the selection at once", cutThread?.kind, "cut");
+  await waitFor("its note box", () => js<boolean>(`!!document.querySelector("[data-cut-popover]")`));
+  await pressKey("Escape");
+  await waitFor("the note box closed", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
+  await pressKey("t", "KeyT");
+  await waitFor("Select again", async () => (await dockTools()).checked === "Select text");
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
+
+  // Source: the raw markdown in the code view; its threads there too; a comment made there shows rendered.
+  await clickSel("[data-text-dock] [data-doc-source]");
+  await waitFor("the source view", () => js<boolean>(`!!document.querySelector("article.doc .code-view")`));
+  const raw = await js<string>(`document.querySelector("article.doc .code-view").innerText`);
+  check("Source shows the raw markdown, numbered", raw.includes("## Week two") && raw.includes("**lantern** shed") && (await js<boolean>(`!!document.querySelector('.code-row[data-row="7"] .code-ln')`)), raw.slice(0, 120));
+  check("the threads show in the source", (await layer("roast-thread")).some((q) => q.includes("By Friday they ship")), await layer("roast-thread"));
+  await waitFor("the cards follow into the source", async () => (await marginCards()).length >= 4);
+  checkStacked("source view", await marginCards());
+  await selectPassage("**lantern** shed", "article.doc .code-view");
+  await clickButton("Comment");
+  await type("Which shed?");
+  await clickButton("Add draft");
+  await waitFor("the source comment stored", () => stored().threads.some((t) => t.messages[0]?.text === "Which shed?"));
+  const shed = stored().threads.find((t) => t.messages[0]?.text === "Which shed?")!;
+  equal("a comment in the source anchors to the rendered text", [shed.anchor?.quote, shed.anchor?.startLine], ["lantern shed", lineOf(STAGE_DOC, "**lantern** shed")]);
+  await clickSel("[data-text-dock] [data-doc-source]");
+  await waitFor("rendered again", () => js<boolean>(`!document.querySelector("article.doc .code-view") && !!document.querySelector("article.doc h1")`));
+  await waitFor("the source's thread painted in the rendered doc", async () => [...(await layer("roast-thread")), ...(await layer("roast-focus"))].includes("lantern shed"));
+  check("…and it has a margin card", (await marginCards()).some((c) => c.id === shed.id));
+
+  // Pinned: no margin cards, the column centred in what the panel leaves.
+  await clickSel("[data-threads-toggle]");
+  await clickSel("[data-threads-menu] [data-threads-pin]");
+  await waitFor("pinned", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]")`));
+  await waitFor("no margin cards when pinned", async () => (await marginCards()).length === 0);
+  const pinnedCol = await js<{ mid: number; right: number; panel: number }>(`(() => { const c = document.querySelector("[data-text-column]").getBoundingClientRect(); const p = document.querySelector("[data-threads-pinned]").getBoundingClientRect(); return { mid: c.left + c.width / 2, right: c.right, panel: p.left }; })()`);
+  const pinnedMid = await stageMid(412);
+  check("pinned: the column centres left of the panel, clear of it", Math.abs(pinnedCol.mid - pinnedMid) < 2 && pinnedCol.right <= pinnedCol.panel, { pinnedCol, pinnedMid });
+  await shotHere("text-1-pinned");
+  await clickSel("[data-threads-pinned] [data-threads-pin]");
+  await waitFor("unpinned again: the cards are back", async () => (await marginCards()).length >= 4);
+
+  // Narrow: no margin cards.
+  await setViewport(390, 844);
+  await waitFor("no margin cards at 390 px", async () => (await marginCards()).length === 0);
+  check("390 px: nothing sticks out", !(await js<boolean>(`document.documentElement.scrollWidth > document.documentElement.clientWidth`)));
+  await setViewport(1440, 900);
+  await waitFor("wide again: the cards are back", async () => (await marginCards()).length >= 4);
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+
+  // A code file: the wider column, the dock (Select, Cut | whole file), margin cards, Cut in the gutter at once.
+  reviewFile = "stage.ts";
+  fs.writeFileSync(path.join(workDir, "stage.ts"), CODE);
+  run = await startRoast([], "stage.ts");
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitFor("the code view", () => js<boolean>(`!!document.querySelector("article.doc .code-view")`));
+  const codeDock = await dockTools();
+  equal("the code dock's tools", codeDock.tools, ["Select", "Cut"]);
+  check("the code dock has the whole-file comment", await js<boolean>(`!!document.querySelector('[data-text-dock] button[aria-label="Comment on the whole file"]') && !document.querySelector("[data-text-dock] [data-doc-source]")`));
+  const codeCol = await js<number>(`document.querySelector("[data-text-column]").getBoundingClientRect().width`);
+  check("the code column is wider, up to 1100 px", codeCol > 700 && codeCol <= 1100, codeCol);
+  await gutterPick(3, 4);
+  await type("Name these.");
+  await clickButton("Add draft");
+  await waitFor("the line comment stored", () => stored().threads.length === 1);
+  await waitFor("its margin card", async () => (await marginCards()).length === 1);
+  const codeCard = (await marginCards())[0]!;
+  const rowTop = (await paintedTop("Loads the lantern rota"))!;
+  check("the code card lines up with its lines", Math.abs(codeCard.top - rowTop) <= 2, { card: codeCard.top, row: rowTop });
+  await pressKey("x", "KeyX");
+  await waitFor("Cut on", async () => (await dockTools()).checked === "Cut");
+  await gutterPick(7, 7);
+  await waitFor("the gutter cut stored", () => stored().threads.length === 2);
+  equal("Cut in the gutter cuts the lines at once", (stored().threads[1] as StoredThread & { kind?: string }).kind, "cut");
+  await waitFor("its note box", () => js<boolean>(`!!document.querySelector("[data-cut-popover]")`));
+  await pressKey("Escape");
+  await pressKey("t", "KeyT");
+  await shotHere("text-2-code");
+
+  await js(`localStorage.removeItem("roast-threads-pinned")`);
+  await setViewport(1400, 1000);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
+}
+
+// ================================================================ end of the text views' steps
 
 // ---------------------------------------------------------------- resizable table columns
 
@@ -2069,7 +2907,7 @@ async function renderShots(name: string, selector: string): Promise<void> {
   if (!SHOTS) return;
   for (const value of ["light", "dark"]) {
     await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value }] });
-    await js(`document.querySelector(${JSON.stringify(`article.doc ${selector}`)})?.scrollIntoView({ block: "start" }); window.scrollBy(0, -90)`);
+    await js(`document.querySelector(${JSON.stringify(`article.doc ${selector}`)})?.scrollIntoView({ block: "start" }); document.querySelector("[data-stage]").scrollBy(0, -90)`);
     await sleep(700); // a diagram redraws in the new theme
     await shotHere(`${name}-${value}`);
   }
@@ -2101,7 +2939,7 @@ async function dragAcross(from: string, to: string): Promise<void> {
           return r.getBoundingClientRect();
         };
         nodes.find(({ n, s }) => s <= a && a < s + n.data.length).n.parentElement.scrollIntoView({ block: "start" });
-        window.scrollBy(0, -140);
+        document.querySelector("[data-stage]").scrollBy(0, -140);
         const ra = rect(a), rb = rect(b);
         return { x1: ra.left + 1, y1: ra.top + ra.height / 2, x2: rb.right - 1, y2: rb.top + rb.height / 2 };
       }`,
@@ -2295,6 +3133,10 @@ const pagedThreads = (file: string): PagedThread[] => storedOf(file).threads;
 /** Drags across a page from one point to another, given as fractions of the page. */
 async function dragOnPage(n: number, from: [number, number], to: [number, number], modifiers = 0): Promise<void> {
   await js(`document.querySelector('[data-page="${n}"]').scrollIntoView({ block: "center" })`);
+  // The drag in the middle of the stage, clear of the header and of the tool dock at its bottom.
+  await js(
+    `(() => { const r = document.querySelector('[data-page="${n}"]').getBoundingClientRect(); const s = document.querySelector("[data-stage]"); const b = s.getBoundingClientRect(); const mid = r.top + r.height * ${(from[1] + to[1]) / 2}; s.scrollBy(0, mid - (b.top + b.height / 2)); })()`,
+  );
   await settle();
   const box = await js<{ x: number; y: number; w: number; h: number }>(
     `(() => { const r = document.querySelector('[data-page="${n}"]').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`,
@@ -2387,6 +3229,8 @@ async function pdfReview(): Promise<void> {
   const file = "report.pdf";
   fs.writeFileSync(path.join(workDir, file), makePdf(REPORT_V1));
   let run = await startRoast([], file);
+  // Run on its own (ROAST_E2E_ONLY=pdf), the tab isn't open yet.
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitFor(
     "the PDF's text layer",
     () => js<boolean>(`[...document.querySelectorAll('.roast-page .textLayer[data-ready]')].some((l) => l.textContent.includes("Paper lanterns"))`),
@@ -2458,7 +3302,7 @@ async function pdfReview(): Promise<void> {
   equal("the panel labels the marked area", regionCard?.lines, "page 3 · marked area");
   check("the marked area is outlined on the page", await js<boolean>(`!!document.querySelector('[data-page="3"] [data-region="${region!.id}"]')`));
   await shotHere("4-pdf-marked-area");
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await shotHere("5-pdf-text-comment");
 
   // Moving a mark: while you write the comment, on your draft comment, and undo takes a move back.
@@ -2548,7 +3392,7 @@ ${PAGED_NEXT(file)}`,
   await clickButton("Resolve", "Paper lanterns glow");
   await clickButton("Resolve", `#thread-${drawn!.id}`);
   await waitFor("both resolved", async () => (await cards()).filter((c) => c.resolved).length === 2);
-  await js(`document.querySelector('[data-page="2"]').scrollIntoView({ block: "start" }); window.scrollBy(0, -80)`);
+  await js(`document.querySelector('[data-page="2"]').scrollIntoView({ block: "start" }); document.querySelector("[data-stage]").scrollBy(0, -80)`);
   await settle();
   await waitFor("the resolved highlight", async () => (await layer("roast-resolved")).includes("Paper lanterns glow"));
   equal("a resolved passage stays highlighted, faint", [await layer("roast-resolved"), await layer("roast-thread")], [["Paper lanterns glow"], []]);
@@ -2562,12 +3406,266 @@ ${PAGED_NEXT(file)}`,
   })()`);
   check("its marks are still drawn, at about a third of their strength", ink.painted > 50 && ink.maxAlpha <= 0.45 * 255, ink);
   await shotHere("4b-pdf-resolved-marks");
-  const scrolled = await js<number>(`scrollY`);
+  const scrolled = await js<number>(`document.querySelector("[data-stage]").scrollTop`);
   const inArea = await js<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-region="${drawn!.id}"]').getBoundingClientRect(); return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 }; })()`);
   await clickAt(inArea.x, inArea.y);
   await waitFor("the resolved area focused", () => js<boolean>(`document.querySelector('[data-region="${drawn!.id}"]').classList.contains("roast-region-focus")`));
   check("a click on it opens its thread in the sidebar", await js<boolean>(`!!document.querySelector("#thread-${drawn!.id} ul")`));
-  equal("and the page doesn't move", await js<number>(`scrollY`), scrolled);
+  equal("and the page doesn't move", await js<number>(`document.querySelector("[data-stage]").scrollTop`), scrolled);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+}
+
+// ---------------------------------------------------------------- the PDF stage (zoom, page step, thumbnails, pins)
+
+const STAGE_PAGES = [1, 2, 3, 4, 5].map((n) =>
+  [
+    pdfText(72, 700, 24, `Stage page ${n}`),
+    pdfText(72, 640, 14, n === 3 ? "Lanterns hang by the third bridge." : `Body text for page ${n}.`),
+    pdfText(72, 400, 14, `Lower line on page ${n}.`),
+  ].join("\n"),
+);
+
+/** The middle of the first character of `needle` on page `n`'s text layer, in viewport pixels, or null. */
+const textPoint = (n: number, needle: string) =>
+  js<{ x: number; y: number; top: number; bottom: number } | null>(
+    fn(
+      `(n, needle) => {
+        const layer = document.querySelector('.roast-page[data-page="' + n + '"] .textLayer[data-ready]');
+        if (!layer) return null;
+        const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+        for (let t; (t = walker.nextNode()); ) {
+          const at = t.data.indexOf(needle);
+          if (at < 0) continue;
+          const r = document.createRange();
+          r.setStart(t, at);
+          r.setEnd(t, at + 1);
+          const b = r.getBoundingClientRect();
+          return { x: b.left + b.width / 2, y: b.top + b.height / 2, top: b.top, bottom: b.bottom };
+        }
+        return null;
+      }`,
+      n,
+      needle,
+    ),
+  );
+
+/** The stage's box, its scroll, and the pinned panel's room on the right. */
+const stageNow = () =>
+  js<{ top: number; left: number; w: number; h: number; inset: number }>(
+    `(() => { const s = document.querySelector("[data-stage]"); const b = s.getBoundingClientRect(); return { top: b.top, left: b.left, w: s.clientWidth, h: s.clientHeight, inset: parseFloat(getComputedStyle(s).getPropertyValue("--threads-inset")) || 0 }; })()`,
+  );
+const pageBox = (n: number) =>
+  js<{ top: number; left: number; right: number; bottom: number; width: number; height: number }>(
+    `(() => { const r = document.querySelector('.roast-page[data-page="${n}"]').getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; })()`,
+  );
+const zoomNow = () => js<number>(`Number(document.querySelector("[data-pdf-view]").dataset.zoom)`);
+const pressedPreset = () => js<string | null>(`document.querySelector('[data-zoom-preset][aria-pressed="true"]')?.dataset.zoomPreset ?? null`);
+const pageNumber = () => js<string>(`document.querySelector("[data-page-number]")?.textContent.trim() ?? ""`);
+/** Whether page `n`'s bitmap is drawn at its size on screen (device pixels), not stretched. */
+const crisp = (n: number) =>
+  js<boolean>(`(() => { const c = document.querySelector('.roast-page[data-page="${n}"] canvas[data-render]'); return c.width > 0 && Math.abs(c.width - c.getBoundingClientRect().width * devicePixelRatio) <= 2; })()`);
+
+async function clickSelector(selector: string): Promise<void> {
+  const at = await waitFor(selector, () =>
+    js<{ x: number; y: number } | null>(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`),
+  );
+  await clickAt(at.x, at.y);
+}
+
+/** Waits for the zoom to move off `before`, then for the stage to rest. */
+async function zoomed(what: string, before: number): Promise<number> {
+  const z = await waitFor(what, async () => {
+    const now = await zoomNow();
+    return Math.abs(now - before) > 1e-3 ? now : null;
+  });
+  await settle();
+  return z;
+}
+
+async function pdfStage(): Promise<void> {
+  step("11b. The PDF stage: pages on a backdrop, Width and Page, ctrl+wheel zoom about the pointer, keys, page step, thumbnails with dots, margin pins, comments after a zoom, a phone");
+  reviewFile = "stage.pdf";
+  const file = "stage.pdf";
+  fs.writeFileSync(path.join(workDir, file), makePdf(STAGE_PAGES));
+  const run = await startRoast([], file);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitFor(
+    "the stage PDF",
+    () => js<boolean>(`document.querySelector('.roast-page[data-page="1"] .textLayer[data-ready]')?.textContent.includes("Stage page 1") ?? false`),
+    20000,
+  );
+  await settle();
+
+  // Five white pages in one column, on the warm grey backdrop, the stage's full width.
+  equal("five pages", await js<number>(`document.querySelectorAll(".roast-page").length`), 5);
+  const look = await js<{ backdrop: string; page: string; fills: boolean; mode: string }>(
+    `(() => { const v = document.querySelector("[data-pdf-view]"); const s = document.querySelector("[data-stage]"); return { backdrop: getComputedStyle(v).backgroundColor, page: getComputedStyle(document.querySelector(".roast-page")).backgroundColor, fills: v.getBoundingClientRect().width >= s.clientWidth - 1, mode: s.dataset.stageMode }; })()`,
+  );
+  const dark = await js<boolean>(`matchMedia("(prefers-color-scheme: dark)").matches`);
+  equal("the backdrop and the pages", [look.backdrop, look.page], [dark ? "rgb(42, 39, 35)" : "rgb(231, 226, 219)", "rgb(255, 255, 255)"]);
+  check("the backdrop spans the stage, which scrolls", look.fills && look.mode === "scroll", look);
+
+  // Width: the default, the page as wide as the stage less the panels (the thumbnails' room on each side).
+  equal("Width is the starting preset", await pressedPreset(), "width");
+  let st = await stageNow();
+  let p1 = await pageBox(1);
+  check("Width: the page fills the stage less the panels", Math.abs(p1.width - (st.w - st.inset - 2 * 140)) <= 2, { page: p1.width, st });
+  check("and is centred in it", Math.abs(p1.left - st.left - (st.w - st.inset - p1.width) / 2) <= 2, { p1, st });
+  await waitFor("page 1 drawn at its size", () => crisp(1));
+
+  // Page: the whole page on the stage, from its top.
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
+  await clickSelector('[data-zoom-preset="page"]');
+  await waitFor("Page pressed", async () => (await pressedPreset()) === "page");
+  await settle();
+  st = await stageNow();
+  p1 = await pageBox(1);
+  check("Page: the whole page is on the stage", p1.top >= st.top && p1.bottom <= st.top + st.h && p1.height > st.h - 140, { p1, st });
+  check("the zoom level reads as a percentage", /^\d+%$/.test(await js<string>(`document.querySelector("[data-zoom-level]").textContent`)));
+  await clickSelector('[data-zoom-preset="width"]');
+  await waitFor("Width pressed again", async () => (await pressedPreset()) === "width");
+  await settle();
+
+  // Ctrl + wheel over page 2's title: it zooms in, and the letter under the pointer stays under it.
+  await js(`document.querySelector('.roast-page[data-page="2"]').scrollIntoView({ block: "start" }); document.querySelector("[data-stage]").scrollBy(0, -60)`);
+  await waitFor("page 2's text", () => textPoint(2, "Stage page 2"));
+  await settle();
+  const at = (await textPoint(2, "Stage page 2"))!;
+  const z0 = await zoomNow();
+  await mouse("mouseMoved", at.x, at.y, { button: "none" });
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: -100, modifiers: 2 });
+  const z1 = await zoomed("ctrl+wheel zooms in", z0);
+  const after = (await textPoint(2, "Stage page 2"))!;
+  check("ctrl+wheel zooms in, about 1.28x a notch", z1 / z0 > 1.15 && z1 / z0 < 1.4, { z0, z1 });
+  check("the point under the pointer stays put", Math.abs(after.x - at.x) <= 2 && Math.abs(after.y - at.y) <= 2, { at, after });
+  equal("a zoom by hand presses no preset", await pressedPreset(), null);
+  await waitFor("page 2 drawn again, crisp", () => crisp(2));
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY: 100, modifiers: 2 });
+  const z2 = await zoomed("ctrl+wheel zooms out", z1);
+  const back = (await textPoint(2, "Stage page 2"))!;
+  check("zooming out keeps it too", z2 < z1 && Math.abs(back.x - at.x) <= 2 && Math.abs(back.y - at.y) <= 2, { at, back });
+
+  // Keys: + and − step the zoom, 0 is Width.
+  await pressKey("+", "Equal");
+  const plus = await zoomed("+ zooms in", z2);
+  await pressKey("-", "Minus");
+  const minus = await zoomed("- zooms out", plus);
+  check("+ steps up, - steps down", plus > z2 && minus < plus, { z2, plus, minus });
+  await pressKey("0", "Digit0");
+  await waitFor("0 is Width", async () => (await pressedPreset()) === "width");
+  await settle();
+
+  // The page step: the page most in view; the arrows; type a page; PageUp.
+  await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
+  await waitFor("page 1 current", async () => (await pageNumber()) === "1 / 5");
+  await clickLabelled("Next page");
+  await waitFor("page 2 current", async () => (await pageNumber()) === "2 / 5");
+  st = await stageNow();
+  check("Next page brings page 2 to the top", Math.abs((await pageBox(2)).top - st.top - 16) <= 2, await pageBox(2));
+  await clickSelector("[data-page-number]");
+  await waitFor("the page box", () => js<boolean>(`document.activeElement?.getAttribute("aria-label") === "Go to page"`));
+  await cdp.send("Input.insertText", { text: "4" });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+  await waitFor("page 4 current", async () => (await pageNumber()) === "4 / 5");
+  check("a typed page comes to the top", Math.abs((await pageBox(4)).top - st.top - 16) <= 2, await pageBox(4));
+  await pressKey("PageUp");
+  await waitFor("PageUp: page 3", async () => (await pageNumber()) === "3 / 5");
+
+  // Thumbnails: one per page, drawn, the current one ringed; a click goes to its page.
+  equal("the Pages panel is open", await js<string | null>(`document.querySelector('[data-floating-panel="Pages"]')?.dataset.state ?? null`), "open");
+  equal("a thumbnail per page", await js<number>(`document.querySelectorAll("[data-thumb]").length`), 5);
+  await waitFor("thumbnails drawn", () => js<boolean>(`document.querySelectorAll("[data-thumb] canvas[data-ready]").length >= 3`));
+  equal("the current page's thumbnail is ringed", await js<string[]>(`[...document.querySelectorAll("[data-thumb][data-current]")].map((t) => t.dataset.thumb)`), ["3"]);
+  await clickSelector('[data-thumb="5"]');
+  await waitFor("thumbnail 5: page 5", async () => (await pageNumber()) === "5 / 5");
+  check("page 5 is on the stage", (await pageBox(5)).top < st.top + st.h / 2, await pageBox(5));
+
+  // A selection comment after zooming in: its quote and page; a dot on page 3's thumbnail; a pin in its margin.
+  const zw = await zoomNow();
+  await pressKey("+", "Equal");
+  await zoomed("zoomed in", zw);
+  await js(`document.querySelector('.roast-page[data-page="3"]').scrollIntoView({ block: "start" })`);
+  await waitFor("page 3's text", () => textPoint(3, "Lanterns hang"));
+  await selectPassage("Lanterns hang by the third bridge", '.roast-page[data-page="3"] .textLayer');
+  await clickButton("Comment");
+  await type("Which bridge is the third?");
+  await clickButton("Add draft");
+  const sel = await waitFor("the selection comment stored", () => pagedThreads(file).find((t) => t.messages[0]?.text === "Which bridge is the third?"));
+  equal("its anchor, after a zoom", [sel.anchor?.quote, sel.anchor?.page], ["Lanterns hang by the third bridge", 3]);
+  await waitFor("a dot on page 3's thumbnail", () => js<boolean>(`!!document.querySelector('[data-thumb="3"][data-dot]')`));
+  equal("only page 3 has a dot", await js<string[]>(`[...document.querySelectorAll("[data-thumb][data-dot]")].map((t) => t.dataset.thumb)`), ["3"]);
+  await waitFor("a pin by the passage", () => js<boolean>(`!!document.querySelector('[data-page="3"] [data-pin="${sel.id}"]')`));
+  const pin = await js<{ left: number; top: number; text: string }>(`(() => { const p = document.querySelector('[data-pin="${sel.id}"]'); const r = p.getBoundingClientRect(); return { left: r.left, top: r.top, text: p.textContent }; })()`);
+  const line = (await textPoint(3, "Lanterns hang"))!;
+  const p3 = await pageBox(3);
+  check("the pin sits in the page's right margin, level with its passage", pin.left >= p3.right && pin.left < p3.right + 40 && Math.abs(pin.top - line.top) < 16, { pin, line, p3 });
+  equal("numbered", pin.text, "1");
+
+  // An area mark after the zoom: its rect in page shares, as at any zoom; a second pin.
+  await pressKey("b", "KeyB");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await dragOnPage(4, [0.2, 0.3], [0.5, 0.45]);
+  await type("Box after a zoom.");
+  await clickButton("Add draft");
+  const box = await waitFor("the area comment stored", () => pagedThreads(file).find((t) => t.messages[0]?.text === "Box after a zoom."));
+  const br = box.anchor!.rect!;
+  check(
+    "the marked area's rect covers the drag",
+    box.anchor!.page === 4 && Math.abs(br.x! - 0.2) < 0.02 && Math.abs(br.y! - 0.3) < 0.02 && Math.abs(br.x! + br.w! - 0.5) < 0.02 && Math.abs(br.y! + br.h! - 0.45) < 0.02,
+    box.anchor,
+  );
+  check("and its picture is a PNG", isPng(fs.readFileSync(path.join(workDir, box.anchor!.picture!))));
+  await pressKey("Escape");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+  await waitFor("pin 2 on page 4", () => js<boolean>(`document.querySelector('[data-pin="${box.id}"]')?.textContent === "2"`));
+
+  // A pin opens its thread (the pinned panel: its card unfolds there).
+  await clickSelector(`[data-pin="${sel.id}"]`);
+  await waitFor("the pin's thread unfolded", () => js<boolean>(`!!document.querySelector("#thread-${sel.id} ul")`));
+  await shotHere("11b-pdf-stage");
+
+  // A phone: Width fits the screen, the thumbnails fold to a button, the page step is a pill, the docks fit.
+  await setViewport(390, 844);
+  await waitFor("Width on a phone", async () => {
+    const s = await stageNow();
+    const p = await pageBox(1);
+    return Math.abs(p.width - (s.w - 16)) <= 2;
+  });
+  equal("the thumbnails fold to a button", await js<string | null>(`document.querySelector('[data-floating-panel="Pages"]')?.dataset.state ?? null`), "closed");
+  check("the page step is a pill", await js<boolean>(`!!document.querySelector("[data-page-pill] [data-page-number]")`));
+  type Edge = { l: number; r: number; t: number; b: number };
+  const fit = await js<{ docks: Edge[]; bodyScrolls: boolean }>(
+    `({ docks: [...document.querySelectorAll('[data-hud] [role="toolbar"]')].filter((d) => !d.parentElement.closest('[role="toolbar"]')).map((d) => { const r = d.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; }), bodyScrolls: document.documentElement.scrollWidth > innerWidth + 1 })`,
+  );
+  const overlap = (a: Edge, b: Edge) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
+  check("the docks fit the screen and don't overlap", fit.docks.length === 2 && fit.docks.every((d) => d.l >= 0 && d.r <= 390) && !overlap(fit.docks[0]!, fit.docks[1]!) && !fit.bodyScrolls, fit);
+  // The pin sits on the page's edge (no margin), and opens the thread popover by its passage.
+  await js(`document.querySelector('.roast-page[data-page="3"]').scrollIntoView({ block: "center" })`);
+  await settle();
+  const pinPhone = await js<{ right: number; pageRight: number }>(
+    `(() => { const r = document.querySelector('[data-pin="${sel.id}"]').getBoundingClientRect(); return { right: r.right, pageRight: document.querySelector('[data-page="3"]').getBoundingClientRect().right }; })()`,
+  );
+  check("on a phone the pin is on the page", pinPhone.right <= pinPhone.pageRight, pinPhone);
+  await clickSelector(`[data-pin="${sel.id}"]`);
+  await waitFor("the thread popover", async () => (await popover())?.id === sel.id);
+  const byPassage = async () => {
+    const pop = await popover();
+    const l = await textPoint(3, "Lanterns hang");
+    return pop && l ? Math.min(Math.abs(pop.top - l.bottom), Math.abs(pop.bottom - l.top)) : 999;
+  };
+  check("the popover is by its passage", (await byPassage()) < 24, await byPassage());
+  // Zoomed, the popover follows its passage.
+  const zp = await zoomNow();
+  await pressKey("+", "Equal");
+  await zoomed("zoomed with the popover open", zp);
+  await waitFor("the popover by its passage after the zoom", async () => (await byPassage()) < 24, 5000).catch(() => null);
+  check("after a zoom the popover is by its passage still", (await byPassage()) < 24, await byPassage());
+  await shotHere("11b-pdf-stage-phone");
+  await pressKey("Escape");
+  await setViewport(1400, 1000);
+
   await stop(run.child);
   await ended(run, "SIGTERM");
 }
@@ -2623,7 +3721,7 @@ const paintedPoint = (name: string, needle: string) =>
 async function bringTo(name: string, needle: string, y: number): Promise<{ x: number; y: number }> {
   const at = await paintedPoint(name, needle);
   if (!at) throw new Error(`not painted in ${name}: ${needle}`);
-  await js(`window.scrollBy(0, ${at.y - y})`);
+  await js(`document.querySelector("[data-stage]").scrollBy(0, ${at.y - y})`);
   await sleep(150);
   return (await paintedPoint(name, needle))!;
 }
@@ -2654,23 +3752,24 @@ async function narrowScreen(): Promise<void> {
   // Wide: a click on a highlight shows its thread in the sidebar; the page stays put.
   let at = await bringTo("roast-resolved", Q.spacing, 500);
   await settle();
-  let y0 = await js<number>(`scrollY`);
+  let y0 = await js<number>(`document.querySelector("[data-stage]").scrollTop`);
   await clickAt(at.x, at.y);
   await waitFor("the focus highlight", async () => (await layer("roast-focus")).length === 1);
   equal("wide: a click on a resolved passage focuses its thread", await layer("roast-focus"), [Q.spacing]);
   check("its card opens in the sidebar", (await cardFor(Q.spacing))?.collapsed === false, await cardFor(Q.spacing));
   await settle();
-  equal("wide: the page doesn't scroll", await js<number>(`scrollY`), y0);
+  equal("wide: the page doesn't scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
 
   await setViewport(390, 844);
-  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("aside") && !!document.querySelector("[data-threads-toggle]")`));
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]") && !!document.querySelector("[data-threads-toggle]")`));
   const bar = await js<{ toggle: number; submit: number; height: number; overflow: boolean; label: string }>(`(() => {
     const top = (s) => document.querySelector(s).getBoundingClientRect().top;
     return { toggle: top("[data-threads-toggle]"), submit: top("[data-submit]"), height: document.querySelector("header > div").getBoundingClientRect().height,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, label: document.querySelector("[data-threads-toggle]").textContent };
   })()`);
   check("the top bar is one line, nothing sticks out", Math.abs(bar.toggle - bar.submit) < 4 && bar.height < 60 && !bar.overflow, bar);
-  const openNow = stored().threads.filter((t) => t.state === "open").length;
+  // Open: the agent has seen it (a thread that is all drafts is under Drafts).
+  const openNow = stored().threads.filter((t) => t.state === "open" && !t.messages.every((m) => m.status === "draft")).length;
   equal("the Threads button counts the open threads", bar.label, `Threads (${openNow} open)`);
   equal("no threads list under the doc", (await cards()).length, 0);
   const tip = await hoverSubmit();
@@ -2678,7 +3777,7 @@ async function narrowScreen(): Promise<void> {
 
   // A click on a highlight: the thread in a popover by the passage.
   at = await bringTo("roast-resolved", Q.rain, 300);
-  y0 = await js<number>(`scrollY`);
+  y0 = await js<number>(`document.querySelector("[data-stage]").scrollTop`);
   await clickAt(at.x, at.y);
   let pop = await waitFor("the popover", async () => {
     const p = await popover();
@@ -2688,19 +3787,20 @@ async function narrowScreen(): Promise<void> {
   // Under the passage, or over it when there's more room there.
   check("by its passage", (pop.top > at.y && pop.top < at.y + 60) || (pop.bottom < at.y && pop.bottom > at.y - 60), { pop, at });
   check("the full thread: messages, reply box, reopen", ["Add a covered fallback route.", "Added the map link.", "Reply…", "Reopen"].every((s) => pop.text.includes(s)), pop.text);
-  equal("narrow: the page doesn't scroll", await js<number>(`scrollY`), y0);
+  equal("narrow: the page doesn't scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
   await shotHere("narrow-1-popover");
 
   // Another highlight swaps it; Escape closes it.
-  at = (await paintedPoint("roast-resolved", Q.volunteers))!;
-  check("the next passage is on screen", at.y > 60 && at.y < 800, at);
+  // (One above it: the popover covers the lines under its passage.)
+  at = (await paintedPoint("roast-resolved", Q.spacing))!;
+  check("the next passage is on screen", at.y > 60 && at.y < 844, at);
   await clickAt(at.x, at.y);
   pop = await waitFor("the other thread's popover", async () => {
     const p = await popover();
-    return p?.text.includes("Who meets them") && p;
+    return p?.text.includes("Is 2m spacing enough for the wind?") && p;
   });
   equal("another highlight swaps the popover", (await js<number>(`document.querySelectorAll("[data-thread-popover]").length`)), 1);
-  equal("still no scroll", await js<number>(`scrollY`), y0);
+  equal("still no scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
   await pressKey("Escape");
   await waitFor("the popover closed", async () => (await popover()) === null);
   await clickAt(at.x, at.y);
@@ -2711,9 +3811,9 @@ async function narrowScreen(): Promise<void> {
 
   // A new comment: the box over the selection, then the thread stays by the passage.
   const wind = (await docPoint("Wind above forty"))!;
-  await js(`window.scrollBy(0, ${wind.y - 400})`);
+  await js(`document.querySelector("[data-stage]").scrollBy(0, ${wind.y - 400})`);
   await selectPassage("Wind above forty kilometres");
-  y0 = await js<number>(`scrollY`);
+  y0 = await js<number>(`document.querySelector("[data-stage]").scrollTop`);
   const comment = await waitFor("the Comment button", () => buttonIn("body", "Comment"));
   await clickAt(comment.x, comment.y);
   await type("Is forty the council's limit?");
@@ -2722,19 +3822,20 @@ async function narrowScreen(): Promise<void> {
     const p = await popover();
     return p?.text.includes("Is forty the council's limit?") && p;
   });
-  equal("creating a comment doesn't scroll", await js<number>(`scrollY`), y0);
+  equal("creating a comment doesn't scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
   const made = await waitFor("the comment stored", () => stored().threads.find((t) => t.anchor?.quote === "Wind above forty kilometres"));
   await waitFor("the popover follows it to the server's id", async () => (await popover())?.id === made.id, 5000).catch(() => null);
   equal("the popover stays with the new thread", (await popover())?.id, made.id);
-  equal("still no scroll", await js<number>(`scrollY`), y0);
+  equal("still no scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
   await pressKey("Escape");
 
   // The drawer: every thread; picking one goes to its passage and opens its popover.
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   const toggle = (await centreOf("[data-threads-toggle]"))!;
   await clickAt(toggle.x, toggle.y);
   await waitFor("the drawer", () => js<boolean>(`!!document.querySelector("[data-drawer]")`));
   await settle(); // it slides in
+  await allTab();
   equal("the drawer lists every thread", await js<number>(`document.querySelectorAll('[data-drawer] article[id^="thread-"]').length`), stored().threads.length);
   await themedShots("narrow-2-drawer");
   const volunteersId = stored().threads.find((t) => t.anchor?.quote === Q.volunteers)!.id;
@@ -2746,19 +3847,19 @@ async function narrowScreen(): Promise<void> {
     return p?.id === volunteersId && p;
   });
   const passage = (await paintedPoint("roast-focus", Q.volunteers))!;
-  check("picking a thread goes to its passage", (await js<number>(`scrollY`)) > 0 && passage.y > 60 && passage.y < 844, passage);
+  check("picking a thread goes to its passage", (await js<number>(`document.querySelector("[data-stage]").scrollTop`)) > 0 && passage.y > 60 && passage.y < 844, passage);
   await shotHere("narrow-3-picked");
   await pressKey("Escape");
 
   // Not narrow, not wide: the doc is centred.
   await setViewport(768, 1000);
-  const doc = await js<{ left: number; right: number }>(`(() => { const r = document.querySelector("article.doc").getBoundingClientRect(); return { left: r.left, right: document.documentElement.clientWidth - r.right }; })()`);
+  const doc = await js<{ left: number; right: number }>(`(() => { const r = document.querySelector("article.doc").getBoundingClientRect(); return { left: r.left, right: document.querySelector("[data-stage]").clientWidth - r.right }; })()`);
   check("without the sidebar the doc is centred", Math.abs(doc.left - doc.right) <= 2, doc);
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await themedShots("narrow-4-centred");
 
   await setViewport(1400, 1000);
-  await waitFor("the wide layout", () => js<boolean>(`!!document.querySelector("aside")`));
+  await waitFor("the wide layout", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]")`));
   await stop(run.child);
   await ended(run, "SIGTERM");
 }
@@ -2769,18 +3870,21 @@ async function imageReview(): Promise<void> {
   // left half red, right half blue
   fs.writeFileSync(path.join(workDir, file), makePng(200, 100, (x) => (x < 100 ? [210, 30, 30] : [30, 60, 210])));
   const run = await startRoast([], file);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitFor("the image", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete`));
-  check("no text tool on an image", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Box"][aria-checked="true"]')`));
-  check("the image's hint", await js<boolean>(`document.querySelector('[aria-label="Marking tools"]').textContent.includes("Pick a tool (B, A, C, P) and draw on the image")`));
-  // Keys on an image: P picks the pen, V (text) does nothing, Escape keeps the tool; then the box by click.
+  check("no text tool on an image; it opens on the hand", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Pan"][aria-checked="true"]')`));
+  check("the image's hint", await js<boolean>(`document.querySelector('[aria-label="Marking tools"]').textContent.includes("pick a tool (B, A, P) and draw on the image")`));
+  // Keys on an image: P picks the pen, V the hand, Escape goes back to the hand; then the area by click.
   await pressKey("p", "KeyP");
   await waitFor("the pen by its key", async () => (await pressedTool()) === "Pen");
   await pressKey("v", "KeyV");
+  await waitFor("the hand by V", async () => (await pressedTool()) === "Pan");
+  await pressKey("a", "KeyA");
+  await waitFor("the arrow by its key", async () => (await pressedTool()) === "Arrow");
   await pressKey("Escape");
-  await sleep(100);
-  equal("no text mode on an image", await pressedTool(), "Pen");
-  await clickLabelled("Box");
-  await waitFor("the box by click", async () => (await pressedTool()) === "Box");
+  await waitFor("Escape: back to the hand", async () => (await pressedTool()) === "Pan");
+  await clickLabelled("Area");
+  await waitFor("the area by click", async () => (await pressedTool()) === "Area");
   await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
   await type("Soften this red.");
   await clickButton("Add draft");
@@ -2806,6 +3910,310 @@ async function imageReview(): Promise<void> {
 
 ${PAGED_NEXT(file)}`,
   );
+}
+
+// ---------------------------------------------------------------- the image canvas: zoom, pan, minimap (step 12g)
+
+/** The image view now: the page's and the canvas's boxes, the pinned panel's room, the zoom dock, what shows bottom left. */
+interface ImageNow {
+  page: { l: number; t: number; w: number; h: number };
+  surface: { l: number; t: number; w: number; h: number };
+  inset: number;
+  level: string;
+  fit: boolean;
+  actual: boolean;
+  minimap: boolean;
+  hint: boolean;
+}
+const imageNow = (scope = "") =>
+  js<ImageNow>(
+    fn(
+      `(scope) => {
+        const box = (el) => { const b = el.getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height }; };
+        const root = scope ? document.querySelector(scope) : document;
+        const frame = scope ? null : document.querySelector("[data-stage-frame]");
+        const inset = frame ? parseFloat(getComputedStyle(frame).getPropertyValue("--threads-inset")) || 0 : 0;
+        const pressed = (id) => root.querySelector('[data-zoom-preset="' + id + '"]')?.getAttribute("aria-pressed") === "true";
+        return {
+          page: box(root.querySelector('[data-image-view] [data-page="1"]')),
+          surface: box(root.querySelector("[data-zoom-surface]")),
+          inset,
+          level: root.querySelector("[data-zoom-level]")?.textContent ?? "",
+          fit: pressed("fit"),
+          actual: pressed("actual"),
+          minimap: !!root.querySelector("[data-minimap]"),
+          hint: !!root.querySelector("[data-zoom-hint]"),
+        };
+      }`,
+      scope,
+    ),
+  );
+
+/** The free part of the canvas Fit works in (the canvas less the margins the view keeps on a wide screen). */
+const freeBox = (s: ImageNow) => ({ l: s.surface.l + 24, t: s.surface.t + 24, r: s.surface.l + s.surface.w - 24 - s.inset, b: s.surface.t + s.surface.h - 88 });
+/** The image pixel (of a `w` px wide image) at a viewport point. */
+const imagePixelAt = (s: ImageNow, w: number, x: number, y: number) => ({ x: ((x - s.page.l) / s.page.w) * w, y: ((y - s.page.t) / s.page.w) * w });
+const near = (a: number, b: number, eps: number) => Math.abs(a - b) <= eps;
+
+async function wheelAt(x: number, y: number, deltaX: number, deltaY: number, modifiers = 0): Promise<void> {
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY, modifiers, button: "none" });
+}
+
+async function mouseDrag(from: { x: number; y: number }, to: { x: number; y: number }, steps = 6): Promise<void> {
+  await mouse("mouseMoved", from.x, from.y, { button: "none" });
+  await mouse("mousePressed", from.x, from.y, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= steps; i++) await mouse("mouseMoved", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, { buttons: 1 });
+  await mouse("mouseReleased", to.x, to.y, { clickCount: 1, buttons: 0 });
+}
+
+/** Waits for the image to rest (an eased jump is 180 ms). */
+async function imageRests(scope = ""): Promise<ImageNow> {
+  let last = "";
+  for (let i = 0; i < 30; i++) {
+    const s = await imageNow(scope);
+    const now = JSON.stringify(s.page);
+    if (now === last) return s;
+    last = now;
+    await sleep(80);
+  }
+  return imageNow(scope);
+}
+
+const boxOf = (selector: string) =>
+  js<{ l: number; t: number; w: number; h: number }>(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height }; })()`);
+
+async function imageCanvas(): Promise<void> {
+  step("12g. The image canvas: opens at Fit and centred; wheel zooms about the cursor; 1:1, Fit, +/−; Space and the hand pan; the minimap; an area marked at 300%; a phone");
+  const file = "quadrants.png";
+  const W = 1600;
+  const H = 1000;
+  // Red top left, blue top right, green bottom left, yellow bottom right.
+  fs.writeFileSync(path.join(workDir, file), makePng(W, H, (x, y) => (y < H / 2 ? (x < W / 2 ? [210, 30, 30] : [30, 60, 210]) : x < W / 2 ? [30, 160, 60] : [220, 190, 20])));
+  await setViewport(1400, 1000);
+  const run = await startRoast([], file);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  // This file's image, not the one reviewed before it on the port.
+  await waitFor("the image on its canvas", () => js<boolean>(`document.querySelector('[data-image-view] img[data-render]')?.naturalWidth === ${W} && !!document.querySelector("[data-zoom-surface]")`));
+  let s = await imageRests();
+  check("the stage fills (no scroll) for an image", await js<boolean>(`document.querySelector("[data-stage]").dataset.stageMode === "fill"`));
+
+  // Fit: the whole image inside the free part of the canvas, centred, not past 100%.
+  let free = freeBox(s);
+  const fitScale = Math.min(1, (free.r - free.l) / W, (free.b - free.t) / H);
+  check("opens at Fit: the whole image, scaled to fit", near(s.page.w, W * fitScale, 1.5) && near(s.page.h, H * fitScale, 1.5), { page: s.page, fitScale });
+  check("…centred in the free part of the canvas", near(s.page.l + s.page.w / 2, (free.l + free.r) / 2, 1.5) && near(s.page.t + s.page.h / 2, (free.t + free.b) / 2, 1.5), { page: s.page, free });
+  check("…Fit pressed, the level shown, the hint at the bottom left, no minimap", s.fit && s.level === `${Math.round(fitScale * 100)}%` && s.hint && !s.minimap, s);
+  check("the dock: Pan, Area, Arrow, Pen, the whole image, Hide marks", await js<boolean>(`["Pan", "Area", "Arrow", "Pen", "Comment on the whole image", "Hide marks"].every((l) => !!document.querySelector('[aria-label="Marking tools"] [aria-label="' + l + '"]'))`));
+  check("a soft shadow under the image, on a dot grid", await js<boolean>(`getComputedStyle(document.querySelector('[data-image-view] [data-page="1"]')).boxShadow !== "none" && getComputedStyle(document.querySelector("[data-image-view]")).backgroundImage.includes("radial-gradient")`));
+  await shotHere("12g-image-fit");
+
+  // 1:1 by its key: the image's own pixels.
+  await pressKey("1", "Digit1");
+  s = await imageRests();
+  check("1: actual size", near(s.page.w, W, 0.5) && s.actual && !s.fit && s.level === "100%", s);
+  check("zoomed in past the canvas: the minimap shows, the hint goes", s.minimap && !s.hint, s);
+
+  // The wheel zooms about the cursor: the image pixel under it stays under it.
+  const at = { x: s.surface.l + s.surface.w * 0.35, y: s.surface.t + s.surface.h * 0.4 };
+  const before = imagePixelAt(s, W, at.x, at.y);
+  await wheelAt(at.x, at.y, 0, -100);
+  s = await imageRests();
+  const after = imagePixelAt(s, W, at.x, at.y);
+  check("a wheel notch zooms in", s.page.w > W * 1.2 && !s.actual, s.page);
+  check("…about the cursor", near(after.x, before.x, 1) && near(after.y, before.y, 1), { before, after });
+  // A pinch (Ctrl + wheel, as a trackpad sends it) zooms out about the cursor too.
+  const wBefore = s.page.w;
+  const before2 = imagePixelAt(s, W, at.x, at.y);
+  await wheelAt(at.x, at.y, 0, 20, 2);
+  s = await imageRests();
+  const after2 = imagePixelAt(s, W, at.x, at.y);
+  check("a pinch zooms out about the cursor", s.page.w < wBefore && near(after2.x, before2.x, 1) && near(after2.y, before2.y, 1), { wBefore, w: s.page.w, before2, after2 });
+  // A two-finger scroll (small steps, both ways) pans once the image overflows.
+  await sleep(300); // the wheel's gesture latch lets go
+  const p0 = s.page;
+  await wheelAt(at.x, at.y, 12, 30);
+  s = await imageRests();
+  check("a two-finger scroll pans", near(s.page.l, p0.l - 12, 0.5) && near(s.page.t, p0.t - 30, 0.5) && near(s.page.w, p0.w, 0.01), { before: p0, after: s.page });
+
+  // Fit by its button: back to the whole image.
+  await clickLabelled("Fit", '[data-zoom-preset="fit"]');
+  s = await imageRests();
+  check("Fit: the whole image again", near(s.page.w, W * fitScale, 1.5) && s.fit && !s.minimap, s);
+  // + and −: a level at a time.
+  await pressKey("+", "Equal");
+  s = await imageRests();
+  check("+ zooms in a level", s.page.w > W * fitScale * 1.05 && !s.fit, s.level);
+  await pressKey("-", "Minus");
+  await pressKey("-", "Minus");
+  s = await imageRests();
+  check("− zooms out", s.page.w < W * fitScale, s.level);
+  await pressKey("0", "Digit0");
+  s = await imageRests();
+  check("0 fits", near(s.page.w, W * fitScale, 1.5) && s.fit);
+
+  // Reduced motion: a jump lands at once, no easing.
+  await cdp.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  await pressKey("1", "Digit1");
+  await sleep(30);
+  s = await imageNow();
+  check("reduced motion: 1:1 lands at once", near(s.page.w, W, 0.5), s.page);
+  await cdp.send("Emulation.setEmulatedMedia", { features: [] });
+
+  // Pan: Space + drag in any tool, and the hand. Nothing loses the image.
+  await pressKey("b", "KeyB");
+  await waitFor("the area tool", async () => (await pressedTool()) === "Area");
+  free = freeBox(await imageNow()); // the status line under the header may have come or gone
+  const mid = { x: (free.l + free.r) / 2, y: (free.t + free.b) / 2 };
+  s = await imageRests();
+  let p = s.page;
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: " ", code: "Space", windowsVirtualKeyCode: 32, text: " " });
+  await mouseDrag(mid, { x: mid.x - 150, y: mid.y - 50 });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: " ", code: "Space", windowsVirtualKeyCode: 32 });
+  s = await imageRests();
+  check("Space + drag pans, in the area tool", near(s.page.l, p.l - 150, 1) && near(s.page.t, p.t - 50, 1), { before: p, after: s.page });
+  check("…and draws nothing", storedOf(file).threads.length === 0 && !(await js<boolean>(`!!document.querySelector("[data-image-view] [data-popover]")`)));
+  await pressKey("v", "KeyV");
+  await waitFor("the hand", async () => (await pressedTool()) === "Pan");
+  p = s.page;
+  await mouseDrag(mid, { x: mid.x + 60, y: mid.y + 40 });
+  s = await imageRests();
+  check("the hand pans", near(s.page.l, p.l + 60, 1) && near(s.page.t, p.t + 40, 1), { before: p, after: s.page });
+  await mouseDrag(mid, { x: mid.x + 800, y: mid.y + 450 }, 4);
+  s = await imageRests();
+  check("panned far: the image stops at the free part's edge, still on screen", near(s.page.l, free.l, 1) && near(s.page.t, free.t, 1), { page: s.page, free });
+
+  // The minimap: a click centres the view there; dragging its frame pans.
+  const mm = await boxOf("[data-minimap] [role=img]");
+  await clickAt(mm.l + mm.w * 0.6, mm.t + mm.h * 0.5);
+  s = await imageRests();
+  let centre = imagePixelAt(s, W, mid.x, mid.y);
+  check("a click on the minimap brings that spot to the middle", near(centre.x, W * 0.6, 12) && near(centre.y, H * 0.5, 12), centre);
+  const fr = await boxOf("[data-minimap-frame]");
+  const frame = { x: fr.l + fr.w / 2, y: fr.t + fr.h / 2 };
+  p = s.page;
+  await mouseDrag(frame, { x: frame.x - 20, y: frame.y - 5 });
+  s = await imageRests();
+  const k = mm.w / W;
+  check("dragging the minimap's frame pans the view", near(s.page.l, p.l + 20 / k, 3) && near(s.page.t, p.t + 5 / k, 3), { before: p, after: s.page, k });
+
+  // An area at 300%, over the red quarter: its rect is in the image's fractions, its picture from the image's own pixels.
+  await clickAt(mm.l + mm.w * 0.25, mm.t + mm.h * 0.25);
+  await imageRests();
+  for (let i = 0; i < 4; i++) await pressKey("+", "Equal");
+  s = await imageRests();
+  equal("+ four times from 1:1: 300%", s.level, "300%");
+  centre = imagePixelAt(s, W, mid.x, mid.y);
+  check("…still over the red quarter", centre.x > 40 && centre.x < 760 && centre.y > 30 && centre.y < 460, centre);
+  await pressKey("b", "KeyB");
+  await waitFor("the area tool", async () => (await pressedTool()) === "Area");
+  const from = { x: mid.x - 90, y: mid.y - 60 };
+  const to = { x: mid.x + 90, y: mid.y + 60 };
+  const a = imagePixelAt(s, W, from.x, from.y);
+  const b = imagePixelAt(s, W, to.x, to.y);
+  await mouseDrag(from, to);
+  await waitFor("the comment box by the marks", () => js<boolean>(`!!document.querySelector("[data-image-view] [data-popover] textarea")`));
+  // The comment box follows its marks as the image zooms.
+  const popAt = () => js<{ l: number; t: number }>(`(() => { const p = document.querySelector("[data-image-view] [data-popover]"); return { l: parseFloat(p.style.left), t: parseFloat(p.style.top) }; })()`);
+  const popBefore = await popAt();
+  await wheelAt(mid.x, mid.y, 0, 100);
+  s = await imageRests();
+  const f = s.page.w / (W * 3);
+  const popAfter = await popAt();
+  const [sl, st] = [s.surface.l, s.surface.t];
+  check(
+    "the comment box follows its marks when the image zooms",
+    f < 0.95 && near(popAfter.l, mid.x - sl + (popBefore.l + sl - mid.x) * f, 4) && near(popAfter.t, mid.y - st + (popBefore.t - 10 + st - mid.y) * f + 10, 4),
+    { popBefore, popAfter, f },
+  );
+  await type("This red is too loud.");
+  await clickButton("Add draft");
+  await waitFor("the thread stored", async () => storedOf(file).threads.length === 1 && (await queuedCount()) === 0);
+  const [t] = storedOf(file).threads;
+  const rect = t!.anchor!.rect!;
+  check(
+    "the stored rect is in the image's fractions: the spot drawn at 300%",
+    near(rect.x!, a.x / W, 0.004) && near(rect.y!, a.y / H, 0.004) && near(rect.w!, (b.x - a.x) / W, 0.006) && near(rect.h!, (b.y - a.y) / H, 0.006),
+    { rect, expected: { x: a.x / W, y: a.y / H, w: (b.x - a.x) / W, h: (b.y - a.y) / H } },
+  );
+  const picFile = path.join(workDir, t!.anchor!.picture ?? "-");
+  check("the picture is a PNG", fs.existsSync(picFile) && isPng(fs.readFileSync(picFile)));
+  const pic = await pictureCentre(picFile);
+  check("…of the red spot, at the image's own pixels (about 60 x 40 of them, not the screen's 180 x 120)", pic.rgb[0]! > 180 && pic.rgb[1]! < 60 && pic.w >= 60 && pic.w < 80 && pic.h >= 40 && pic.h < 60, pic);
+  s = await imageNow();
+  const region = await boxOf(`[data-region="${t!.id}"]`);
+  check("its outline sits on the image where it was drawn", near(region.l, s.page.l + rect.x! * s.page.w, 1) && near(region.w, rect.w! * s.page.w, 1), region);
+  await shotHere("12g-image-area-zoomed");
+  // Hide marks: the outline goes, H brings it back.
+  await pressKey("h", "KeyH");
+  await waitFor("marks hidden", () => js<boolean>(`!document.querySelector('[data-region="${t!.id}"]') && document.querySelector('[aria-label="Hide marks"]').getAttribute("aria-pressed") === "true"`));
+  await pressKey("h", "KeyH");
+  await waitFor("marks shown again", () => js<boolean>(`!!document.querySelector('[data-region="${t!.id}"]')`));
+  // Picked in the list while off screen: the view goes to it.
+  await clickAt(mm.l + mm.w * 0.9, mm.t + mm.h * 0.9);
+  await imageRests();
+  const regionOnCanvas = () =>
+    js<boolean>(`(() => { const r = document.querySelector('[data-region="${t!.id}"]').getBoundingClientRect(); const s = document.querySelector("[data-zoom-surface]").getBoundingClientRect(); return r.left >= s.left && r.right <= s.right && r.top >= s.top && r.bottom <= s.bottom; })()`);
+  check("(the area is off screen now)", !(await regionOnCanvas()));
+  const cardAt = await js<{ x: number; y: number }>(`(() => { const b = document.querySelector('article[data-thread="${t!.id}"]').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + 14 }; })()`);
+  await clickAt(cardAt.x, cardAt.y);
+  await imageRests();
+  check("picked in the list: the view brings its area on screen", await regionOnCanvas());
+
+  // A phone: the image fits the width, the docks are compact and don't overlap, one finger pans, two pinch.
+  await setViewport(390, 844);
+  await pressKey("0", "Digit0");
+  s = await imageRests();
+  check("phone: the image fits the width", s.page.l >= s.surface.l && s.page.l + s.page.w <= s.surface.l + s.surface.w && s.fit, s);
+  const docks = await js<{ tool: number[]; zoom: number[]; presets: string[] }>(
+    `(() => { const b = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }; return { tool: b(document.querySelector('[aria-label="Marking tools"]')), zoom: b(document.querySelector("[data-zoom-dock]")), presets: [...document.querySelectorAll("[data-zoom-preset]")].map((e) => e.textContent) }; })()`,
+  );
+  const [t1, z1] = [docks.tool, docks.zoom];
+  check("phone: the docks are on screen and don't overlap", t1[0]! >= 0 && t1[2]! <= 390 && z1[2]! <= 390 && (z1[3]! <= t1[1]! || z1[1]! >= t1[3]!), docks);
+  equal("phone: the zoom dock keeps Fit only", docks.presets, ["Fit"]);
+  check("phone: no hint", !s.hint);
+  await pressKey("v", "KeyV");
+  await pressKey("1", "Digit1");
+  s = await imageRests();
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  p = s.page;
+  const c = { x: s.surface.l + s.surface.w / 2, y: s.surface.t + s.surface.h / 2 - 60 };
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y, id: 1 }] });
+  for (let i = 1; i <= 5; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: c.x - 16 * i, y: c.y - 10 * i, id: 1 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  s = await imageRests();
+  check("phone: one finger pans with the hand", s.page.l < p.l - 40 && s.page.t < p.t - 25, { before: p, after: s.page });
+  check("phone: the minimap at the top left once zoomed", s.minimap && (await js<boolean>(`document.querySelector("[data-minimap]").getBoundingClientRect().top < 200`)));
+  p = s.page;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x - 30, y: c.y, id: 1 }, { x: c.x + 30, y: c.y, id: 2 }] });
+  for (let i = 1; i <= 5; i++) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: c.x - 30 - 12 * i, y: c.y, id: 1 }, { x: c.x + 30 + 12 * i, y: c.y, id: 2 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  s = await imageRests();
+  check("phone: two fingers pinch to zoom", s.page.w > p.w * 1.5, { before: p.w, after: s.page.w });
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await shotHere("12g-image-phone");
+  await setViewport(1400, 1000);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+}
+
+/** The figure lightbox uses the same canvas: it zooms with the keys and the wheel, and fits again. */
+async function figureCanvas(): Promise<void> {
+  const scope = "[data-figure-lightbox]";
+  let s = await imageRests(scope);
+  const fitW = s.page.w;
+  check("figure: opens at Fit, Fit pressed", s.fit, s);
+  await pressKey("+", "Equal");
+  s = await imageRests(scope);
+  check("figure: + zooms in", s.page.w > fitW * 1.05 && !s.fit, s.level);
+  const at = { x: s.surface.l + s.surface.w * 0.4, y: s.surface.t + s.surface.h * 0.45 };
+  const w0 = s.page.w;
+  await wheelAt(at.x, at.y, 0, -100);
+  s = await imageRests(scope);
+  check("figure: the wheel zooms", s.page.w > w0 * 1.2, s.level);
+  check("figure: a minimap once it's larger than its canvas", s.minimap);
+  await pressKey("0", "Digit0");
+  s = await imageRests(scope);
+  check("figure: 0 fits again", near(s.page.w, fitW, 1) && s.fit, s);
 }
 
 /** `roast` opens a new tab unless an open one polls within this long (src/cli/main.ts). */
@@ -2979,6 +4387,7 @@ async function markdownFigures(): Promise<void> {
   fs.writeFileSync(path.join(workDir, file), FIGURES_DOC);
   fs.writeFileSync(path.join(workDir, "kiln.png"), KILN_PNG);
   let run = await startRoast([], file);
+  if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitText("the figures doc", "Kiln Layout");
   const mocked = await figuresOnPage({ image: [5, 5], diagram: [9, 12] });
   if (mocked) process.stdout.write("  (this build draws no figures yet: a stand-in with the renderer's marks is used)\n");
@@ -2986,17 +4395,19 @@ async function markdownFigures(): Promise<void> {
 
   // The image: a box on its red half.
   await openFigure("image");
-  check("the toolbar has the marking tools, no text tool", await js<boolean>(`!!document.querySelector('[data-figure-lightbox] [aria-label="Box"][aria-checked="true"]') && !!document.querySelector('[data-figure-lightbox] [aria-label="Pen"]') && !document.querySelector('[data-figure-lightbox] [aria-label="Select text"]')`));
+  check("the toolbar has the hand and the marking tools, the area picked, no text tool", await js<boolean>(`!!document.querySelector('[data-figure-lightbox] [aria-label="Area"][aria-checked="true"]') && !!document.querySelector('[data-figure-lightbox] [aria-label="Pan"]') && !!document.querySelector('[data-figure-lightbox] [aria-label="Pen"]') && !document.querySelector('[data-figure-lightbox] [aria-label="Select text"]')`));
   const fits = await js<{ w: number; h: number; vw: number; vh: number }>(
     `(() => { const r = document.querySelector('[data-figure-lightbox] [data-page="1"]').getBoundingClientRect(); return { w: r.width, h: r.height, vw: innerWidth, vh: innerHeight }; })()`,
   );
   check("the image is enlarged, and fits the screen", fits.w > 240 && fits.h <= fits.vh, fits);
   // The lightbox's tools by key and by click; its hint names the keys.
-  check("the lightbox's hint", await js<boolean>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"]').textContent.includes("Pick a tool (B, A, C, P) and draw on the image")`));
+  check("the lightbox's hint", await js<boolean>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"]').textContent.includes("pick a tool (B, A, P) and draw on the image")`));
+  // The figure's canvas is the image review's: it zooms and fits again (step 12g has the rest).
+  await figureCanvas();
   await pressKey("a", "KeyA");
   await waitFor("the arrow by its key, in the lightbox", async () => (await pressedTool("[data-figure-lightbox]")) === "Arrow");
-  await clickLabelled("Box", '[data-figure-lightbox] [aria-label="Box"]');
-  await waitFor("the box by click, in the lightbox", async () => (await pressedTool("[data-figure-lightbox]")) === "Box");
+  await clickLabelled("Area", '[data-figure-lightbox] [aria-label="Area"]');
+  await waitFor("the area by click, in the lightbox", async () => (await pressedTool("[data-figure-lightbox]")) === "Area");
   await dragOnPage(1, [0.1, 0.2], [0.4, 0.8]);
   await type("Label the shelves.");
   await clickButton("Add draft");
@@ -3239,9 +4650,9 @@ async function webPage(): Promise<void> {
   await commentInFrame("Static intro", "Drop this line.");
   await waitFor("the second thread stored", async () => threadsOf().length === 2 && (await queuedCount()) === 0);
 
-  // An area: B (typed in the page, the bridge passes it on) picks the box; draw over the map.
-  await pressKey("b", "KeyB");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  // An area: R (typed in the page, the bridge passes it on) picks the box; draw over the map.
+  await pressKey("r", "KeyR");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Mark an area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await dragInFrame("#map", [0.05, 0.1], [0.6, 0.9]);
   await waitText("the marked area's comment box", "Marked area");
@@ -3259,41 +4670,41 @@ async function webPage(): Promise<void> {
   const ink = await pictureInk(pictureFile);
   if (SHOTS && fs.existsSync(pictureFile)) fs.copyFileSync(pictureFile, path.join(SHOTS, "web-area-picture.png"));
   check("it shows the page: the area's text (dark pixels) and the red mark", ink.dark > 40 && ink.red > 40 && ink.w > 100, ink);
-  await clickLabelled("Select text");
-  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+  await clickLabelled("Comment on text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Comment on text");
   await shotHere("web-1-rendered");
 
   // Source: the code view of the same file.
-  await js(`window.scrollTo(0, 0)`);
+  await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await clickLabelled("Source", '[data-html-view] [data-view="source"]');
   await waitFor("the source view", async () => (await bodyText()).includes('<p id="out">'));
   await clickLabelled("Rendered", '[data-html-view] [data-view="rendered"]');
   await waitFor("the page again", async () => (await framePath()) === "/page.html");
 
-  // The toggle sticks under the header however far down the tab is scrolled, wide and phone-width.
+  // The switch stays in the dock at the bottom of the stage however far down the source is scrolled, wide and phone-width.
   // (The test makes the view tall: a long page source, or a short window.)
-  const scrollDown = `(() => { const v = document.querySelector("[data-web-view]") ?? document.querySelector("main > .min-w-0"); const s = document.createElement("div"); s.dataset.e2eSpacer = ""; s.style.height = "3000px"; v.append(s); window.scrollTo(0, 1500); })()`;
+  const scrollDown = `(() => { const v = document.querySelector("[data-stage-content]"); const s = document.createElement("div"); s.dataset.e2eSpacer = ""; s.style.height = "3000px"; v.append(s); document.querySelector("[data-stage]").scrollTo(0, 1500); })()`;
   const toggleAt = (view: string) =>
-    js<{ scrolled: number; top: number; header: number; onTop: boolean; x: number; y: number }>(
-      `(() => { const head = document.querySelector("header").getBoundingClientRect(); const b = document.querySelector('[data-html-view] [data-view="${view}"]').getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: scrollY, top: b.top, header: head.bottom, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
+    js<{ scrolled: number; top: number; bottom: number; header: number; onTop: boolean; x: number; y: number }>(
+      `(() => { const head = document.querySelector("header").getBoundingClientRect(); const b = document.querySelector('[data-html-view] [data-view="${view}"]').getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: document.querySelector("[data-stage]").scrollTop, top: b.top, bottom: b.bottom, header: head.bottom, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
     );
-  const stuck = (t: Awaited<ReturnType<typeof toggleAt>>) => t.scrolled > 500 && t.top >= t.header - 1 && t.top < t.header + 40 && t.onTop;
+  const inDock = (t: Awaited<ReturnType<typeof toggleAt>>, h: number) => t.top > t.header && t.bottom <= h && t.onTop;
   for (const [w, h] of [[1400, 1000], [390, 800]] as const) {
     await setViewport(w, h);
     await js(scrollDown);
     await sleep(150);
     const source = await toggleAt("source");
-    check(`${w}px, rendered: scrolled down, the Rendered/Source toggle stays under the header, on top`, stuck(source), source);
+    check(`${w}px, rendered: the Rendered/Source switch is in the dock, on top`, inDock(source, h), source);
     await shotHere(`web-toggle-${w}`);
     await clickAt(source.x, source.y);
-    await waitFor(`${w}px: Source from the stuck toggle`, async () => (await bodyText()).includes('<p id="out">'));
+    await waitFor(`${w}px: Source from the dock`, async () => (await bodyText()).includes('<p id="out">'));
     await js(scrollDown);
     await sleep(150);
     const rendered = await toggleAt("rendered");
-    check(`${w}px, source: scrolled down, the toggle stays under the header, on top`, stuck(rendered), rendered);
+    check(`${w}px, source: scrolled down, the switch stays in the dock, on top`, rendered.scrolled > 500 && inDock(rendered, h), rendered);
     await clickAt(rendered.x, rendered.y);
     await waitFor(`${w}px: the page again`, async () => (await framePath()) === "/page.html");
-    await js(`document.querySelectorAll("[data-e2e-spacer]").forEach((s) => s.remove()); window.scrollTo(0, 0)`);
+    await js(`document.querySelectorAll("[data-e2e-spacer]").forEach((s) => s.remove()); document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   }
   await setViewport(1400, 1000);
 
@@ -3397,8 +4808,8 @@ async function scrollPanels(threadsOf: () => WebThread[]): Promise<void> {
   await waitFor("the panels page in the frame", async () => (await framePath()) === "/panel.html");
   await frameJs(`document.getElementById("inner").scrollTop = 120`);
   const before = threadsOf().length;
-  await pressKey("b", "KeyB");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await pressKey("r", "KeyR");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Mark an area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await dragInFrame("#inner", [0.2, 0.25], [0.7, 0.55]);
   await waitText("the marked area's comment box", "Marked area");
@@ -3408,8 +4819,8 @@ async function scrollPanels(threadsOf: () => WebThread[]): Promise<void> {
   const panelArea = threadsOf().at(-1)!;
   const hint = (panelArea.anchor as { hint?: { scroll?: { x: number; y: number } } } | null)?.hint;
   check("the area sits on the scrolled panel, with its scroll offset", panelArea.anchor?.dom?.selector === "#inner" && hint?.scroll?.y === 120, panelArea.anchor);
-  await clickLabelled("Select text");
-  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+  await clickLabelled("Comment on text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Comment on text");
 
   const a = await outlineNow();
   check("the area's outline is drawn", !!a, a);
@@ -3506,6 +4917,11 @@ async function clickInFrame(selector: string): Promise<void> {
     frameJs<{ x: number; y: number } | null>(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`),
   );
   const o = await frameOrigin();
+  // The HUD floats over the frame (the dock, the pinned Threads panel): under them, the page's own click.
+  if (!(await js<boolean>(`document.elementFromPoint(${o.x + box.x}, ${o.y + box.y})?.matches("[data-review-frame]") ?? false`))) {
+    await frameJs(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    return;
+  }
   await clickAt(o.x + box.x, o.y + box.y);
 }
 
@@ -3552,7 +4968,7 @@ async function liveApp(): Promise<void> {
   let run = await startRoast([`${target}/`], "url");
   check("the review folder keeps out of git", fs.readFileSync(path.join(workDir, ".roast", "url", ".gitignore"), "utf8").includes("*"));
   await cdp.send("Page.navigate", { url: `http://localhost:${reviewPort}/` });
-  await waitFor("the app in its frame, bridge up", async () => (await framePath()) === `${name}/`);
+  await waitFor("the app in its frame, bridge up", async () => (await framePath()) === "/");
   equal("the tab's title is the app", await js<string>(`document.title`), name);
   const frameSrc = await js<string>(`document.querySelector("[data-review-frame]").src`);
   check("the frame is the proxy, on localhost (the app's cookies), not the app itself", new URL(frameSrc).hostname === "localhost" && new URL(frameSrc).port !== String(appPort), frameSrc);
@@ -3564,15 +4980,15 @@ async function liveApp(): Promise<void> {
   await waitFor("a fetch of the app's absolute address answered", async () => (await frameJs<string>(`document.getElementById("fetch-out").textContent`)) !== "");
   equal("it went through the proxy", await frameJs<string>(`document.getElementById("fetch-out").textContent`), "pong via the proxy");
   await clickInFrame("#abs-link");
-  await waitFor("a link the script built to the app's absolute address opens /about", async () => (await framePath()) === `${name}/about`);
+  await waitFor("a link the script built to the app's absolute address opens /about", async () => (await framePath()) === "/about");
   equal("…inside the proxy", await frameJs<string>(`location.origin`), proxyOrigin);
   await clickInFrame("#home-link");
-  await waitFor("back home", async () => (await framePath()) === `${name}/`);
+  await waitFor("back home", async () => (await framePath()) === "/");
 
   await commentInFrame("the lantern map", "Which map?");
   await waitFor("the home thread stored", async () => threadsOf().length === 1 && (await queuedCount()) === 0);
   await clickInFrame("#about-link");
-  await waitFor("client-side navigation to /about", async () => (await framePath()) === `${name}/about`);
+  await waitFor("client-side navigation to /about", async () => (await framePath()) === "/about");
   await commentInFrame("volunteers meet at the tram stop", "Which tram stop?");
   await waitFor("the about thread stored", async () => threadsOf().length === 2 && (await queuedCount()) === 0);
   const [homeT, aboutT] = threadsOf();
@@ -3601,22 +5017,22 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   home = "the canal route";
   run = await startRoast([`${target}/`], "url");
   await waitFor("the reply in the tab", async () => ((await cardFor("volunteers"))?.text ?? "").includes("Canal Street"));
-  await waitFor("the frame back on /about", async () => (await framePath()) === `${name}/about`);
+  await waitFor("the frame back on /about", async () => (await framePath()) === "/about");
   await waitFor("the about thread painted", async () => [...(await frameLayer("roast-thread")), ...(await frameLayer("roast-focus"))].includes("volunteers meet at the tram stop"));
   await sleep(2000);
   equal("the home thread, on another page, is left alone", threadsOf().find((t) => t.id === homeT!.id)?.lost, false);
 
   // Picking the home thread in the list opens its page; its text is gone there: lost.
   await clickAt(...(await waitFor("the home card", () => js<[number, number] | null>(`(() => { const q = [...document.querySelectorAll('article[id^="thread-"] blockquote')].find((b) => b.textContent.includes("the lantern map")); if (!q) return null; q.scrollIntoView({ block: "center" }); const r = q.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`))));
-  await waitFor("the frame on /", async () => (await framePath()) === `${name}/`);
+  await waitFor("the frame on /", async () => (await framePath()) === "/");
   await waitFor("the home thread lost", () => threadsOf().find((t) => t.id === homeT!.id)?.lost === true, 15000);
   await waitFor("listed as lost, with its quote", async () => !!(await cards()).find((c) => c.quote?.includes("the lantern map") && c.lost));
   equal("the about thread still found", threadsOf().find((t) => t.id === aboutT!.id)?.lost, false);
 
   // A marked area on the app: its picture goes next to the review's state file.
   const before = threadsOf().length;
-  await pressKey("b", "KeyB");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await pressKey("r", "KeyR");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Mark an area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await dragInFrame("#view", [0.02, 0.05], [0.5, 0.9]);
   await waitText("the marked area's comment box", "Marked area");
@@ -3630,8 +5046,8 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   const appPictureFile = path.join(workDir, ".roast", "url", `localhost-${appPort}.pictures`, `${appArea.id}.png`);
   check("saved in .roast/url/<host>-<port>.pictures/, a PNG", fs.existsSync(appPictureFile) && isPng(fs.readFileSync(appPictureFile)));
   check("no .roast inside .roast/url", !fs.existsSync(path.join(workDir, ".roast", "url", ".roast")));
-  await clickLabelled("Select text");
-  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+  await clickLabelled("Comment on text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Comment on text");
 
   // The app goes down: the frame says so, then comes back by itself.
   await stopApp(app);
@@ -3642,6 +5058,234 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   await stop(run.child);
   await ended(run, "SIGTERM");
   await stopApp(app);
+}
+
+// ---------------------------------------------------------------- the web page's dock (16b)
+// Phase B of the web view: one dock at the bottom with the page's back,
+// forward, reload and path; Interact; Hide marks; nothing of roast over the
+// page's own top bar. Its own app, port and review file.
+
+/**
+ * A two-page app with its own 56 px top bar (like a real app's nav): `/` and
+ * `/two` are separate documents (a plain link between them); `/two` has a
+ * client-side link to `/two/more` (history.pushState). The home page has a
+ * button that counts its clicks, and takes the `r` key for itself.
+ */
+const DOCK_APP = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Tide Notes</title>
+<style>
+body { margin: 0; font: 18px/1.6 system-ui, sans-serif; }
+#bar { height: 56px; display: flex; align-items: center; gap: 22px; padding: 0 24px; background: #12324a; color: #fff; }
+#bar a { color: #b9d7ee; }
+main { padding: 24px; }
+#pier { text-align: right; padding-right: 440px; }
+</style></head>
+<body>
+<nav id="bar"><strong>Tide Notes</strong><a href="/" id="to-home">Home</a><a href="/two" id="to-two">Two</a><span style="margin-left: auto" id="account">Account</span></nav>
+<main id="view"></main>
+<script>
+const view = document.getElementById("view");
+const render = () => {
+  const p = location.pathname;
+  if (p === "/two" || p === "/two/more") {
+    view.innerHTML = "<h1>Two</h1><p id='two'>Page two lists the evening tides.</p><a href='/two/more' id='spa'>More</a>" + (p === "/two/more" ? "<p id='more'>More tides after dark.</p>" : "");
+    document.getElementById("spa").addEventListener("click", (e) => { e.preventDefault(); history.pushState(null, "", "/two/more"); render(); });
+    return;
+  }
+  view.innerHTML = "<h1>Home</h1><p id='welcome'>Welcome to the tide table for the harbour.</p><p id='pier'>Low tide at the far pier.</p><button id='count'>Clicked 0</button> <span id='keys'>Keys 0</span>";
+  let n = 0;
+  document.getElementById("count").addEventListener("click", (e) => { e.currentTarget.textContent = "Clicked " + ++n; });
+};
+let k = 0;
+addEventListener("keydown", (e) => { if (e.key === "r" && document.getElementById("keys")) { e.preventDefault(); document.getElementById("keys").textContent = "Keys " + ++k; } });
+addEventListener("popstate", render);
+render();
+</script>
+</body>
+</html>
+`;
+
+/** Points over the frame's top 60 px where something of the tab (not the page) is on top; empty when none. */
+const coveredTop = () =>
+  js<string[]>(`(() => {
+    const f = document.querySelector("[data-review-frame]").getBoundingClientRect();
+    const bad = [];
+    for (let y = f.top + 1; y < f.top + 60; y += 6) for (let x = f.left + 1; x < f.right - 1; x += 12) {
+      const el = document.elementFromPoint(x, y);
+      if (!el || !el.matches("[data-review-frame]")) bad.push(Math.round(x - f.left) + "," + Math.round(y - f.top) + " " + (el ? el.tagName.toLowerCase() + [...el.attributes].filter((a) => a.name.startsWith("data-")).map((a) => "[" + a.name + "]").join("") : "nothing"));
+    }
+    return bad.slice(0, 6);
+  })()`);
+
+const dockButton = (label: string) => `[data-web-dock] [aria-label="${label}"]`;
+const dockDisabled = (label: string) => js<boolean>(`!!document.querySelector(${JSON.stringify(dockButton(label))})?.disabled`);
+const dockPressed = (attr: string) => js<boolean>(`document.querySelector("[data-web-dock] [${attr}]")?.getAttribute("aria-pressed") === "true"`);
+const frameLoadedAt = () => frameJs<number>(`performance.timeOrigin`);
+
+async function webDock(): Promise<void> {
+  step("16b. The web page's dock: nothing over the page's top bar; back, forward, reload and a typed path; Interact; Hide marks; comments with the panel pinned; a phone");
+  const appPort = await freePort();
+  const sockets = new Set<net.Socket>();
+  const app = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(DOCK_APP);
+  });
+  app.on("connection", (s) => {
+    sockets.add(s);
+    s.on("close", () => sockets.delete(s));
+  });
+  await new Promise<void>((resolve) => app.listen(appPort, "127.0.0.1", () => resolve()));
+  const stopApp = () =>
+    new Promise<void>((resolve) => {
+      for (const s of sockets) s.destroy();
+      app.close(() => resolve());
+    });
+  cleanups.push(stopApp);
+  const target = `http://localhost:${appPort}`;
+  const statePath = path.join(workDir, ".roast", "url", `localhost-${appPort}.json`);
+  const threadsOf = (): WebThread[] => (fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")).threads : []);
+  const run = await startRoast([`${target}/`], "url");
+  await setViewport(1400, 1000);
+  await cdp.send("Page.navigate", { url: `http://localhost:${reviewPort}/` });
+  await waitFor("the tab", () => js<boolean>(`!!document.querySelector("header")`));
+  await js(`localStorage.removeItem("roast-threads-pinned")`); // pinned, the default (an earlier step may have unpinned it)
+  await cdp.send("Page.reload", {});
+  await waitFor("the app in its frame, bridge up", async () => (await framePath()) === "/");
+  await waitFor("the pinned Threads panel", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]")`));
+  await waitFor("the page's text", () => frameTextAt("tide table"));
+
+  // Nothing of roast over the page's top bar: the dock is at the bottom, the panel starts below the bar.
+  equal("1400px, panel pinned: nothing of the tab over the page's top 60px", await coveredTop(), []);
+  check("no HUD in the top slots", await js<boolean>(`[...document.querySelectorAll('[data-hud-slot^="top"]')].every((s) => s.childElementCount === 0)`));
+  check("the dock has back, forward, reload and the path, left of the tools", await js<boolean>(`(() => {
+    const d = document.querySelector("[data-web-dock]"); if (!d) return false;
+    const x = (sel) => d.querySelector(sel)?.getBoundingClientRect().left ?? NaN;
+    return x('[aria-label="Back"]') < x('[aria-label="Forward"]') && x('[aria-label="Forward"]') < x('[aria-label="Reload the page"]') && x('[aria-label="Reload the page"]') < x("[data-frame-path]") && x("[data-frame-path]") < x('[aria-label="Comment on text"]');
+  })()`));
+  await waitFor("Back and Forward off on the first page", async () => (await dockDisabled("Back")) && (await dockDisabled("Forward")));
+  await shotHere("web-dock-1-wide");
+
+  // Comments with the panel pinned: the popover stays clear of it, threads are grouped by page.
+  await selectInFrame("Low tide at the far pier");
+  await clickButton("Comment");
+  const pop = await waitFor("the comment box", () =>
+    js<{ right: number; panel: number } | null>(`(() => { const p = document.querySelector("[data-comment-popover]"); const a = document.querySelector("[data-threads-pinned]"); if (!p || !a) return null; return { right: p.getBoundingClientRect().right, panel: a.getBoundingClientRect().left }; })()`),
+  );
+  check("the comment box by a passage near the panel stays left of it", pop.right <= pop.panel + 1, pop);
+  await type("Which pier?");
+  await clickButton("Add draft");
+  await commentInFrame("tide table for the harbour", "Today's or every day?");
+  await waitFor("both threads stored", async () => threadsOf().length === 2 && (await queuedCount()) === 0);
+  const [pier, table] = threadsOf();
+  await waitFor("both painted", async () => {
+    const all = [...(await frameLayer("roast-thread")), ...(await frameLayer("roast-focus"))];
+    return all.includes("Low tide at the far pier") && all.includes("tide table for the harbour");
+  });
+
+  // Interact: the page's own clicks, selections and keys; no roast popovers, no thread clicks.
+  await pressKey("i", "KeyI");
+  await waitFor("Interact on", () => dockPressed("data-interact"));
+  equal("no tool pressed in Interact", await pressedTool(), null);
+  await clickInFrame("#count");
+  await waitFor("a click reaches the page's button", async () => (await frameJs<string>(`document.getElementById("count").textContent`)) === "Clicked 1");
+  await selectInFrame("Welcome to the");
+  await sleep(400);
+  check("a selection in Interact: no Comment popover", !(await js<boolean>(`!!document.querySelector("[data-comment-popover]")`)));
+  await frameJs(`getSelection().removeAllRanges()`);
+  const pierAt = (await frameTextAt("far pier"))!;
+  const o = await frameOrigin();
+  await frameJs(`document.addEventListener("click", (e) => (document.documentElement.dataset.e2eClicked = e.target.id), { once: true })`);
+  await clickAt(o.x + (pierAt.x1 + pierAt.x2) / 2, o.y + pierAt.y1);
+  await waitFor("the click reached the page", async () => (await frameJs<string | undefined>(`document.documentElement.dataset.e2eClicked`)) === "pier");
+  await sleep(300);
+  check("a click on a highlight in Interact opens no thread", !(await frameLayer("roast-focus")).includes("Low tide at the far pier") && !(await js<boolean>(`!!document.querySelector("[data-thread-popover]")`)));
+  await pressKey("r", "KeyR");
+  await waitFor("the page took its own key", async () => (await frameJs<string>(`document.getElementById("keys").textContent`)) === "Keys 1");
+  await sleep(200);
+  check("…and the tab left it alone: still Interact", (await dockPressed("data-interact")) && (await pressedTool()) === null);
+  equal("no thread made in Interact", threadsOf().length, 2);
+  await pressKey("i", "KeyI");
+  await waitFor("I again: back to the last tool", async () => (await pressedTool()) === "Comment on text" && !(await dockPressed("data-interact")));
+  // From a mark tool: Interact lets the page have the pointer; I goes back to the mark tool.
+  await pressKey("r", "KeyR");
+  await waitFor("the area tool", async () => (await pressedTool()) === "Mark an area");
+  await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
+  await clickLabelled("Interact with the page", dockButton("Interact with the page"));
+  await waitFor("the overlay lets the page have the pointer", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "none"`));
+  await clickInFrame("#count");
+  await waitFor("a click reaches the button over the area tool", async () => (await frameJs<string>(`document.getElementById("count").textContent`)) === "Clicked 2");
+  await clickLabelled("Interact with the page", dockButton("Interact with the page"));
+  await waitFor("leaving Interact: the area tool again", async () => (await pressedTool()) === "Mark an area");
+  await pressKey("t", "KeyT");
+  await waitFor("T: comment on text", async () => (await pressedTool()) === "Comment on text");
+  await waitFor("the page's pointer back to the page", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "none"`));
+  // The control: out of Interact, a click on the highlight opens its thread. (A moment first: the dock just
+  // changed size, and Chrome routes a click into the frame, another process, by where things were a moment ago.)
+  await sleep(300);
+  await clickAt(o.x + (pierAt.x1 + pierAt.x2) / 2, o.y + pierAt.y1);
+  await waitFor("out of Interact, a click on a highlight focuses its thread", async () => (await frameLayer("roast-focus")).includes("Low tide at the far pier"));
+
+  // Hide marks: every highlight goes, then comes back.
+  await pressKey("h", "KeyH");
+  await waitFor("H hides the marks", async () => (await dockPressed("data-hide-marks")) && (await frameLayer("roast-thread")).length === 0 && (await frameLayer("roast-focus")).length === 0);
+  await shotHere("web-dock-2-hidden");
+  await pressKey("h", "KeyH");
+  await waitFor("H again shows them", async () => !(await dockPressed("data-hide-marks")) && [...(await frameLayer("roast-thread")), ...(await frameLayer("roast-focus"))].length === 2);
+
+  // Back, forward, reload: across two documents, and a client-side page.
+  await clickInFrame("#to-two");
+  await waitFor("a link to page two", async () => (await framePath()) === "/two");
+  await waitFor("Back on", async () => !(await dockDisabled("Back")));
+  await commentInFrame("evening tides", "Add the times.");
+  await waitFor("page two's thread stored", async () => threadsOf().length === 3 && (await queuedCount()) === 0);
+  await clickInFrame("#spa");
+  await waitFor("a client-side page", async () => (await framePath()) === "/two/more");
+  await clickLabelled("Back", dockButton("Back"));
+  await waitFor("Back: page two (the same document)", async () => (await framePath()) === "/two" && !(await frameTextAt("More tides after dark")));
+  await clickLabelled("Back", dockButton("Back"));
+  await waitFor("Back: home (another document)", async () => (await framePath()) === "/" && !!(await frameTextAt("tide table").catch(() => null)));
+  await waitFor("home again: Back off, Forward on", async () => (await dockDisabled("Back")) && !(await dockDisabled("Forward")));
+  await waitFor("its threads painted again", async () => [...(await frameLayer("roast-thread")), ...(await frameLayer("roast-focus"))].length === 2);
+  await clickLabelled("Forward", dockButton("Forward"));
+  await waitFor("Forward: page two", async () => (await framePath()) === "/two");
+  const loadedAt = await frameLoadedAt();
+  await clickLabelled("Reload the page", dockButton("Reload the page"));
+  await waitFor("Reload: page two, loaded again", async () => (await framePath()) === "/two" && (await frameLoadedAt().catch(() => loadedAt)) !== loadedAt);
+  await waitFor("Back still on after a reload", async () => !(await dockDisabled("Back")));
+
+  // A typed path opens that page; another site opens nothing.
+  await clickLabelled("path", `[data-web-dock] button[data-frame-path]`);
+  await waitFor("the address box", () => js<boolean>(`document.activeElement?.matches("[data-frame-address]") ?? false`));
+  await cdp.send("Input.insertText", { text: "http://example.invalid/" });
+  await pressEnter();
+  await waitFor("another site: refused", () => js<boolean>(`document.querySelector("[data-frame-address]")?.getAttribute("aria-invalid") === "true"`));
+  await js(`(() => { const i = document.querySelector("[data-frame-address]"); i.select(); })()`);
+  await cdp.send("Input.insertText", { text: "/?from=typed" });
+  await pressEnter();
+  await waitFor("a typed path opens", async () => (await framePath()) === "/?from=typed");
+  check("…the page it names", !!(await frameTextAt("tide table")));
+  await clickLabelled("Back", dockButton("Back"));
+  await waitFor("Back from the typed page", async () => (await framePath()) === "/two");
+
+  // The panel groups the threads by page.
+  await allTab();
+  equal("threads grouped by page in the panel", await js<string[]>(`[...document.querySelectorAll("[data-threads-pinned] [data-group]")].map((g) => g.dataset.group)`), ["u:/", "u:/two"]);
+  equal("…each under its page", await js<string[]>(`[...document.querySelectorAll("[data-threads-pinned] [data-group] h3")].map((h) => h.textContent)`), ["/", "/two"]);
+  check("the pier and table threads are under /", await js<boolean>(`(() => { const g = document.querySelector('[data-threads-pinned] [data-group="u:/"]'); return !!g && g.querySelectorAll("article").length === 2; })()`), [pier!.id, table!.id]);
+
+  // A phone: still nothing over the top bar; the dock fits.
+  await setViewport(390, 844);
+  await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
+  equal("390px: nothing of the tab over the page's top 60px", await coveredTop(), []);
+  const dock = await js<{ left: number; right: number; top: number; back: boolean }>(`(() => { const r = document.querySelector("[data-web-dock]").getBoundingClientRect(); const b = document.querySelector('[data-web-dock] [aria-label="Back"]').getBoundingClientRect(); const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return { left: r.left, right: r.right, top: r.top, back: !!hit?.closest('[aria-label="Back"]') }; })()`);
+  check("390px: the dock fits the width, at the bottom, its Back on top", dock.left >= 0 && dock.right <= 390 && dock.top > 844 / 2 && dock.back, dock);
+  await shotHere("web-dock-3-phone");
+  await setViewport(1400, 1000);
+
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  await stopApp();
 }
 
 // ---------------------------------------------------------------- a tab a script opened closes itself

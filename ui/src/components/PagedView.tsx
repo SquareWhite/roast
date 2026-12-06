@@ -23,7 +23,9 @@ import type { LoadedPdf } from "../lib/pdf.ts";
 import { boundsToRect, containsPoint, fitScale, padRect, rectToPixels } from "../lib/rect.ts";
 import { layerText, offsetOf, rangeFor, textInRect } from "../lib/textLayer.ts";
 import { useLinger } from "../lib/linger.ts";
+import { toStage } from "../lib/stage.ts";
 import { CommentBox } from "./CommentBox.tsx";
+import { HudSlot } from "./hud/index.ts";
 import { NewThreadForm, SelectionButtons } from "./NewThread.tsx";
 import { AnchoredPopover } from "./ui/popover.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
@@ -598,7 +600,7 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
     const page = textDraft ? pageEl(textDraft.page) : null;
     if (!textDraft || !page || !onCut) return;
     const box = page.getBoundingClientRect();
-    onCut(textDraft.anchor, { top: box.top + window.scrollY + textDraft.y, left: box.left + window.scrollX + textDraft.x });
+    onCut(textDraft.anchor, toStage(box.left + textDraft.x, box.top + textDraft.y));
     setTextDraft(null);
     window.getSelection()?.removeAllRanges();
   };
@@ -638,9 +640,12 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
   const keep = { onPointerDown: (e: { stopPropagation(): void }) => e.stopPropagation(), onMouseUp: (e: { stopPropagation(): void }) => e.stopPropagation(), onClick: (e: { stopPropagation(): void }) => e.stopPropagation() };
 
   return (
-    <div ref={rootRef} className="min-w-0">
-      <div className={isFigure ? "relative z-20 mb-3 flex justify-center" : "sticky top-[64px] z-20 mb-4"}>
+    <div ref={rootRef} className={isFigure ? "min-w-0" : "mx-auto w-full max-w-[860px] min-w-0"}>
+      {/* The dock floats at the bottom of the stage; in a figure's dialog (HudInline) it sits above the figure. */}
+      <HudSlot at="bottom-center">
+        <div className={isFigure ? "relative z-20 mb-3 flex justify-center" : "contents"}>
         <Toolbar
+          tipSide={isFigure ? "bottom" : "top"}
           tool={tool}
           withText={isPdf}
           color={color}
@@ -656,14 +661,15 @@ export function PagedView({ loaded, threads, focusId, onFocus, locate, onCreate,
           }
           hint={isPdf ? "Select text to comment, or pick a tool (B, A, C, P) to mark an area" : "Pick a tool (B, A, C, P) and draw on the image"}
         />
-      </div>
+        </div>
+      </HudSlot>
       {!source || !layout ? (
         <div role="status">
           <span className="sr-only">Loading…</span>
           <Skeleton className="aspect-[612/792] w-full max-w-[640px] rounded-sm" />
         </div>
       ) : (
-      <div className={isFigure ? "flex justify-center" : "flex flex-col items-center gap-6 pb-8 lg:items-start"}>
+      <div className={isFigure ? "flex justify-center" : "flex flex-col items-center gap-6"}>
         {layout.pages.map((page) => (
           <PageView
             key={`${source.session}:${page.n}`}

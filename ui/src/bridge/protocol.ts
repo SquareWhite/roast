@@ -47,8 +47,15 @@ export interface PageAnchor {
 export type ToBridge =
   /** The threads (all of them: the bridge keeps the ones on its page), the focused one. */
   | { type: "threads"; threads: BridgeThread[]; focusId: string | null }
-  /** The tool: "text" selects text; the others draw a marked area. */
-  | { type: "tool"; tool: PageTool; color: string }
+  /**
+   * The tool: "text" selects text; the others draw a marked area.
+   * `interact`: the page behaves as on its own (no selections reported, no
+   * drawing, no thread clicks; a key the page used stays the page's).
+   * `hidden`: threads' highlights and marks aren't drawn (nor clickable).
+   */
+  | { type: "tool"; tool: PageTool; color: string; interact?: boolean; hidden?: boolean }
+  /** Back (-1) or forward (1) in the frame's own history. */
+  | { type: "go"; step: -1 | 1 }
   /** The comment box for the selection opened: keep it marked when the selection goes. */
   | { type: "hold-selection" }
   /** The comment on the selection or the marked area was sent or dropped. */
@@ -83,6 +90,8 @@ export type FromBridge =
   | { type: "open"; id: string; x: number; y: number }
   /** You dragged a mark of a thread's marked area: its new anchor; then again with its picture, when the page could take one. */
   | { type: "moved"; id: string; anchor: PageAnchor; picture?: string }
+  /** Whether the frame's own history has a page before and after this one (where the browser can tell: the Navigation API). */
+  | { type: "history"; back: boolean; forward: boolean }
   /** A key pressed in the page that may pick a tool (the tab decides). */
   | { type: "key"; key: string; code: string };
 
