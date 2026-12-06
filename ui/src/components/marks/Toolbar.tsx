@@ -81,9 +81,11 @@ interface Props {
   onUndo: () => void;
   /** What the picked tool does, in the bar's last slot. */
   hint?: string;
+  /** Hide the hint on a narrow screen (a bar that sticks to the top there). */
+  wideHint?: boolean;
 }
 
-export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint }: Props) {
+export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint, wideHint }: Props) {
   return (
     <div className="flex w-fit max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card/95 p-1 shadow-sm backdrop-blur" role="toolbar" aria-label="Marking tools">
       <ToggleGroup type="single" value={tool} onValueChange={(v) => v && onToolChange(v as PageTool)} aria-label="Tool">
@@ -132,7 +134,7 @@ export function Toolbar({ tool, withText, color, canUndo, onToolChange, onColorC
         </Button>
       </Tip>
 
-      {hint && <span className="max-w-[44ch] px-2 py-1 text-xs leading-snug text-muted-foreground">{hint}</span>}
+      {hint && <span className={`max-w-[44ch] px-2 py-1 text-xs leading-snug text-muted-foreground ${wideHint ? "hidden sm:inline" : ""}`}>{hint}</span>}
     </div>
   );
 }

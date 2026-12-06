@@ -50,7 +50,7 @@ export interface DiffSnapshot extends ResolvedDiff {
 export function languageFor(file: string): string | undefined {
   const type = fileTypeFor(file);
   if (type?.kind === "markdown") return "markdown";
-  return type?.kind === "code" ? type.language : undefined;
+  return type?.kind === "code" || type?.kind === "html" ? type.language : undefined;
 }
 
 /** Runs `gh` with arguments; resolves its output. The GitHub CLI's own auth and host config apply. */

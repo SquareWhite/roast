@@ -26,18 +26,29 @@ function lineLabel(anchor: Anchor): string {
   return anchor.startLine === anchor.endLine ? `line ${anchor.startLine}` : `lines ${anchor.startLine}-${anchor.endLine}`;
 }
 
-/** How to name places in the reviewed file: by line, (PDF and images) by page and marked area, or (diffs) by file, lines and side. */
+/**
+ * How to name places in the reviewed file: by line, (PDF and images) by page
+ * and marked area, (diffs) by file, lines and side, or (rendered web pages)
+ * by page and element.
+ */
 export interface Where {
   kind: FileKind;
   /** The reviewed file's folder as the agent sees it ("" for the current folder), with a trailing slash: pictures are relative to it. */
   dir: string;
+  /** HTML files: the file's own path on the frame server, and its name as shown; a comment on it says `page.html (rendered)`. */
+  page?: { path: string; name: string };
 }
 
-/** The `Where` for a reviewed file, by its path as shown to the agent. */
-export function whereFor(displayPath: string): Where {
+/**
+ * The `Where` for a reviewed file, by its path as shown to the agent. HTML
+ * files: `pagePath` is the file's own path on the frame server.
+ */
+export function whereFor(displayPath: string, pagePath?: string): Where {
   const kind = fileTypeFor(displayPath)?.kind ?? "markdown";
   const slash = Math.max(displayPath.lastIndexOf("/"), displayPath.lastIndexOf("\\"));
-  return { kind, dir: slash === -1 ? "" : displayPath.slice(0, slash + 1) };
+  const where: Where = { kind, dir: slash === -1 ? "" : displayPath.slice(0, slash + 1) };
+  if (kind === "html" && pagePath !== undefined) where.page = { path: pagePath, name: displayPath };
+  return where;
 }
 
 const TEXT_WHERE: Where = { kind: "markdown", dir: "" };
@@ -72,6 +83,28 @@ function diffPlace(anchor: Anchor, cut = false): string {
   return `${file}:${lines} (${anchor.side})${quoteSep(cut)}"${flatQuote(anchor.quote)}"`;
 }
 
+/** The page part of a web page place: `page.html (rendered)` for the reviewed HTML file, `/other.html (rendered)` for another page of it, `/settings` for an app. */
+function pageName(url: string, where: Where): string {
+  if (where.kind === "url") return url;
+  const bare = url.replace(/[?#].*$/s, "");
+  return where.page && bare === where.page.path ? `${where.page.name} (rendered)` : `${url} (rendered)`;
+}
+
+/**
+ * Rendered web pages: `page.html (rendered), main > p:nth-of-type(2): "quote"`,
+ * `/settings, form > button, cut: "Delete"`, `/settings, marked area on section.hero, text inside: "…"`.
+ */
+function domPlace(anchor: Anchor, where: Where, cut = false): string {
+  const dom = anchor.dom!;
+  const page = pageName(dom.url, where);
+  if (anchor.rect) {
+    const inside = flatQuote(anchor.quote);
+    const picture = anchor.picture ? ` (picture: ${where.dir}${anchor.picture})` : "";
+    return `${page}, marked area on ${dom.selector || "the page"}${picture}${inside ? `, text inside: "${inside}"` : ""}`;
+  }
+  return `${page}${dom.selector ? `, ${dom.selector}` : ""}${quoteSep(cut)}"${flatQuote(anchor.quote)}"`;
+}
+
 /**
  * `[c_7f3a] lines 42-43: "quote"`, `[c_7f3a] whole file` or `[c_7f3a] lost, was line 17: "quote"`.
  * PDF and images: `[c_7f3a] page 3: "quote"`, `[c_7f3a] page 3, marked area (picture: …)`,
@@ -81,6 +114,8 @@ function diffPlace(anchor: Anchor, cut = false): string {
  * `[c_7f3a] src/db.ts (whole file)`, and `changed, was …` or `lost, was …` before the place.
  * A cut (remove the passage) says so before its quote: `[c_7f3a] lines 12-14, cut: "quote"`,
  * `[c_7f3a] page 3, cut: "quote"`, `[c_7f3a] src/app.ts:12-14 (new), cut: "quote"`.
+ * Rendered web pages: `[c_7f3a] page.html (rendered), main > p: "quote"`, `[c_7f3a] /settings, form > button: "Save"`
+ * and `[c_7f3a] lost, was /settings, …` (see `domPlace`).
  */
 export function threadHeader(thread: Thread, notes: string[] = [], where: Where = TEXT_WHERE): string {
   const cut = thread.kind === "cut";
@@ -88,8 +123,10 @@ export function threadHeader(thread: Thread, notes: string[] = [], where: Where 
   if (where.kind === "diff") {
     const was = thread.lost ? "lost, was " : thread.changed ? "changed, was " : "";
     head = thread.anchor === null ? `[${thread.id}] whole review` : `[${thread.id}] ${was}${diffPlace(thread.anchor, cut)}`;
-  } else if (thread.anchor === null) head = `[${thread.id}] whole file`;
-  else if (thread.anchor.figure) {
+  } else if (thread.anchor === null) head = `[${thread.id}] ${where.kind === "url" ? "whole app" : "whole file"}`;
+  else if (thread.anchor.dom) {
+    head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${domPlace(thread.anchor, where, cut)}`;
+  } else if (thread.anchor.figure) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${figureLabel(thread.anchor, where)}`;
   } else if (thread.anchor.page !== undefined) {
     head = `[${thread.id}] ${thread.lost ? "lost, was " : ""}${pageLabel(thread.anchor, where, cut)}`;
@@ -130,14 +167,27 @@ function inDiffOrder(threads: Thread[]): Thread[] {
     .map((x) => x.thread);
 }
 
-/** Whole-file threads first, then by page (PDF and images), start line and a marked area's top; ties keep their order. */
+/**
+ * Whole-file threads first, then by page (PDF and images), start line and a
+ * marked area's top; then threads on a rendered web page, by page; ties keep their order.
+ */
 export function inFileOrder(threads: Thread[], where: Where = TEXT_WHERE): Thread[] {
   if (where.kind === "diff") return inDiffOrder(threads);
+  const group = (t: Thread) => (t.anchor === null ? 0 : t.anchor.dom ? 2 : 1);
   const key = (t: Thread): [number, number, number] =>
     t.anchor === null ? [0, 0, 0] : [t.anchor.page ?? 0, t.anchor.startLine, t.anchor.rect?.y ?? 0];
+  const url = (t: Thread) => t.anchor?.dom?.url ?? "";
   return threads
     .map((thread, index) => ({ thread, index, key: key(thread) }))
-    .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.key[2] - b.key[2] || a.index - b.index)
+    .sort(
+      (a, b) =>
+        group(a.thread) - group(b.thread) ||
+        (url(a.thread) < url(b.thread) ? -1 : url(a.thread) > url(b.thread) ? 1 : 0) ||
+        a.key[0] - b.key[0] ||
+        a.key[1] - b.key[1] ||
+        a.key[2] - b.key[2] ||
+        a.index - b.index,
+    )
     .map((x) => x.thread);
 }
 
@@ -165,14 +215,23 @@ export interface Subject {
   where: Where;
 }
 
-/** The subject for a reviewed file, by its path as shown to the agent. */
-export function fileSubject(displayPath: string): Subject {
-  return { name: displayPath, again: `roast ${shellArg(displayPath)}`, where: whereFor(displayPath) };
+/** The subject for a reviewed file, by its path as shown to the agent. HTML: `pagePath`, its path on the frame server. */
+export function fileSubject(displayPath: string, pagePath?: string): Subject {
+  return { name: displayPath, again: `roast ${shellArg(displayPath)}`, where: whereFor(displayPath, pagePath) };
 }
 
-/** The subject for a diff review. */
-export function diffSubject(name: string, again: string): Subject {
-  return { name, again, where: { kind: "diff", dir: "" } };
+/**
+ * The subject for a `roast url` review: named by the app's address
+ * (`localhost:3000`), run again with `again`. `dir`: the review's folder as
+ * the agent sees it, with a trailing slash (pictures are relative to it).
+ */
+export function urlSubject(name: string, again: string, dir = ""): Subject {
+  return { name, again, where: { kind: "url", dir } };
+}
+
+/** The subject for a diff review. `dir`: its review folder as the agent sees it (as for `urlSubject`). */
+export function diffSubject(name: string, again: string, dir = ""): Subject {
+  return { name, again, where: { kind: "diff", dir } };
 }
 
 const subjectOf = (s: string | Subject): Subject => (typeof s === "string" ? fileSubject(s) : s);
@@ -205,6 +264,10 @@ export function formatRound(state: ReviewState, closedRound: number, reviewed: s
         ? lost.length === 1
           ? "Lost: 1 open thread's file left the diff. Reply to say why, or ask."
           : `Lost: ${lost.length} open threads' files left the diff. Reply to each to say why, or ask.`
+        : where.kind === "url"
+        ? lost.length === 1
+          ? "Lost: 1 open thread's passage is gone from its page. Reply to say where it went, or ask."
+          : `Lost: ${lost.length} open threads' passages are gone from their pages. Reply to each to say where it went, or ask.`
         : lost.length === 1
         ? "Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask."
         : `Lost: ${lost.length} open threads' passages are gone from the file. Reply to each to say where it went, or ask.`,
@@ -213,7 +276,7 @@ export function formatRound(state: ReviewState, closedRound: number, reviewed: s
   }
 
   const again = `\`${subject.again}\``;
-  const edit = where.kind === "diff" ? "edit the code" : "edit the file";
+  const edit = where.kind === "diff" ? "edit the code" : where.kind === "url" ? "edit the app's code" : "edit the file";
   out.push(
     "",
     where.kind === "pdf" || where.kind === "image"
@@ -227,7 +290,7 @@ export function formatRound(state: ReviewState, closedRound: number, reviewed: s
 export function formatQuestion(thread: Thread, reviewed: string | Subject): string {
   const subject = subjectOf(reviewed);
   return [
-    `Question on ${subject.name}: answer now, don't edit the ${subject.where.kind === "diff" ? "code" : "file"}`,
+    `Question on ${subject.name}: answer now, don't edit the ${subject.where.kind === "diff" || subject.where.kind === "url" ? "code" : "file"}`,
     "",
     threadBlock(thread, [], subject.where),
     "",

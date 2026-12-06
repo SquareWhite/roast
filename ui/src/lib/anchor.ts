@@ -105,13 +105,13 @@ export interface ThreadPatch {
  * Re-attach anchored threads to a new version of the file. Returns a patch for
  * each thread whose anchor (lines or hint) or lost flag changed, and nothing
  * for the rest. A lost thread keeps its old anchor. Figure threads are left
- * to `reanchorFigures` (figures.ts).
+ * to `reanchorFigures` (figures.ts), and threads on a rendered web page to the page.
  */
 export function reanchor(model: DocModel, threads: readonly Thread[]): ThreadPatch[] {
   const patches: ThreadPatch[] = [];
   for (const thread of threads) {
     const anchor = thread.anchor;
-    if (!anchor || anchor.figure) continue; // figures re-attach by figure, not quote (figures.ts)
+    if (!anchor || anchor.figure || anchor.dom) continue; // figures re-attach by figure (figures.ts), web page threads in the page (WebView)
     const span = locate(model, anchor);
     if (!span) {
       if (!thread.lost) patches.push({ id: thread.id, lost: true });

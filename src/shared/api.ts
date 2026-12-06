@@ -42,7 +42,42 @@ export interface StateResponse {
   state: ReviewState;
   /** kind "diff" only: what's reviewed (e.g. "feature/login: changes since main") and the changed files. */
   diff?: { label: string; files: DiffFile[] };
+  /**
+   * kind "html" and "url": where the tab frames the rendered page. Unset when
+   * there's no frame server (a state cached before it, or it failed to start).
+   */
+  frame?: FrameInfo;
 }
+
+/**
+ * The frame server: a second 127.0.0.1 port, of this `roast` process, that
+ * serves the page the tab shows rendered in an iframe. A separate origin, so
+ * the page's scripts can't call roast's API. For an HTML file it serves the
+ * file's folder, or its repository; for `roast url` it is a reverse proxy to
+ * the app. It answers only when the Host header names it (127.0.0.1 or
+ * localhost, its port), has no `/api`, and adds one script to every HTML page
+ * it serves: the bridge (`FRAME_BRIDGE_PATH`), which talks to the tab over
+ * postMessage only, each side checking the other's origin.
+ *
+ * The port may change from one `roast` to the next: the tab reads it again
+ * from every new session's state.
+ */
+export interface FrameInfo {
+  /** e.g. "http://127.0.0.1:41234"; "http://localhost:41234" for an app given as localhost (it shares that app's cookies). */
+  origin: string;
+  /** Where the frame opens first: the HTML file's path on the frame server, or the path `roast url` was given. */
+  path: string;
+}
+
+/** Paths on the frame server under this prefix never reach a file or the app. The bridge lives there. */
+export const FRAME_RESERVED_PREFIX = "/__roast__/";
+export const FRAME_BRIDGE_PATH = "/__roast__/bridge.js";
+/**
+ * Set on every request the frame server forwards to an app. roast's own
+ * server refuses any request that carries it, so an app address that turns
+ * out to be a roast server can't reach roast's API through the proxy.
+ */
+export const FRAME_PROXY_HEADER = "x-roast-proxy";
 
 /** One file in a `roast diff` review. */
 export interface DiffFile {
@@ -75,6 +110,15 @@ export interface DiffSidesResponse {
 /** GET /api/file: the reviewed file's raw bytes, with its content type. For PDF and images. */
 
 /**
+ * Rendered web pages ("html", "url"): a thread made on the page has
+ * `anchor.dom`, startLine/endLine 0; a marked area may have a picture (the
+ * bridge's snapshot of the page, best effort). The tab re-attaches
+ * these itself, through the bridge, one page at a time: it PATCHes `lost`
+ * (and a new `anchor` when the quote moved to another element) for the
+ * threads on the page the frame shows. Threads on other pages stay as they were.
+ */
+
+/**
  * GET /api/asset?src=<src>: an image a markdown doc refers to (`![](src)` or
  * `<img src>`), resolved against the doc's folder. Only local image files
  * (png, jpg, jpeg, gif, webp, svg) inside the doc's folder or its repository
@@ -95,7 +139,7 @@ export interface CreateThreadRequest {
   /** Start a cut thread instead of a comment. Needs an anchor with text (not a whole-file or marked-area anchor). */
   cut?: boolean;
   /**
-   * PDF and images, region comments, and markdown figure comments: a PNG of the marked area as a
+   * PDF and images, region comments, markdown figure comments, and marked areas on web pages (`anchor.dom`): a PNG of the marked area as a
    * `data:image/png;base64,…` URL. The server saves it under `.roast/` and
    * sets `anchor.picture`. At most 2 MB.
    */

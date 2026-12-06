@@ -14,7 +14,8 @@
   "scripts": {
     "roast": "node src/cli/main.ts",
     "build": "npm run build:ui && npm run build:cli",
-    "build:ui": "vite build --config ui/vite.config.ts",
+    "build:ui": "vite build --config ui/vite.config.ts && npm run build:bridge",
+    "build:bridge": "esbuild ui/src/bridge/main.ts --bundle --format=iife --target=es2022 --minify --legal-comments=none --outfile=dist/ui/roast-bridge.js",
     "build:cli": "esbuild src/cli/main.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/cli.js --banner:js=\"#!/usr/bin/env node\"",
     "build:plugin": "npm run build && node scripts/build-plugin.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",

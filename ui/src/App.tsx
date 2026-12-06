@@ -14,7 +14,9 @@ import { pageTitle } from "./lib/pageTitle.ts";
 import { anchorFor, locate, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type PopoverPlace, type RectPick } from "./lib/popover.ts";
-import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, ownsSpans, viewClass } from "./components/FileView.tsx";
+import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, ownsSpans, showsPage, viewClass, type HtmlView } from "./components/FileView.tsx";
+import { ToggleGroup, ToggleGroupItem } from "./components/ui/toggle-group.tsx";
+import { pageSpans } from "./lib/web.ts";
 import type { Locate, Located } from "./components/PagedView.tsx";
 import { locateInDiff } from "./components/DiffView.tsx";
 import { CutNote, NewThreadForm, SelectionButtons } from "./components/NewThread.tsx";
@@ -76,8 +78,18 @@ export function App() {
   }, [title]);
   const docRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLElement>(null);
-  /** The PDF or image view's thread locator. */
+  /** Where the sticky bits at the top end: the header, and the bar under it (an HTML file's toggle, a web page's tools) while it's stuck there. */
+  const stickyBottom = () => {
+    const header = headerRef.current?.getBoundingClientRect().bottom ?? 0;
+    const bar = document.querySelector("[data-sticky-bar]")?.getBoundingClientRect();
+    return bar && bar.top <= header + 1 ? Math.max(header, bar.bottom) : header;
+  };
+  /** The PDF, image or web page view's thread locator. */
   const locateRef = useRef<Locate | null>(null);
+  /** The web page view's: shows a thread picked in the list (opening its page first when it's on another). */
+  const revealRef = useRef<((id: string) => boolean) | null>(null);
+  /** An HTML file: the page itself, or its source. */
+  const [htmlView, setHtmlView] = useState<HtmlView>("rendered");
   const wide = useMedia(WIDE_QUERY);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [sel, setSel] = useState<PendingSelection | null>(null);
@@ -89,15 +101,17 @@ export function App() {
   const [drawer, setDrawer] = useState(false);
   const offline = r.online === false;
   const threads = r.view?.state.threads ?? [];
-  const paged = r.loaded ? hasFileView(r.loaded.kind) : false;
+  const web = r.loaded ? showsPage(r.loaded.kind, htmlView) : false;
+  const paged = r.loaded ? hasFileView(r.loaded.kind) || web : false;
 
   // Where each anchored thread sits in this version of the file (null: lost).
   const spans = useMemo(() => {
     if (r.loaded && ownsSpans(r.loaded.kind)) return fileViewSpans(r.loaded.kind, threads, r.loaded.diff?.files);
-    const m = new Map<string, Span | null>();
-    if (!r.model) return m;
+    // Web pages: threads on the page sort by page; an HTML file's source threads by line, below.
+    const m = r.loaded?.kind === "url" || r.loaded?.kind === "html" ? pageSpans(threads) : new Map<string, Span | null>();
+    if (!r.model || r.loaded?.kind === "url") return m;
     for (const t of threads) {
-      if (!t.anchor) continue;
+      if (!t.anchor || t.anchor.dom) continue;
       if (isFigureAnchor(t.anchor)) {
         // A figure thread sits on its figure, not on text: its span only orders the list.
         const at = offsetAtLine(r.model.lines, t.anchor.startLine);
@@ -114,7 +128,7 @@ export function App() {
     if (!root || !model) return;
     const range = (s: Span) => spanToRange(model, root, s.start, s.end);
     const rangeOf = (t: Thread) => {
-      if (isFigureAnchor(t.anchor)) return null; // drawn on its figure (decorateFigures)
+      if (isFigureAnchor(t.anchor) || t.anchor?.dom) return null; // drawn on its figure (decorateFigures), or in the rendered page
       const s = spans.get(t.id);
       return s ? range(s) : null;
     };
@@ -167,6 +181,7 @@ export function App() {
   const located = (id: string): Located | null => {
     if (paged) return locateRef.current?.(id) ?? null;
     if (r.loaded?.kind === "diff") return locateInDiff(threads.find((t) => t.id === id) ?? null);
+    if (threads.some((t) => t.id === id && t.anchor?.dom)) return null; // on the rendered page, not in the source
     const figureThread = threads.find((t) => t.id === id && isFigureAnchor(t.anchor));
     if (figureThread) {
       if (figureThread.lost) return null;
@@ -181,9 +196,9 @@ export function App() {
     return rg ? { rects: Array.from(rg.getClientRects()), exact: true } : null;
   };
 
-  /** The part of the viewport a popover may use: under the sticky header, inside small gutters. */
+  /** The part of the viewport a popover may use: under the sticky header (and the HTML view toggle, once it sticks), inside small gutters. */
   const bounds = (): Box => ({
-    top: (headerRef.current?.getBoundingClientRect().bottom ?? 0) + 4,
+    top: stickyBottom() + 4,
     left: 8,
     right: document.documentElement.clientWidth - 8,
     bottom: window.innerHeight - 8,
@@ -199,7 +214,7 @@ export function App() {
     let bestLen = Infinity;
     for (const t of threads) {
       const s = spans.get(t.id);
-      if (!s || isFigureAnchor(t.anchor)) continue;
+      if (!s || isFigureAnchor(t.anchor) || t.anchor?.dom) continue;
       if (at >= s.start && at < s.end && s.end - s.start < bestLen) {
         best = t.id;
         bestLen = s.end - s.start;
@@ -234,6 +249,16 @@ export function App() {
   const pickFromList = (id: string | null) => {
     setFocusId(id);
     if (!id) return;
+    const onPage = threads.find((t) => t.id === id)?.anchor?.dom;
+    if (onPage && r.loaded?.kind === "html" && htmlView === "source") setHtmlView("rendered");
+    if (onPage && revealRef.current) {
+      // A web page: the page scrolls (or opens the thread's page first); narrow screens get the popover once it's there.
+      const placed = revealRef.current(id);
+      if (wide || !placed) return;
+      setDrawer(false);
+      setPop({ id, at: "first" });
+      return;
+    }
     if (wide) {
       reveal(id, true);
       return;
@@ -442,6 +467,7 @@ export function App() {
         offline={offline}
         heading={heading}
         onOpenFigure={markdown ? openFigureOf : undefined}
+        pagePath={r.loaded.frame?.path}
       />
     );
   // The popovers keep their last content while they animate out.
@@ -452,6 +478,19 @@ export function App() {
   // This tab's Submit finished the review: a moment's confirmation, then the
   // tab closes itself, or says you can close it. A new round brings the review back.
   const finishPhase = useFinishClose(r.outcome === "finished");
+
+  // The sticky header's height: an HTML file's Rendered/Source toggle sticks just under it.
+  const [headerH, setHeaderH] = useState(53);
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const measure = () => setHeaderH(Math.round(el.getBoundingClientRect().height));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [finishPhase]);
+
   if (finishPhase) return <FinishedScreen phase={finishPhase} file={r.loaded?.displayPath} />;
 
   return (
@@ -484,9 +523,18 @@ export function App() {
       {!r.loaded ? (
         <Placeholder waiting={r.online === false} />
       ) : (
-        <main className={`mx-auto grid ${mainWidth(r.loaded.kind)} gap-8 px-4 py-8 sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]`}>
+        <main className={`mx-auto grid ${mainWidth(r.loaded.kind)} gap-8 px-4 ${web ? "py-4" : "py-8"} sm:px-6 lg:grid-cols-[minmax(0,1fr)_360px]`}>
+          <div className="min-w-0">
+          {r.loaded.kind === "html" && !web && (
+            // The source: the toggle sticks under the header, however far down you are. (Rendered, it's in the page's sticky tool bar.)
+            <div className="sticky z-20 -mt-2 mb-1 bg-background/88 py-2 backdrop-blur-md" style={{ top: headerH }} data-sticky-bar>
+              <HtmlViewToggle view={htmlView} onChange={setHtmlView} />
+            </div>
+          )}
           {paged ? (
             <PagedFileView
+              stickyTop={headerH}
+              lead={r.loaded.kind === "html" ? <HtmlViewToggle view={htmlView} onChange={setHtmlView} /> : undefined}
               loaded={r.loaded}
               threads={threads}
               focusId={focusId}
@@ -496,6 +544,8 @@ export function App() {
               onCut={cutNow}
               onMoveMarks={r.moveMarks}
               offline={offline}
+              reveal={revealRef}
+              onPatches={r.patchPage}
             />
           ) : (
             <article
@@ -534,6 +584,7 @@ export function App() {
               )}
             </article>
           )}
+          </div>
           {wide && <aside className="sticky top-[72px] max-h-[calc(100vh-88px)] overflow-y-auto pr-1 pb-8 [scrollbar-width:thin]">{panel(pickFromList)}</aside>}
         </main>
       )}
@@ -586,6 +637,7 @@ export function App() {
               actions={actions}
               offline={offline}
               onClose={closePop}
+              pagePath={r.loaded?.frame?.path}
             />
           </div>
         </AnchoredPopover>
@@ -645,6 +697,20 @@ export function App() {
         </AnchoredPopover>
       )}
     </div>
+  );
+}
+
+/** An HTML file: the page as it renders (its scripts run), or its source, each with its own comments. */
+function HtmlViewToggle({ view, onChange }: { view: HtmlView; onChange: (v: HtmlView) => void }) {
+  return (
+    <ToggleGroup type="single" value={view} onValueChange={(v) => v && onChange(v as HtmlView)} aria-label="Show the page" className="w-fit rounded-lg border border-border bg-card p-1" data-html-view>
+      <ToggleGroupItem value="rendered" data-view="rendered" className="h-7 w-auto px-3 text-[13px]">
+        Rendered
+      </ToggleGroupItem>
+      <ToggleGroupItem value="source" data-view="source" className="h-7 w-auto px-3 text-[13px]">
+        Source
+      </ToggleGroupItem>
+    </ToggleGroup>
   );
 }
 

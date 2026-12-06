@@ -1,6 +1,9 @@
-// Pictures of marked areas (PDF and image reviews): the tab sends a PNG data
-// URL with a region comment; the server checks it really is a PNG and saves it
-// at `<dir>/.roast/<basename>.pictures/<threadId>.png`.
+// Pictures of marked areas (PDF and image reviews, markdown figures, web
+// pages): the tab sends a PNG data URL with a region comment; the server
+// checks it really is a PNG and saves it. A file's review keeps them at
+// `<dir>/.roast/<basename>.pictures/<threadId>.png`; a review with no file of
+// its own (`roast url`, `roast diff`) next to its state file:
+// `.roast/url/<host>-<port>.pictures/<threadId>.png`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -51,25 +54,49 @@ export function decodePicture(value: unknown): Buffer {
   return buf;
 }
 
-/** The picture's path relative to the reviewed file's folder, with forward slashes: `.roast/<basename>.pictures/<id>.png`. */
-export function pictureRelPath(absFile: string, threadId: string): string {
-  return `${STATE_DIR}/${path.basename(absFile)}.pictures/${threadId}.png`;
+/**
+ * Where a review keeps its pictures: `base`, the folder a picture's path is
+ * relative to (and the agent's output prints it from), and `dir`, the
+ * pictures folder in it (forward slashes).
+ */
+export interface PictureHome {
+  base: string;
+  dir: string;
 }
 
-/** Saves a thread's picture next to the review state. Returns its path relative to the reviewed file's folder. */
-export function savePicture(absFile: string, threadId: string, png: Buffer): string {
-  const rel = pictureRelPath(absFile, threadId);
-  const abs = path.join(path.dirname(absFile), ...rel.split("/"));
+/** A reviewed file's pictures: `.roast/<basename>.pictures/`, relative to the file's folder. */
+export function pictureHomeForFile(absFile: string): PictureHome {
+  return { base: path.dirname(absFile), dir: `${STATE_DIR}/${path.basename(absFile)}.pictures` };
+}
+
+/** A review with no file of its own (`roast url`, `roast diff`): `<name>.pictures/` next to its `<name>.json` state file, relative to that folder. */
+export function pictureHomeForState(statePath: string): PictureHome {
+  return { base: path.dirname(statePath), dir: `${path.basename(statePath, ".json")}.pictures` };
+}
+
+const homeOf = (h: string | PictureHome): PictureHome => (typeof h === "string" ? pictureHomeForFile(h) : h);
+
+/** The picture's path relative to the home's folder, with forward slashes: `.roast/<basename>.pictures/<id>.png` for a file. */
+export function pictureRelPath(home: string | PictureHome, threadId: string): string {
+  return `${homeOf(home).dir}/${threadId}.png`;
+}
+
+/** Saves a thread's picture next to the review state. Returns its path relative to the home's folder. A string is a reviewed file. */
+export function savePicture(home: string | PictureHome, threadId: string, png: Buffer): string {
+  const h = homeOf(home);
+  const rel = pictureRelPath(h, threadId);
+  const abs = path.join(h.base, ...rel.split("/"));
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, png);
   return rel;
 }
 
-/** Removes a saved picture, if it's one of this file's. Never throws. */
-export function removePicture(absFile: string, rel: string | undefined): void {
+/** Removes a saved picture, if it's one of this review's. Never throws. */
+export function removePicture(home: string | PictureHome, rel: string | undefined): void {
   if (!rel) return;
-  const dir = path.join(path.dirname(absFile), STATE_DIR, `${path.basename(absFile)}.pictures`);
-  const abs = path.resolve(path.dirname(absFile), rel);
+  const h = homeOf(home);
+  const dir = path.join(h.base, ...h.dir.split("/"));
+  const abs = path.resolve(h.base, rel);
   if (path.dirname(abs) !== dir) return;
   try {
     fs.rmSync(abs, { force: true });

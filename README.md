@@ -1,6 +1,6 @@
 # roast
 
-A review loop for agent-made files and code changes. Your agent runs `roast spec.md` (or `roast diff`), the file opens in your browser, you comment on passages, and the agent replies under each comment and edits the file, round after round, until you're done.
+A review loop for agent-made files, code changes and running apps. Your agent runs `roast spec.md` (or `roast diff`, or `roast url http://localhost:3000`), the file opens in your browser, you comment on passages, and the agent replies under each comment and edits the file, round after round, until you're done.
 
 Work in progress. See [PRD.md](PRD.md).
 
@@ -36,10 +36,15 @@ Ask the agent to write a doc, then say "roast it" (or "let me review spec.md"). 
 | --- | --- |
 | Markdown | Select a passage |
 | Code and plain text | Select text, or click and drag over line numbers |
+| HTML | The page as it renders, scripts and all: select text or mark an area. A **Source** toggle shows the code |
 | PDF | Select text, or hold Alt (⌥) and drag to mark an area |
 | Image | Draw a box, arrow, circle or pen line |
 
-For a marked area, roast saves a picture of it, and the agent opens the picture before it replies.
+For a marked area on a PDF or an image, roast saves a picture of it, and the agent opens the picture before it replies. On a web page the agent gets the element and the text inside the area, and a picture when the page could take one (best effort). See [docs/web-pages.md](docs/web-pages.md).
+
+### Running apps
+
+`roast url http://localhost:3000` reviews an app on your machine as you click through it: comment on any page, the agent edits the code, and threads re-attach page by page. Only local http addresses. See [docs/web-pages.md](docs/web-pages.md).
 
 ### Code review
 

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { createRoastServer } from "../src/server/server.ts";
-import { decodePicture, isPng, MAX_PICTURE_BYTES, pictureRelPath, savePicture } from "../src/store/picture.ts";
+import { decodePicture, isPng, MAX_PICTURE_BYTES, pictureHomeForFile, pictureHomeForState, pictureRelPath, removePicture, savePicture } from "../src/store/picture.ts";
 import { checkPictureMove, createThread, ReviewError, updateThread, validateAnchor } from "../src/store/review.ts";
 import { newState, statePathFor } from "../src/store/state.ts";
 import { makePng, pngDataUrl, readJsonFile, request, tempDir, writeFile } from "./helpers.ts";
@@ -49,6 +49,23 @@ test("savePicture writes .roast/<basename>.pictures/<id>.png next to the file", 
   const rel = savePicture(file, "c_1a2b", RED);
   assert.equal(rel, ".roast/report.pdf.pictures/c_1a2b.png");
   assert.deepEqual(fs.readFileSync(path.join(dir, rel)), RED);
+});
+
+test("a review with no file of its own (roast url, roast diff) keeps pictures next to its state file: <name>.pictures/, no nested .roast", (t) => {
+  const root = tempDir(t);
+  for (const [kind, name] of [["url", "localhost-3000"], ["diff", "feature-login"]] as const) {
+    const statePath = path.join(root, ".roast", kind, `${name}.json`);
+    const home = pictureHomeForState(statePath);
+    assert.deepEqual(home, { base: path.join(root, ".roast", kind), dir: `${name}.pictures` });
+    const rel = savePicture(home, "c_1a2b", RED);
+    assert.equal(rel, `${name}.pictures/c_1a2b.png`);
+    const abs = path.join(root, ".roast", kind, `${name}.pictures`, "c_1a2b.png");
+    assert.deepEqual(fs.readFileSync(abs), RED);
+    removePicture(home, "../../elsewhere.png"); // not one of its pictures: left alone (and nothing thrown)
+    removePicture(home, rel);
+    assert.equal(fs.existsSync(abs), false);
+  }
+  assert.deepEqual(pictureHomeForFile(path.join(root, "report.pdf")), { base: root, dir: ".roast/report.pdf.pictures" }, "a file's review: as before");
 });
 
 test("validateAnchor: page anchors need a page, lines 0 and a rect inside the page; picture never comes from the tab", () => {

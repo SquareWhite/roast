@@ -3,6 +3,8 @@
 //   roast <file.md> [--timeout <seconds>]       wait for the review, print what the agent should do
 //   roast diff [<base> | --uncommitted | --staged | <pr-url>] [--timeout <seconds>]
 //                                                review a set of changes instead of one file
+//   roast url <http://localhost:port[/path]> [--timeout <seconds>]
+//                                                review a running local app, through a proxy
 //   roast reply <thread-id> "<text>" [--resolve] [--file <path>]
 //
 // stdout carries only the final output for the agent; everything else goes to stderr.
@@ -24,10 +26,14 @@ import {
   emptyDiffMessage,
   parseDiffSpec,
 } from "../diff/target.ts";
-import { diffSubject, fileSubject, formatFinished, formatQuestion, formatRound, formatTimeout, type Subject } from "../output/format.ts";
+import { appAnswers, appName, appPlace, parseAppUrl, urlCommand, UrlArgError, urlStateDir, urlStateName, urlStatePath, urlTarget } from "./url.ts";
+import { diffSubject, fileSubject, urlSubject, formatFinished, formatQuestion, formatRound, formatTimeout, type Subject } from "../output/format.ts";
 import { requestJson } from "../server/client.ts";
 import type { AgentReplyRequest } from "../shared/api.ts";
 import { fileTypeFor } from "../shared/fileKinds.ts";
+import type { FrameInfo } from "../shared/api.ts";
+import { repoRootOf } from "../server/asset.ts";
+import { createFrameServer, frameRootFor, listenFrame, type FrameServer } from "../server/frame.ts";
 import type { ReviewState } from "../shared/types.ts";
 import { findRunningServer, listenForFile } from "../server/port.ts";
 import { createRoastServer, type DiffReviewOptions, type WakeReason } from "../server/server.ts";
@@ -45,12 +51,17 @@ const REPLY_USAGE = `roast reply <thread-id> "<text>" [--resolve] [--file <path>
 
 const DIFF_USAGE = "roast diff [<base> | --uncommitted | --staged | <pr-url>] [--timeout <seconds>]";
 
+const URL_USAGE = "roast url <http://localhost:<port>[/path]> [--timeout <seconds>]";
+
 const USAGE = `Usage:
   roast <file.md> [--timeout <seconds>]
       Open the file for review in the browser and wait for the user.
   ${DIFF_USAGE}
       Review a set of changes: everything since the default branch (or <base>),
       only what isn't committed, only what's staged, or a checked-out pull request.
+  ${URL_USAGE}
+      Review a running app on this machine (a dev server): the user comments on
+      its pages in the browser, through a local proxy.
   ${REPLY_USAGE}
       Reply to a thread. --resolve also resolves it: use it when you did what
       the comment asked; leave it off when you pushed back or asked a question.
@@ -181,7 +192,8 @@ async function review(argv: string[]): Promise<string> {
   const absPath = path.resolve(arg);
   const displayPath = displayPathFor(arg);
 
-  if (!fileTypeFor(absPath)) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, PDFs and images`);
+  const type = fileTypeFor(absPath);
+  if (!type) throw new CliError(`roast can't review ${displayPath}: it takes markdown, code and text files, HTML, PDFs and images`);
   let stat: fs.Stats;
   try {
     stat = fs.statSync(absPath);
@@ -202,7 +214,10 @@ async function review(argv: string[]): Promise<string> {
   }
   state.finished = false; // a new `roast` reopens a finished review
   state.file = path.basename(absPath);
-  return waitForReview({ key: absPath, displayPath, statePath, state, subject: fileSubject(displayPath), timeoutMs });
+  // HTML: the tab shows the page rendered, from the frame server (its folder, or its repository).
+  const page = type.kind === "html" ? frameRootFor(absPath, repoRootOf) : undefined;
+  const subject = fileSubject(displayPath, page?.path);
+  return waitForReview({ key: absPath, displayPath, statePath, state, subject, timeoutMs, frame: page && { root: page.root, path: page.path } });
 }
 
 function timeoutFrom(options: Map<string, string>): number {
@@ -242,7 +257,7 @@ async function reviewDiff(argv: string[]): Promise<string> {
     keepOutOfGit(diffStateDir(root));
 
     const diff: DiffReviewOptions = { label: diffLabel(state.diff), files: snapshot.files, readSides: (file) => readSides(snapshot, file) };
-    const subject = diffSubject(diffReviewName(state.diff), diffCommand(resolved.target));
+    const subject = diffSubject(diffReviewName(state.diff), diffCommand(resolved.target), shownDir(diffStateDir(root)));
     return await waitForReview({ key: statePath, displayPath: diff.label, statePath, state, subject, timeoutMs, diff });
   } catch (err) {
     if (err instanceof DiffArgError || err instanceof GitError) throw new CliError(err.message);
@@ -251,18 +266,73 @@ async function reviewDiff(argv: string[]): Promise<string> {
 }
 
 /**
- * A `.gitignore` of `*` in the diff reviews' folder, so review state never
+ * `roast url`: the app on this machine, framed through the frame server's
+ * proxy. One review per app (host and port), kept at the repository's root
+ * (or the current folder) under `.roast/url/`; threads remember their page.
+ */
+async function reviewUrl(argv: string[]): Promise<string> {
+  const { positionals, options } = parseArgs(argv, ["timeout"]);
+  if (positionals.length !== 1) throw new CliError(`usage: ${URL_USAGE}`);
+  let url: URL;
+  try {
+    url = parseAppUrl(positionals[0]!);
+  } catch (err) {
+    if (err instanceof UrlArgError) throw new CliError(err.message);
+    throw err;
+  }
+  const timeoutMs = timeoutFrom(options);
+  let root: string | null = null;
+  try {
+    root = await repoRoot(process.cwd());
+  } catch {
+    // not in a repository: the current folder
+  }
+  root ??= process.cwd();
+  const statePath = urlStatePath(root, url);
+  const name = urlStateName(url);
+  let state: ReviewState;
+  try {
+    state = readState(statePath) ?? newState(name);
+  } catch (err) {
+    if (err instanceof StateFileError) throw new CliError(err.message);
+    throw err;
+  }
+  state.finished = false;
+  state.file = name;
+  state.url = urlTarget(url);
+  keepOutOfGit(urlStateDir(root), "roast url");
+  if (!(await appAnswers(url))) process.stderr.write(`roast: nothing answers at ${appName(url)} yet; the page says so and retries until it does\n`);
+  const target = new URL(url.origin);
+  return waitForReview({
+    key: statePath,
+    displayPath: appPlace(url),
+    statePath,
+    state,
+    subject: urlSubject(appName(url), urlCommand(url), shownDir(urlStateDir(root))),
+    timeoutMs,
+    frame: { target, path: state.url.path },
+  });
+}
+
+/** A folder as the agent sees it: relative to where roast runs, with a trailing slash ("" for here). */
+function shownDir(dir: string): string {
+  const rel = path.relative(process.cwd(), dir).split(path.sep).join("/");
+  return rel ? `${rel}/` : "";
+}
+
+/**
+ * A `.gitignore` of `*` in the diff (or url) reviews' folder, so review state never
  * shows up in the next diff or gets committed with `git add -A`.
  */
-function keepOutOfGit(dir: string): void {
+function keepOutOfGit(dir: string, what = "roast diff"): void {
   const file = path.join(dir, ".gitignore");
   if (fs.existsSync(file)) return;
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(file, "# roast diff review state: keep it out of git\n*\n", "utf8");
+  fs.writeFileSync(file, `# ${what} review state: keep it out of git\n*\n`, "utf8");
 }
 
 interface ReviewRun {
-  /** What keys the port and `GET /api/health`: the reviewed file, or a diff review's state file. */
+  /** What keys the port and `GET /api/health`: the reviewed file, or a diff or url review's state file. */
   key: string;
   displayPath: string;
   statePath: string;
@@ -270,6 +340,44 @@ interface ReviewRun {
   subject: Subject;
   timeoutMs: number;
   diff?: DiffReviewOptions;
+  /** A rendered page: the frame server serves files under `root` (an HTML file), or proxies to `target` (`roast url`); the frame opens on `path`. */
+  frame?: { root: string; path: string } | { target: URL; path: string };
+}
+
+/** The bridge script the frame server adds to every page: built next to the tab (`npm run build:ui`). */
+function readBridge(): string {
+  const dir = resolveUiDir();
+  try {
+    if (dir) return fs.readFileSync(path.join(dir, "roast-bridge.js"), "utf8");
+  } catch {
+    // not built
+  }
+  return `console.warn("roast: the page bridge isn't built; run npm run build:ui");\n`;
+}
+
+/**
+ * Starts the frame server for a rendered page, before roast's own port: the
+ * tab's first state must already say where the page is. Its pages may be
+ * framed only by roast's tab, whose port `parents` reads once it's known.
+ */
+async function startFrame(run: ReviewRun, roastPort: () => number): Promise<{ frame: FrameServer; info: FrameInfo } | null> {
+  const spec = run.frame;
+  if (!spec) return null;
+  const bridge = readBridge();
+  const frame = createFrameServer({
+    parents: () => [`http://127.0.0.1:${roastPort()}`, `http://localhost:${roastPort()}`],
+    bridgeJs: () => bridge,
+    ...("root" in spec ? { root: spec.root } : { target: spec.target }),
+  });
+  let port: number;
+  try {
+    port = await listenFrame(frame, run.key);
+  } catch (err) {
+    throw new CliError((err as Error).message);
+  }
+  // An app given as localhost keeps that name: its cookies are on it.
+  const host = "target" in spec && spec.target.hostname === "localhost" ? "localhost" : "127.0.0.1";
+  return { frame, info: { origin: `http://${host}:${port}`, path: spec.path } };
 }
 
 /** Serves the tab and waits for Submit, @agent, a timeout or a signal; returns the agent's output. */
@@ -290,6 +398,8 @@ async function waitForReview(run: ReviewRun): Promise<string> {
   let waiting = true;
   let browserTimer: NodeJS.Timeout | undefined;
   let opening: Promise<void> | undefined;
+  let roastPort = 0;
+  const framed = await startFrame(run, () => roastPort);
   const app = createRoastServer({
     absPath: key,
     displayPath,
@@ -301,20 +411,27 @@ async function waitForReview(run: ReviewRun): Promise<string> {
       if (browserTimer) clearTimeout(browserTimer);
     },
     diff: run.diff,
+    url: run.state.url ? true : undefined,
+    frame: framed ? () => framed.info : undefined,
   });
 
   let listened;
   try {
     listened = await listenForFile(app.server, key);
   } catch (err) {
+    await framed?.frame.close();
     throw new CliError((err as Error).message);
   }
   if (listened.kind === "busy") {
+    await framed?.frame.close();
     throw new CliError(`a review of ${subject.name} is already waiting at http://127.0.0.1:${listened.port}/`, 2);
   }
+  roastPort = listened.port;
   saveState(statePath, state);
 
-  const url = `http://127.0.0.1:${listened.port}/`;
+  // A localhost app: the tab goes on localhost too, so the framed app is same-site and keeps its cookies.
+  const tabHost = framed?.info.origin.startsWith("http://localhost:") ? "localhost" : "127.0.0.1";
+  const url = `http://${tabHost}:${listened.port}/`;
   process.stderr.write(`roast: waiting for your review of ${subject.name} at ${url}\n`);
   const browserOn = process.env.ROAST_NO_BROWSER !== "1";
   if (browserOn) {
@@ -337,6 +454,7 @@ async function waitForReview(run: ReviewRun): Promise<string> {
   app.stopChanges();
   if (outcome.kind !== "timeout") await delay(FLUSH_MS); // let the tab's response go out first
   await app.close();
+  await framed?.frame.close();
   saveState(statePath, app.getState());
   await opening?.catch(() => {}); // so a tile it opened is on file before we look for it
   // Every finish ends here: a Submit from the tab, or one it queued while
@@ -363,6 +481,7 @@ async function waitForReview(run: ReviewRun): Promise<string> {
 /** The server key for a state file (see `ReviewRun.key`) and how to name its review. */
 function reviewOf(loaded: LoadedState): { key: string; shown: string } {
   if (loaded.state.diff) return { key: loaded.statePath, shown: diffReviewName(loaded.state.diff) };
+  if (loaded.state.url) return { key: loaded.statePath, shown: new URL(loaded.state.url.origin).host };
   const absPath = reviewedFileFor(loaded.statePath);
   return { key: absPath, shown: displayPathFor(absPath) };
 }
@@ -376,6 +495,17 @@ async function diffStateFiles(cwd: string): Promise<string[]> {
     return [];
   }
   return root ? stateFilesIn(diffStateDir(root)) : [];
+}
+
+/** `roast url` review state files at the repository's root (or in the current folder). */
+async function urlStateFiles(cwd: string): Promise<string[]> {
+  let root: string | null = null;
+  try {
+    root = await repoRoot(cwd);
+  } catch {
+    // not in a repository
+  }
+  return [...new Set([...(root ? stateFilesIn(urlStateDir(root)) : []), ...stateFilesIn(urlStateDir(cwd))])];
 }
 
 async function findByThreadId(threadId: string, file: string | undefined): Promise<LoadedState & { key: string; shown: string }> {
@@ -393,7 +523,7 @@ async function findByThreadId(threadId: string, file: string | undefined): Promi
     if (!state) throw new CliError(`no review found for ${displayPathFor(file)}; run \`roast ${file}\` first`);
     loaded = [{ statePath, state }];
   } else {
-    const paths = [...new Set([...findStateFiles(process.cwd()), ...(await diffStateFiles(process.cwd()))])];
+    const paths = [...new Set([...findStateFiles(process.cwd()), ...(await diffStateFiles(process.cwd())), ...(await urlStateFiles(process.cwd()))])];
     loaded = readStates(paths);
   }
 
@@ -461,7 +591,13 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     const output =
-      argv[0] === "reply" ? await reply(argv.slice(1)) : argv[0] === "diff" ? await reviewDiff(argv.slice(1)) : await review(argv);
+      argv[0] === "reply"
+        ? await reply(argv.slice(1))
+        : argv[0] === "diff"
+          ? await reviewDiff(argv.slice(1))
+          : argv[0] === "url"
+            ? await reviewUrl(argv.slice(1))
+            : await review(argv);
     await new Promise<void>((resolve) => process.stdout.write(output + "\n", () => resolve()));
     return 0;
   } catch (err) {

@@ -7,7 +7,7 @@ import { buildDocModel, type DocModel } from "./docModel.ts";
 type Source = Pick<StateResponse, "kind" | "language" | "text">;
 
 export function buildFileModel(s: Source): DocModel {
-  if (s.kind === "code") return buildCodeModel(s.text, s.language);
+  if (s.kind === "code" || s.kind === "html") return buildCodeModel(s.text, s.language);
   return buildDocModel(s.text);
 }
 

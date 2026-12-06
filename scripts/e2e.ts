@@ -7,7 +7,8 @@
 //   ROAST_E2E_ONLY=rendering,figures npm run e2e  only these markdown steps (images,
 //                                       raw HTML and mermaid; figure marking), or
 //                                       `cuts` (Cut in markdown, code, a diff, a PDF),
-//                                       `clear` (Clear resolved, wide and narrow)
+//                                       `clear` (Clear resolved, wide and narrow),
+//                                       `web` (an HTML file rendered; a `roast url` app)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
 // (runs `roast`, reads its stdout, runs `roast reply`, edits the file) and the
@@ -34,6 +35,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { FRAME_PROXY_HEADER } from "../src/shared/api.ts";
 import { isPng } from "../src/store/picture.ts";
 import { makePng } from "../test/helpers.ts";
 
@@ -653,6 +655,10 @@ async function main(): Promise<void> {
     if (only.includes("figures")) await markdownFigures();
     if (only.includes("cuts")) await cuts();
     if (only.includes("clear")) await clearResolvedThreads();
+    if (only.includes("web")) {
+      await webPage();
+      await liveApp();
+    }
     equal("no 4xx from the API", apiErrors, []);
     equal("no page exceptions", pageErrors, []);
     return;
@@ -1025,6 +1031,8 @@ ${NEXT_ROUND}`,
   await markdownTables();
   await markdownRendering();
   await markdownFigures();
+  await webPage();
+  await liveApp();
   await closesItself();
 
   step("13. Errors the user never sees");
@@ -2338,6 +2346,30 @@ async function pictureCentre(file: string): Promise<{ w: number; h: number; rgb:
   })`);
 }
 
+/** A saved picture's size, and how many of its pixels are dark (text) and how many the red mark's. */
+async function pictureInk(file: string): Promise<{ w: number; h: number; dark: number; red: number }> {
+  const b64 = fs.readFileSync(file).toString("base64");
+  return js(`new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let dark = 0, red = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] < 90 && d[i + 1] < 90 && d[i + 2] < 90) dark++;
+        if (d[i] > 200 && d[i + 1] < 110 && d[i + 2] < 110) red++;
+      }
+      resolve({ w: img.width, h: img.height, dark, red });
+    };
+    img.onerror = () => reject(new Error("not an image"));
+    img.src = "data:image/png;base64,${b64}";
+  })`);
+}
+
 /** Saves a screenshot of the page as it is scrolled now, when ROAST_E2E_SHOTS is set. */
 async function shotHere(name: string): Promise<void> {
   if (!SHOTS) return;
@@ -3058,6 +3090,558 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   await stop(run.child);
   await ended(run, "SIGTERM");
   reviewFile = "doc.md";
+}
+
+// ---------------------------------------------------------------- rendered web pages
+
+/** A JS expression evaluated inside the review frame (an isolated world: the page's DOM, not its globals). */
+async function frameJs<T = any>(expression: string): Promise<T> {
+  const tree = await cdp.send("Page.getFrameTree");
+  const child = (tree.frameTree.childFrames ?? []).find((f: { frame: { url: string } }) => !f.frame.url.startsWith("about:"))?.frame;
+  if (!child) throw new Error("no review frame");
+  const world = await cdp.send("Page.createIsolatedWorld", { frameId: child.id, worldName: "roast-e2e" });
+  const r = await cdp.send("Runtime.evaluate", { expression, contextId: world.executionContextId, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(`frame: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+  return r.result.value as T;
+}
+
+/** The frame's top-left corner in the tab. */
+const frameOrigin = () =>
+  js<{ x: number; y: number }>(`(() => { const r = document.querySelector("[data-review-frame]").getBoundingClientRect(); return { x: r.left, y: r.top }; })()`);
+
+/** Where a passage of the framed page is, in the frame's viewport: its first and last characters' middles. */
+const frameTextAt = (needle: string) =>
+  frameJs<{ x1: number; y1: number; x2: number; y2: number } | null>(
+    fn(
+      `(needle) => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        let text = "";
+        for (let n; (n = walker.nextNode()); ) { if (n.parentElement.closest("script,style")) continue; nodes.push({ n, s: text.length }); text += n.data; }
+        const at = text.indexOf(needle);
+        if (at === -1) return null;
+        const charRect = (o) => {
+          const hit = nodes.find(({ n, s }) => s <= o && o < s + n.data.length);
+          const r = document.createRange();
+          r.setStart(hit.n, o - hit.s);
+          r.setEnd(hit.n, o - hit.s + 1);
+          return r.getBoundingClientRect();
+        };
+        const a = charRect(at), b = charRect(at + needle.length - 1);
+        return { x1: a.left + 1, y1: a.top + a.height / 2, x2: b.right - 1, y2: b.top + b.height / 2 };
+      }`,
+      needle,
+    ),
+  );
+
+/** Selects a passage of the framed page by dragging the mouse across it. */
+async function selectInFrame(needle: string): Promise<void> {
+  const at = await waitFor(`"${needle}" in the page`, () => frameTextAt(needle));
+  const o = await frameOrigin();
+  const [x1, y1, x2, y2] = [o.x + at.x1, o.y + at.y1, o.x + at.x2, o.y + at.y2];
+  await mouse("mouseMoved", x1, y1, { button: "none" });
+  await mouse("mousePressed", x1, y1, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 5; i++) await mouse("mouseMoved", x1 + ((x2 - x1) * i) / 5, y1 + ((y2 - y1) * i) / 5, { buttons: 1 });
+  await mouse("mouseReleased", x2, y2, { clickCount: 1, buttons: 0 });
+  const got = await frameJs<string>(`String(getSelection())`);
+  equal(`drag selects "${needle}" in the page`, got.replace(/\s+/g, " ").trim(), needle);
+}
+
+/** Selects a passage in the page, comments on it, adds the draft. */
+async function commentInFrame(needle: string, text: string): Promise<void> {
+  await selectInFrame(needle);
+  await clickButton("Comment");
+  await type(text);
+  await clickButton("Add draft");
+}
+
+/** Drags across an element of the framed page, from one point to another given as fractions of its box. */
+async function dragInFrame(selector: string, from: [number, number], to: [number, number]): Promise<void> {
+  const box = await frameJs<{ x: number; y: number; w: number; h: number }>(
+    `(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`,
+  );
+  const o = await frameOrigin();
+  const [x1, y1] = [o.x + box.x + from[0] * box.w, o.y + box.y + from[1] * box.h];
+  const [x2, y2] = [o.x + box.x + to[0] * box.w, o.y + box.y + to[1] * box.h];
+  await mouse("mouseMoved", x1, y1, { button: "none" });
+  await mouse("mousePressed", x1, y1, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 6; i++) await mouse("mouseMoved", x1 + ((x2 - x1) * i) / 6, y1 + ((y2 - y1) * i) / 6, { buttons: 1 });
+  await mouse("mouseReleased", x2, y2, { clickCount: 1, buttons: 0 });
+}
+
+/** The page the frame shows, as the tab's path box says it (after the bridge is up). */
+const framePath = () => js<string>(`document.querySelector("[data-frame-path]")?.textContent.trim() ?? ""`);
+
+/** Ranges the page paints in a highlight layer (the bridge's CSS highlights), as text. */
+const frameLayer = (name: string) =>
+  frameJs<string[]>(`[...(CSS.highlights.get(${JSON.stringify(name)}) ?? [])].map((r) => r.toString().replace(/\\s+/g, " ").trim()).sort()`);
+
+interface WebThread {
+  id: string;
+  lost: boolean;
+  state: string;
+  anchor: { quote: string; startLine: number; dom?: { url: string; selector: string }; rect?: Record<string, number> } | null;
+  messages: { author: string; text: string }[];
+}
+
+const PAGE = (v2: boolean) => `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lantern walk</title>
+<style>body { font: 18px/1.6 system-ui, sans-serif; margin: 32px; } #map { padding: 24px; border: 1px solid #ccc; margin-top: 24px; }</style>
+</head>
+<body>
+<h1>Lantern walk</h1>
+${v2 ? `<p id="note">A new note above: the route is final.</p>` : `<p id="intro">Static intro about the canal path.</p>`}
+<p id="out">Waiting for the script.</p>
+<div id="map"><p>Map of the route goes here.</p></div>
+<script>setTimeout(() => { document.getElementById("out").textContent = "Rendered by script: lanterns lit at dusk"; }, 150);</script>
+</body>
+</html>
+`;
+
+/**
+ * An HTML file shown rendered: its script runs (in a frame on another
+ * origin), a passage it wrote and a static one get comments, an area gets
+ * marked; the source view is the code view. Submit, then the agent's edit
+ * removes one passage: on the next run the frame reloads, the others
+ * re-attach and that one is lost.
+ */
+async function webPage(): Promise<void> {
+  step("15. An HTML file, rendered: its script runs, comments on its text and an area, Source, re-attach after an edit");
+  const file = "page.html";
+  reviewFile = file;
+  fs.writeFileSync(path.join(workDir, file), PAGE(false));
+  let run = await startRoast([], file);
+  const threadsOf = (): WebThread[] => JSON.parse(fs.readFileSync(path.join(workDir, ".roast", `${file}.json`), "utf8")).threads;
+  const errorsBefore = apiErrors.length;
+  await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
+  await waitFor("the page in its frame, bridge up", async () => (await framePath()) === "/page.html");
+  // The tab first shows the last file it had (a markdown doc), which asks for its images; this review has none.
+  apiErrors.splice(errorsBefore, apiErrors.length - errorsBefore, ...apiErrors.slice(errorsBefore).filter((e) => !e.includes("/api/asset?")));
+  const frameSrc = await js<string>(`document.querySelector("[data-review-frame]").src`);
+  check("the frame is on another origin than the tab", new URL(frameSrc).origin !== `http://127.0.0.1:${reviewPort}` && new URL(frameSrc).hostname === "127.0.0.1", frameSrc);
+  equal("the frame is sandboxed", await js<string>(`document.querySelector("[data-review-frame]").getAttribute("sandbox")`), "allow-scripts allow-same-origin allow-forms allow-popups allow-modals");
+  const api = await frameJs<number>(`fetch("/api/state").then((r) => r.status)`);
+  equal("the frame's origin has no roast API", api, 404);
+  await sleep(200);
+  for (let i = apiErrors.length - 1; i >= 0; i--) if (apiErrors[i]!.includes(new URL(frameSrc).origin)) apiErrors.splice(i, 1); // that 404 was the point
+  await waitFor("the page's script ran", async () => !!(await frameTextAt("lanterns lit at dusk")));
+
+  await commentInFrame("lanterns lit at dusk", "Say what time dusk is.");
+  await waitFor("the first thread stored", async () => threadsOf().length === 1 && (await queuedCount()) === 0);
+  const dusk = threadsOf()[0]!;
+  equal("its anchor: the page, the element, the quote", [dusk.anchor?.dom?.url, dusk.anchor?.dom?.selector, dusk.anchor?.quote, dusk.anchor?.startLine], ["/page.html", "#out", "lanterns lit at dusk", 0]);
+  await waitFor("its highlight in the page", async () => (await frameLayer("roast-focus")).includes("lanterns lit at dusk") || (await frameLayer("roast-thread")).includes("lanterns lit at dusk"));
+  equal("the card names the place", (await cards()).find((c) => c.text.includes("Say what time"))?.lines, "rendered · #out");
+
+  await commentInFrame("Static intro", "Drop this line.");
+  await waitFor("the second thread stored", async () => threadsOf().length === 2 && (await queuedCount()) === 0);
+
+  // An area: B (typed in the page, the bridge passes it on) picks the box; draw over the map.
+  await pressKey("b", "KeyB");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
+  await dragInFrame("#map", [0.05, 0.1], [0.6, 0.9]);
+  await waitText("the marked area's comment box", "Marked area");
+  await type("Make the map bigger.");
+  // The page takes a picture of the area (the tab can't: another origin).
+  await waitFor("the area's picture from the page", () => js<boolean>(`!!document.querySelector("[data-area-picture]")`));
+  await clickButton("Add draft");
+  await waitFor("the area stored", async () => threadsOf().length === 3 && (await queuedCount()) === 0);
+  const area = threadsOf()[2]!;
+  check("the area's anchor: its element, a rect on it", area.anchor?.dom?.selector === "#map" && typeof area.anchor?.rect?.x === "number" && area.anchor.quote.includes("Map of the route"), area.anchor);
+  const areaPicture = (area.anchor as { picture?: string } | null)?.picture;
+  equal("its picture, saved next to the review", areaPicture, `.roast/${file}.pictures/${area.id}.png`);
+  const pictureFile = path.join(workDir, areaPicture ?? "none");
+  check("the picture is a PNG", fs.existsSync(pictureFile) && isPng(fs.readFileSync(pictureFile)));
+  const ink = await pictureInk(pictureFile);
+  if (SHOTS && fs.existsSync(pictureFile)) fs.copyFileSync(pictureFile, path.join(SHOTS, "web-area-picture.png"));
+  check("it shows the page: the area's text (dark pixels) and the red mark", ink.dark > 40 && ink.red > 40 && ink.w > 100, ink);
+  await clickLabelled("Select text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+  await shotHere("web-1-rendered");
+
+  // Source: the code view of the same file.
+  await js(`window.scrollTo(0, 0)`);
+  await clickLabelled("Source", '[data-html-view] [data-view="source"]');
+  await waitFor("the source view", async () => (await bodyText()).includes('<p id="out">'));
+  await clickLabelled("Rendered", '[data-html-view] [data-view="rendered"]');
+  await waitFor("the page again", async () => (await framePath()) === "/page.html");
+
+  // The toggle sticks under the header however far down the tab is scrolled, wide and phone-width.
+  // (The test makes the view tall: a long page source, or a short window.)
+  const scrollDown = `(() => { const v = document.querySelector("[data-web-view]") ?? document.querySelector("main > .min-w-0"); const s = document.createElement("div"); s.dataset.e2eSpacer = ""; s.style.height = "3000px"; v.append(s); window.scrollTo(0, 1500); })()`;
+  const toggleAt = (view: string) =>
+    js<{ scrolled: number; top: number; header: number; onTop: boolean; x: number; y: number }>(
+      `(() => { const head = document.querySelector("header").getBoundingClientRect(); const b = document.querySelector('[data-html-view] [data-view="${view}"]').getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: scrollY, top: b.top, header: head.bottom, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
+    );
+  const stuck = (t: Awaited<ReturnType<typeof toggleAt>>) => t.scrolled > 500 && t.top >= t.header - 1 && t.top < t.header + 40 && t.onTop;
+  for (const [w, h] of [[1400, 1000], [390, 800]] as const) {
+    await setViewport(w, h);
+    await js(scrollDown);
+    await sleep(150);
+    const source = await toggleAt("source");
+    check(`${w}px, rendered: scrolled down, the Rendered/Source toggle stays under the header, on top`, stuck(source), source);
+    await shotHere(`web-toggle-${w}`);
+    await clickAt(source.x, source.y);
+    await waitFor(`${w}px: Source from the stuck toggle`, async () => (await bodyText()).includes('<p id="out">'));
+    await js(scrollDown);
+    await sleep(150);
+    const rendered = await toggleAt("rendered");
+    check(`${w}px, source: scrolled down, the toggle stays under the header, on top`, stuck(rendered), rendered);
+    await clickAt(rendered.x, rendered.y);
+    await waitFor(`${w}px: the page again`, async () => (await framePath()) === "/page.html");
+    await js(`document.querySelectorAll("[data-e2e-spacer]").forEach((s) => s.remove()); window.scrollTo(0, 0)`);
+  }
+  await setViewport(1400, 1000);
+
+  await clickButton("Submit");
+  const out = await ended(run, "Submit of the HTML page");
+  const [intro] = threadsOf().filter((t) => t.anchor?.quote === "Static intro");
+  sameText(
+    "HTML round output",
+    out.stdout,
+    `Review of page.html: round 1 submitted, 3 open threads
+
+[${dusk.id}] page.html (rendered), #out: "lanterns lit at dusk"
+  you: Say what time dusk is.
+
+[${intro!.id}] page.html (rendered), #intro: "Static intro"
+  you: Drop this line.
+
+[${area.id}] page.html (rendered), marked area on #map (picture: .roast/page.html.pictures/${area.id}.png), text inside: "Map of the route goes here."
+  you: Make the map bigger.
+
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast page.html\` again.`,
+  );
+
+  // The agent drops the intro and adds a note above; the frame reloads, threads re-attach.
+  roastReply(intro!.id, "Dropped it.", true, file);
+  fs.writeFileSync(path.join(workDir, file), PAGE(true));
+  run = await startRoast([], file);
+  await waitFor("the edited page in the frame", async () => !!(await frameTextAt("A new note above")));
+  await waitFor("the gone passage marked lost, the others found", () => {
+    const ts = threadsOf();
+    return ts.find((t) => t.id === intro!.id)?.lost === true && ts.find((t) => t.id === dusk.id)?.lost === false && ts.find((t) => t.id === area.id)?.lost === false;
+  }, 15000);
+  await waitFor("the found passage painted again", async () => [...(await frameLayer("roast-thread")), ...(await frameLayer("roast-focus"))].includes("lanterns lit at dusk"));
+  check("the lost thread is listed as lost, with its quote", !!(await cards()).find((c) => c.quote?.includes("Static intro") && c.lost));
+  await shotHere("web-2-reattached");
+
+  await scrollPanels(threadsOf);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  reviewFile = "doc.md";
+}
+
+/** Another page of the HTML file's site: a scrolling panel with another inside it. */
+const PANEL_PAGE = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Panels</title>
+<style>
+body { font: 16px/24px system-ui, sans-serif; margin: 24px; }
+#outer { height: 320px; overflow: auto; border: 1px solid #999; }
+#inner { height: 220px; overflow: auto; border: 1px solid #666; margin: 0 24px; }
+#inner p { margin: 0; padding: 0 8px; }
+</style></head>
+<body>
+<h1>Panels</h1>
+<div id="outer">
+  <div style="height: 80px">Top of the outer panel</div>
+  <div id="inner">${Array.from({ length: 40 }, (_, i) => `<p>Row ${i + 1} of the stops along the canal</p>`).join("")}</div>
+  <div style="height: 600px">Below the inner panel</div>
+</div>
+</body>
+</html>
+`;
+
+/** The overlay's orange outline of marked areas, in the frame's viewport pixels (null: none drawn). */
+const outlineBox = () =>
+  frameJs<{ x0: number; y0: number; x1: number; y1: number } | null>(`(() => {
+    const c = document.querySelector("roast-overlay")?.shadowRoot?.querySelector("canvas");
+    if (!c || !c.width) return null;
+    const k = c.width / innerWidth;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      const i = (y * c.width + x) * 4;
+      if (d[i + 3] > 100 && Math.abs(d[i] - 217) < 30 && Math.abs(d[i + 1] - 119) < 30 && d[i + 2] < 60) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    }
+    return x1 < 0 ? null : { x0: x0 / k, y0: y0 / k, x1: x1 / k, y1: y1 / k };
+  })()`);
+
+/** Waits for the outline to settle (a repaint is a frame away) and returns it. */
+async function outlineNow(): Promise<{ x0: number; y0: number; x1: number; y1: number } | null> {
+  let last = "";
+  for (let i = 0; i < 20; i++) {
+    await sleep(80);
+    const b = await outlineBox();
+    const key = JSON.stringify(b);
+    if (key === last) return b;
+    last = key;
+  }
+  return JSON.parse(last);
+}
+
+/**
+ * Marks inside a page's own scrolling panels: an area marked in a panel (in
+ * a panel) that's scrolled; the marks follow when either panel scrolls, are
+ * cut to what the panels show, and follow a panel that resizes.
+ */
+async function scrollPanels(threadsOf: () => WebThread[]): Promise<void> {
+  fs.writeFileSync(path.join(workDir, "panel.html"), PANEL_PAGE);
+  const origin = new URL(await js<string>(`document.querySelector("[data-review-frame]").src`)).origin;
+  await js(`document.querySelector("[data-review-frame]").src = ${JSON.stringify(`${origin}/panel.html`)}`);
+  await waitFor("the panels page in the frame", async () => (await framePath()) === "/panel.html");
+  await frameJs(`document.getElementById("inner").scrollTop = 120`);
+  const before = threadsOf().length;
+  await pressKey("b", "KeyB");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
+  await dragInFrame("#inner", [0.2, 0.25], [0.7, 0.55]);
+  await waitText("the marked area's comment box", "Marked area");
+  await type("Which stops are these?");
+  await clickButton("Add draft");
+  await waitFor("the panel area stored", async () => threadsOf().length === before + 1 && (await queuedCount()) === 0);
+  const panelArea = threadsOf().at(-1)!;
+  const hint = (panelArea.anchor as { hint?: { scroll?: { x: number; y: number } } } | null)?.hint;
+  check("the area sits on the scrolled panel, with its scroll offset", panelArea.anchor?.dom?.selector === "#inner" && hint?.scroll?.y === 120, panelArea.anchor);
+  await clickLabelled("Select text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+
+  const a = await outlineNow();
+  check("the area's outline is drawn", !!a, a);
+  await frameJs(`document.getElementById("inner").scrollTop = 160`);
+  const b = await outlineNow();
+  check("the inner panel scrolls 40px: the outline goes up 40px with its rows", !!a && !!b && Math.abs(b.y0 - (a.y0 - 40)) <= 2 && Math.abs(b.x0 - a.x0) <= 1, { a, b });
+  await frameJs(`document.getElementById("outer").scrollTop = 30`);
+  const c = await outlineNow();
+  check("the outer panel scrolls 30px: up 30px more", !!b && !!c && Math.abs(c.y0 - (b.y0 - 30)) <= 2, { b, c });
+  const inner = () => frameJs<{ top: number; bottom: number }>(`(() => { const p = document.getElementById("inner"); const r = p.getBoundingClientRect(); return { top: r.top + p.clientTop, bottom: r.top + p.clientTop + p.clientHeight }; })()`);
+  await frameJs(`document.getElementById("inner").scrollTop = 0`);
+  const d = await outlineNow();
+  const box = await inner();
+  check("scrolled back to the top, the area is partly below the panel: cut at its edge", !!d && d.y1 <= box.bottom + 2 && d.y0 > box.top, { d, box });
+  await frameJs(`document.getElementById("inner").style.height = "190px"`);
+  const e = await outlineNow();
+  const smaller = await inner();
+  check("the panel gets shorter: the marks are cut at its new edge", !!e && e.y1 <= smaller.bottom + 2 && e.y0 < smaller.bottom && smaller.bottom < box.bottom - 20, { e, smaller });
+  await frameJs(`document.getElementById("inner").scrollTop = 1000`);
+  equal("scrolled past it, nothing of the area shows", await outlineNow(), null);
+
+  // Drag a mark (in the text tool: a press on a mark's line grabs it): it moves, and so does the stored area.
+  await frameJs(`(() => { const p = document.getElementById("inner"); p.style.height = ""; p.scrollTop = 120; document.getElementById("outer").scrollTop = 0; })()`);
+  const start = await outlineNow();
+  const rect0 = panelArea.anchor!.rect!;
+  const ib = await frameJs<{ x: number; y: number; w: number; h: number }>(`(() => { const r = document.getElementById("inner").getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+  const o = await frameOrigin();
+  // The box mark's left side, half way down.
+  const [x1, y1] = [o.x + ib.x + 0.2 * ib.w, o.y + ib.y + 0.4 * ib.h];
+  await mouse("mouseMoved", x1 + 6, y1, { button: "none" });
+  await mouse("mouseMoved", x1, y1, { button: "none" });
+  check("over a draft's mark: a move cursor", await frameJs<boolean>(`(() => { const h = document.querySelector("roast-overlay"); return h.style.pointerEvents === "auto" && h.shadowRoot.querySelector("canvas").style.cursor === "move"; })()`));
+  const pictureOf = path.join(workDir, ".roast", "page.html.pictures", `${panelArea.id}.png`);
+  const pictureBefore = fs.existsSync(pictureOf) ? fs.statSync(pictureOf).mtimeMs : 0;
+  await mouse("mousePressed", x1, y1, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 6; i++) await mouse("mouseMoved", x1 + (40 * i) / 6, y1 + (30 * i) / 6, { buttons: 1 });
+  await mouse("mouseReleased", x1 + 40, y1 + 30, { clickCount: 1, buttons: 0 });
+  await waitFor("the moved area stored", async () => (await queuedCount()) === 0 && threadsOf().find((t) => t.id === panelArea.id)?.anchor?.rect?.x !== rect0.x);
+  const moved = threadsOf().find((t) => t.id === panelArea.id)!;
+  const r1 = moved.anchor!.rect!;
+  check("its rect moved 40px right and 30px down", Math.abs((r1.x - rect0.x) * ib.w - 40) < 3 && Math.abs((r1.y - rect0.y) * ib.h - 30) < 3, { rect0, r1, ib });
+  check("…still on the panel, still a draft", moved.anchor?.dom?.selector === "#inner" && moved.messages.length === 1, moved.anchor);
+  const end = await outlineNow();
+  check("the outline moved with it", !!start && !!end && Math.abs(end.x0 - start.x0 - 40) <= 2 && Math.abs(end.y0 - start.y0 - 30) <= 2, { start, end });
+  equal("no thread popover opened by the drag", await js<boolean>(`!!document.querySelector("[data-thread-popover]")`), false);
+  await waitFor("a new picture of the moved area", () => fs.existsSync(pictureOf) && fs.statSync(pictureOf).mtimeMs > pictureBefore && isPng(fs.readFileSync(pictureOf)));
+  if (SHOTS) fs.copyFileSync(pictureOf, path.join(SHOTS, "web-panel-picture.png"));
+  equal("…named in its anchor", (threadsOf().find((t) => t.id === panelArea.id)?.anchor as { picture?: string } | null)?.picture, `.roast/page.html.pictures/${panelArea.id}.png`);
+}
+
+/**
+ * A tiny single-page app: two routes, client-side links (history.pushState).
+ * `home` is the home page's text. It also names itself by absolute address on
+ * its `port`: a link in its HTML, and a link and a fetch its script builds
+ * (the proxy can't see those, the bridge must catch them).
+ */
+const APP_PAGE = (home: string, port: number) => `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Lantern app</title>
+<style>body { font: 18px/1.6 system-ui, sans-serif; margin: 32px; } nav a { margin-right: 16px; }</style></head>
+<body>
+<nav><a href="/" data-link id="home-link">Home</a><a href="/about" data-link id="about-link">About</a><a href="http://127.0.0.1:${port}/about" id="static-abs">About (absolute)</a><a id="abs-link">About (built)</a><button id="abs-fetch">Ping</button> <span id="fetch-out"></span></nav>
+<main id="view"></main>
+<script>
+const self = "http://" + "127.0.0.1" + ":" + ${port};
+document.getElementById("abs-link").href = self + "/about";
+document.getElementById("abs-fetch").addEventListener("click", () => {
+  fetch(self + "/api/ping").then((r) => r.text()).then((t) => { document.getElementById("fetch-out").textContent = t; }, (e) => { document.getElementById("fetch-out").textContent = "failed: " + e; });
+});
+</script>
+<script>
+const pages = {
+  "/": "<h1>Home</h1><p id='home'>Home: ${home}</p>",
+  "/about": "<h1>About</h1><p id='about'>About: volunteers meet at the tram stop</p>",
+};
+const render = () => { document.getElementById("view").innerHTML = pages[location.pathname] ?? "<p>Not found</p>"; };
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-link]");
+  if (!a) return;
+  e.preventDefault();
+  history.pushState(null, "", a.getAttribute("href"));
+  render();
+});
+addEventListener("popstate", render);
+render();
+</script>
+</body>
+</html>
+`;
+
+/** Clicks an element of the framed page with the mouse. */
+async function clickInFrame(selector: string): Promise<void> {
+  const box = await waitFor(`${selector} in the page`, () =>
+    frameJs<{ x: number; y: number } | null>(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`),
+  );
+  const o = await frameOrigin();
+  await clickAt(o.x + box.x, o.y + box.y);
+}
+
+/**
+ * `roast url`: a local app with client-side navigation, through the proxy.
+ * Comments on two pages, Submit, the agent's edit; on the next run the frame
+ * reloads on the page it was on, a thread picked in the list opens its page,
+ * and the one whose text is gone is lost there. The app goes down: the
+ * frame says so and comes back by itself.
+ */
+async function liveApp(): Promise<void> {
+  step("16. roast url: a local app through the proxy; comments on two pages, re-run, threads re-attach per page; the app goes down and back");
+  const appPort = await freePort();
+  let home = "the lantern map";
+  const sockets = new Set<net.Socket>();
+  const startApp = () => {
+    const srv = http.createServer((req, res) => {
+      if (req.url === "/api/ping") {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end(req.headers[FRAME_PROXY_HEADER] ? "pong via the proxy" : "pong");
+        return;
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "x-frame-options": "DENY", "content-security-policy": "frame-ancestors 'none'" });
+      res.end(APP_PAGE(home, appPort));
+    });
+    srv.on("connection", (s) => {
+      sockets.add(s);
+      s.on("close", () => sockets.delete(s));
+    });
+    return new Promise<http.Server>((resolve) => srv.listen(appPort, "127.0.0.1", () => resolve(srv)));
+  };
+  const stopApp = (srv: http.Server) =>
+    new Promise<void>((resolve) => {
+      for (const s of sockets) s.destroy();
+      srv.close(() => resolve());
+    });
+  let app = await startApp();
+  cleanups.push(() => stopApp(app));
+
+  const name = `localhost:${appPort}`;
+  const target = `http://localhost:${appPort}`;
+  const statePath = path.join(workDir, ".roast", "url", `localhost-${appPort}.json`);
+  const threadsOf = (): WebThread[] => (fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")).threads : []);
+  let run = await startRoast([`${target}/`], "url");
+  check("the review folder keeps out of git", fs.readFileSync(path.join(workDir, ".roast", "url", ".gitignore"), "utf8").includes("*"));
+  await cdp.send("Page.navigate", { url: `http://localhost:${reviewPort}/` });
+  await waitFor("the app in its frame, bridge up", async () => (await framePath()) === `${name}/`);
+  equal("the tab's title is the app", await js<string>(`document.title`), name);
+  const frameSrc = await js<string>(`document.querySelector("[data-review-frame]").src`);
+  check("the frame is the proxy, on localhost (the app's cookies), not the app itself", new URL(frameSrc).hostname === "localhost" && new URL(frameSrc).port !== String(appPort), frameSrc);
+
+  // The app's own absolute addresses stay inside the proxy: in its HTML (the proxy), and built by its script (the bridge).
+  const proxyOrigin = new URL(frameSrc).origin;
+  equal("an absolute link in the app's HTML points at the proxy", await frameJs<string>(`document.getElementById("static-abs").href`), `${proxyOrigin}/about`);
+  await clickInFrame("#abs-fetch");
+  await waitFor("a fetch of the app's absolute address answered", async () => (await frameJs<string>(`document.getElementById("fetch-out").textContent`)) !== "");
+  equal("it went through the proxy", await frameJs<string>(`document.getElementById("fetch-out").textContent`), "pong via the proxy");
+  await clickInFrame("#abs-link");
+  await waitFor("a link the script built to the app's absolute address opens /about", async () => (await framePath()) === `${name}/about`);
+  equal("…inside the proxy", await frameJs<string>(`location.origin`), proxyOrigin);
+  await clickInFrame("#home-link");
+  await waitFor("back home", async () => (await framePath()) === `${name}/`);
+
+  await commentInFrame("the lantern map", "Which map?");
+  await waitFor("the home thread stored", async () => threadsOf().length === 1 && (await queuedCount()) === 0);
+  await clickInFrame("#about-link");
+  await waitFor("client-side navigation to /about", async () => (await framePath()) === `${name}/about`);
+  await commentInFrame("volunteers meet at the tram stop", "Which tram stop?");
+  await waitFor("the about thread stored", async () => threadsOf().length === 2 && (await queuedCount()) === 0);
+  const [homeT, aboutT] = threadsOf();
+  equal("each thread remembers its page", [homeT!.anchor?.dom?.url, aboutT!.anchor?.dom?.url], ["/", "/about"]);
+  equal("cards name their page", (await cards()).map((c) => c.lines).sort(), ["/ · #home", "/about · #about"]);
+  await shotHere("web-3-app");
+
+  await clickButton("Submit");
+  const out = await ended(run, "Submit of the app review");
+  sameText(
+    "roast url round output",
+    out.stdout,
+    `Review of ${name}: round 1 submitted, 2 open threads
+
+[${homeT!.id}] /, #home: "the lantern map"
+  you: Which map?
+
+[${aboutT!.id}] /about, #about: "volunteers meet at the tram stop"
+  you: Which tram stop?
+
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the app's code, then run \`roast url ${target}\` again.`,
+  );
+  roastReply(aboutT!.id, "The one on Canal Street.", false, name);
+
+  // The agent's edit drops the home page's text; the frame reloads on /about.
+  home = "the canal route";
+  run = await startRoast([`${target}/`], "url");
+  await waitFor("the reply in the tab", async () => ((await cardFor("volunteers"))?.text ?? "").includes("Canal Street"));
+  await waitFor("the frame back on /about", async () => (await framePath()) === `${name}/about`);
+  await waitFor("the about thread painted", async () => [...(await frameLayer("roast-thread")), ...(await frameLayer("roast-focus"))].includes("volunteers meet at the tram stop"));
+  await sleep(2000);
+  equal("the home thread, on another page, is left alone", threadsOf().find((t) => t.id === homeT!.id)?.lost, false);
+
+  // Picking the home thread in the list opens its page; its text is gone there: lost.
+  await clickAt(...(await waitFor("the home card", () => js<[number, number] | null>(`(() => { const q = [...document.querySelectorAll('article[id^="thread-"] blockquote')].find((b) => b.textContent.includes("the lantern map")); if (!q) return null; q.scrollIntoView({ block: "center" }); const r = q.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`))));
+  await waitFor("the frame on /", async () => (await framePath()) === `${name}/`);
+  await waitFor("the home thread lost", () => threadsOf().find((t) => t.id === homeT!.id)?.lost === true, 15000);
+  await waitFor("listed as lost, with its quote", async () => !!(await cards()).find((c) => c.quote?.includes("the lantern map") && c.lost));
+  equal("the about thread still found", threadsOf().find((t) => t.id === aboutT!.id)?.lost, false);
+
+  // A marked area on the app: its picture goes next to the review's state file.
+  const before = threadsOf().length;
+  await pressKey("b", "KeyB");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
+  await dragInFrame("#view", [0.02, 0.05], [0.5, 0.9]);
+  await waitText("the marked area's comment box", "Marked area");
+  await type("Bigger heading.");
+  await waitFor("the area's picture from the app's page", () => js<boolean>(`!!document.querySelector("[data-area-picture]")`));
+  await clickButton("Add draft");
+  await waitFor("the app's area stored", async () => threadsOf().length === before + 1 && (await queuedCount()) === 0);
+  const appArea = threadsOf().at(-1)!;
+  const appPicture = (appArea.anchor as { picture?: string } | null)?.picture;
+  equal("its picture, relative to the review's folder", appPicture, `localhost-${appPort}.pictures/${appArea.id}.png`);
+  const appPictureFile = path.join(workDir, ".roast", "url", `localhost-${appPort}.pictures`, `${appArea.id}.png`);
+  check("saved in .roast/url/<host>-<port>.pictures/, a PNG", fs.existsSync(appPictureFile) && isPng(fs.readFileSync(appPictureFile)));
+  check("no .roast inside .roast/url", !fs.existsSync(path.join(workDir, ".roast", "url", ".roast")));
+  await clickLabelled("Select text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
+
+  // The app goes down: the frame says so, then comes back by itself.
+  await stopApp(app);
+  await clickLabelled("Reload the page");
+  await waitFor("the can't-reach page", async () => (await frameJs<string>(`document.body?.innerText ?? ""`).catch(() => "")).includes(`Can't reach ${name}, retrying`));
+  app = await startApp();
+  await waitFor("the app back in the frame", async () => !!(await frameTextAt("the canal route").catch(() => null)), 10000);
+  await stop(run.child);
+  await ended(run, "SIGTERM");
+  await stopApp(app);
 }
 
 // ---------------------------------------------------------------- a tab a script opened closes itself

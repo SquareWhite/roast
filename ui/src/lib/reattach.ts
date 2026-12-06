@@ -11,6 +11,7 @@ import { reanchorPages } from "./pages.ts";
 
 export async function reattach(s: StateResponse, textModel: () => DocModel): Promise<ThreadPatch[]> {
   if (s.kind === "diff") return []; // the server re-attaches diff threads; it refuses anchor, lost and changed from the tab
+  if (s.kind === "url") return []; // an app's threads re-attach in the page, through the bridge (WebView)
   if (s.kind === "image") return reanchorPages([""], s.state.threads);
   if (s.kind === "pdf") {
     if (!s.state.threads.some((t) => t.anchor)) return [];

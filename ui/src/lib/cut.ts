@@ -49,7 +49,7 @@ export function emptyLayers<R>(): Record<LayerName, R[]> {
  * Sorts each thread's range (`rangeOf`; null: not drawn) into its layer, and
  * the passage you're commenting on into the pending one.
  */
-export function buildLayers<R>(threads: readonly Thread[], rangeOf: (t: Thread) => R | null, focusId: string | null, pending?: R | null): Record<LayerName, R[]> {
+export function buildLayers<R, T extends Pick<Thread, "id" | "kind" | "state"> = Thread>(threads: readonly T[], rangeOf: (t: T) => R | null, focusId: string | null, pending?: R | null): Record<LayerName, R[]> {
   const layers = emptyLayers<R>();
   for (const t of threads) {
     const r = rangeOf(t);

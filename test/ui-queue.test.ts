@@ -4,6 +4,7 @@ import type { ReviewState, Thread } from "../src/shared/types.ts";
 import { canSubmit } from "../src/shared/api.ts";
 import {
   applyOps,
+  describeOp,
   endsWait,
   enqueue,
   flushQueue,
@@ -318,4 +319,21 @@ test("a queued marked-area comment keeps its picture through an edit, a retarget
   );
   assert.equal(sent.length, 1);
   assert.equal(sent[0]!.kind === "create" && sent[0]!.picture, picture);
+});
+
+test("a web page's queued marked area: a moved mark changes the queued comment, with or without a new picture", () => {
+  const dom = { url: "/", selector: "#map" };
+  const anchor = { quote: "Map", startLine: 0, endLine: 0, dom, rect: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 } };
+  const old = "data:image/png;base64,AAAA";
+  let ops: Op[] = enqueue([], { kind: "create", opId: "o1", threadId: "tmp_c1", messageId: "tmp_m1", anchor, text: "Bigger", at: AT, picture: old });
+  const moved = { ...anchor, dom: { url: "/", selector: "#legend" }, quote: "Legend" };
+  ops = enqueue(ops, { kind: "update", opId: "o2", threadId: "tmp_c1", body: { anchor: moved } });
+  assert.equal(ops.length, 1);
+  assert.ok(ops[0]!.kind === "create" && ops[0]!.anchor === moved && ops[0]!.picture === undefined, "the old picture is of the old place: it goes");
+  ops = enqueue(ops, { kind: "update", opId: "o3", threadId: "tmp_c1", body: { anchor, picture: "data:image/png;base64,BBBB" } });
+  assert.ok(ops[0]!.kind === "create" && ops[0]!.anchor === anchor && ops[0]!.picture === "data:image/png;base64,BBBB");
+  // Sent already: the move goes as its own update, and says what it is.
+  const later = enqueue([], { kind: "update", opId: "o4", threadId: "c_0001", body: { anchor: moved } });
+  assert.equal(later.length, 1);
+  assert.equal(describeOp(later[0]!), "Move a mark");
 });

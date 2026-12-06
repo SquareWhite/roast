@@ -39,10 +39,16 @@ export function enqueue(ops: readonly Op[], op: Op): Op[] {
     return ops.filter((o) => o !== origin);
   }
   // Marks moved on a comment still in the queue: the comment goes out with them.
-  if (op.kind === "update" && op.body.picture && op.body.anchor && isTempId(op.threadId)) {
+  // (A web page's marked area may have no picture: the page couldn't take one.)
+  if (op.kind === "update" && op.body.anchor && (op.body.picture || op.body.anchor.dom) && isTempId(op.threadId)) {
     const origin = ops.find((o) => o.kind === "create" && o.threadId === op.threadId);
     if (!origin) return [...ops];
-    return ops.map((o) => (o === origin ? { ...o, anchor: op.body.anchor!, picture: op.body.picture! } : o));
+    const picture = op.body.picture;
+    return ops.map((o) => {
+      if (o !== origin || o.kind !== "create") return o;
+      const { picture: _old, ...rest } = o;
+      return picture ? { ...rest, anchor: op.body.anchor!, picture } : { ...rest, anchor: op.body.anchor! };
+    });
   }
   return [...ops, op];
 }
@@ -55,7 +61,7 @@ export function enqueue(ops: readonly Op[], op: Op): Op[] {
 export function retargetQueued(model: DocModel, ops: readonly Op[]): Op[] {
   let changed = false;
   const next = ops.map((o) => {
-    if (o.kind !== "create" || !o.anchor || o.anchor.figure) return o; // a figure's lines come from the figure
+    if (o.kind !== "create" || !o.anchor || o.anchor.figure || o.anchor.dom) return o; // a figure's lines come from the figure; a page's threads have none
     const span = locate(model, o.anchor);
     if (!span) return o;
     const anchor: Anchor = { quote: o.anchor.quote, ...linesOf(model, span), hint: { v: 1, start: span.start, end: span.end } satisfies Hint };
@@ -191,7 +197,7 @@ export function describeOp(op: Op): string {
     case "update":
       if (op.body.state === "resolved") return "Resolve a thread";
       if (op.body.state === "open") return "Reopen a thread";
-      if (op.body.picture) return "Move a mark";
+      if (op.body.picture || (op.body.anchor?.dom && op.body.anchor.rect)) return "Move a mark";
       return "Re-attach a thread";
     case "edit":
       return mentionsAgent(op.text) ? `Ask the agent: “${clip(op.text)}”` : `Edit a draft: “${clip(op.text)}”`;

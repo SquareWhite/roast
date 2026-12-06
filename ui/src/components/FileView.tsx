@@ -1,13 +1,16 @@
 // The reviewed file, drawn by kind. Written for roast. Text kinds (markdown,
 // code) render from their source model (lib/fileModel.ts); PDFs and images
 // render as pages (PagedView, loaded on demand); a `roast diff` review renders
-// its files' patches (DiffView) in the text view's place.
+// its files' patches (DiffView) in the text view's place. A rendered web page
+// (an HTML file shown rendered, a `roast url` app) runs in a frame (WebView);
+// an HTML file's source is a code view.
 
-import { lazy, Suspense, type MutableRefObject } from "react";
+import { lazy, Suspense, type MutableRefObject, type ReactNode } from "react";
 import type { DiffFile, StateResponse } from "../../../src/shared/api.ts";
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import type { Span } from "../lib/anchor.ts";
+import type { PagePatch } from "../lib/web.ts";
 import { diffSpans } from "../lib/diffModel.ts";
 import type { DocModel } from "../lib/docModel.ts";
 import { CodeView } from "./CodeView.tsx";
@@ -18,6 +21,7 @@ import { PageSkeleton } from "./PageSkeleton.tsx";
 
 // Loaded on demand: a markdown or code review never downloads the page view (or pdf.js, which it loads in turn).
 const PagedView = lazy(() => import("./PagedView.tsx").then((m) => ({ default: m.PagedView })));
+const WebView = lazy(() => import("./WebView.tsx").then((m) => ({ default: m.WebView })));
 
 const loading = <PageSkeleton />;
 
@@ -40,6 +44,7 @@ export interface TextFileViewProps {
 export function TextFileView({ kind, path, model, pending, onLines, diffView }: TextFileViewProps) {
   switch (kind) {
     case "code":
+    case "html":
       return <CodeView model={model} marked={pending} onLines={onLines} />;
     case "diff":
       return diffView ? <DiffView {...diffView} pending={pending} onLines={onLines} /> : null;
@@ -51,7 +56,7 @@ export function TextFileView({ kind, path, model, pending, onLines, diffView }: 
 /** Classes for the element that holds a text view. */
 export function viewClass(kind: FileKind | undefined): string {
   if (kind === "diff") return "min-w-0";
-  return kind === "code" ? "doc doc-code min-w-0" : "doc min-w-0";
+  return kind === "code" || kind === "html" ? "doc doc-code min-w-0" : "doc min-w-0";
 }
 
 /** The page's width: a diff uses more of a wide screen (its file list sits on the left). */
@@ -64,6 +69,14 @@ export function mainWidth(kind: FileKind | undefined): string {
 /** True when this kind renders as pages (PagedFileView), not as text. */
 export function hasFileView(kind: FileKind): boolean {
   return kind === "pdf" || kind === "image";
+}
+
+/** How an HTML file shows: the page itself (its scripts run), or its source. */
+export type HtmlView = "rendered" | "source";
+
+/** True when the review shows a live web page (PagedFileView's WebView): an app, or an HTML file shown rendered. */
+export function showsPage(kind: FileKind, htmlView: HtmlView): boolean {
+  return kind === "url" || (kind === "html" && htmlView === "rendered");
 }
 
 /** True when `fileViewSpans` places this kind's threads (not the text model's quote search). */
@@ -104,10 +117,39 @@ export interface PagedFileViewProps {
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
+  /** Web pages: filled with what shows a thread picked in the list (see WebView). */
+  reveal?: MutableRefObject<((id: string) => boolean) | null>;
+  /** Web pages: what the page's re-attach found, to record. */
+  onPatches?: (patches: PagePatch[]) => void;
+  /** Web pages: what goes first in the tool bar (an HTML file's Rendered/Source toggle). */
+  lead?: ReactNode;
+  /** Web pages: the tool bar sticks this far from the top (under the tab's header). */
+  stickyTop?: number;
 }
 
 export function PagedFileView(props: PagedFileViewProps) {
   switch (props.loaded.kind) {
+    case "html":
+    case "url":
+      return (
+        <Suspense fallback={loading}>
+          <WebView
+            loaded={props.loaded}
+            threads={props.threads}
+            focusId={props.focusId}
+            onFocus={props.onFocus}
+            locate={props.locate}
+            reveal={props.reveal}
+            onCreate={(a, text, picture) => props.onCreate(a, text, picture)}
+            onCut={props.onCut}
+            onMoveMarks={props.onMoveMarks}
+            onPatches={props.onPatches ?? (() => {})}
+            offline={props.offline}
+            lead={props.lead}
+            stickyTop={props.stickyTop}
+          />
+        </Suspense>
+      );
     case "pdf":
     case "image":
       return (

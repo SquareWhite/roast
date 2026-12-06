@@ -15,6 +15,7 @@ import { isCut } from "../lib/cut.ts";
 import { EXIT_MS, useLinger } from "../lib/linger.ts";
 import { diffWhere, groupByFile } from "../lib/diffModel.ts";
 import { figureWhere, isFigureAnchor } from "../lib/figures.ts";
+import { pageWhere } from "../lib/web.ts";
 import { pageLabel } from "../lib/pages.ts";
 import { CommentBox } from "./CommentBox.tsx";
 import { ShowCurrentCode } from "./DiffView.tsx";
@@ -58,6 +59,8 @@ interface Props {
   heading?: boolean;
   /** Markdown: opens a figure thread's figure, enlarged. */
   onOpenFigure?: (id: string) => void;
+  /** An HTML file: its own path on the frame server (a thread on it says "rendered"). */
+  pagePath?: string;
 }
 
 /** The agent owes this thread a reply: your last message went out and nothing came back yet. */
@@ -88,8 +91,9 @@ function MessageText({ text }: { text: string }) {
   );
 }
 
-function whereLabel(anchor: Anchor, kind: FileKind | undefined, lost = false): string {
+function whereLabel(anchor: Anchor, kind: FileKind | undefined, lost = false, pagePath?: string): string {
   if (kind === "diff") return diffWhere(anchor, lost); // a lost or changed card isn't under its file's heading
+  if (anchor.dom) return pageWhere(anchor, kind, pagePath);
   if (isFigureAnchor(anchor)) return figureWhere(anchor);
   return anchor.page !== undefined ? pageLabel(anchor, kind) : lineLabel(anchor);
 }
@@ -285,9 +289,11 @@ export interface ThreadCardProps {
   onOpenFigure?: (id: string) => void;
   /** Cleared: fades out before it goes. */
   leaving?: boolean;
+  /** An HTML file: its own path on the frame server (a thread on it says "rendered"). */
+  pagePath?: string;
 }
 
-export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure, leaving = false }: ThreadCardProps) {
+export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, offline, variant = "panel", onClose, onOpenFigure, leaving = false, pagePath }: ThreadCardProps) {
   const [open, setOpen] = useState(false);
   const [replying, setReplying] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -321,12 +327,12 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
       >
         {t.anchor.quote || (t.anchor.rect ? <span className="not-italic">Marked area</span> : kind === "diff" ? <span className="not-italic">Whole file</span> : "")}
       </blockquote>
-      <div className="mt-1 pl-2.5 text-[11px] text-muted-foreground tabular-nums">{lost ? `was ${whereLabel(t.anchor, kind, true)}` : whereLabel(t.anchor, kind)}</div>
+      <div className="mt-1 pl-2.5 text-[11px] text-muted-foreground tabular-nums">{lost ? `was ${whereLabel(t.anchor, kind, true, pagePath)}` : whereLabel(t.anchor, kind, false, pagePath)}</div>
       {kind === "diff" && t.changed && !t.lost && <ShowCurrentCode anchor={t.anchor} onPick={() => onFocus(t.id)} />}
     </div>
   ) : (
     <div className="flex min-h-6 flex-1 items-center gap-1.5 text-[12.5px] font-medium text-soft-foreground">
-      <FileText className="size-3.5" /> {kind === "diff" ? "Whole review" : "Whole file"}
+      <FileText className="size-3.5" /> {kind === "diff" ? "Whole review" : kind === "url" ? "Whole app" : "Whole file"}
     </div>
   );
 
@@ -456,7 +462,7 @@ function SectionHeading({ icon, tone, children }: { icon: ReactNode; tone: "agen
   return <h3 className={cn("flex items-center gap-1.5 px-0.5 text-xs font-semibold [&_svg]:size-3", tone === "agent" ? "text-agent" : "text-muted-foreground")}>{icon}{children}</h3>;
 }
 
-export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline, heading = true, onOpenFigure }: Props) {
+export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, actions, offline, heading = true, onOpenFigure, pagePath }: Props) {
   const [writing, setWriting] = useState(false);
   /** Threads just cleared: they fade out, then go. */
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
@@ -478,9 +484,9 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
   // Diffs: a thread whose lines the agent rewrote is "changed", listed apart from lost ones.
   const changed = threads.filter((t) => t.anchor !== null && t.changed && !t.lost && !spans.get(t.id));
   const lost = threads.filter((t) => t.anchor !== null && !spans.get(t.id) && !changed.includes(t));
-  const wholeLabel = kind === "diff" ? "whole review" : "whole file";
+  const wholeLabel = kind === "diff" ? "whole review" : kind === "url" ? "whole app" : "whole file";
   const card = (t: Thread) => (
-    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} onOpenFigure={onOpenFigure} leaving={leaving.has(t.id)} />
+    <ThreadCard key={t.id} kind={kind} t={t} span={spans.get(t.id)} pending={pending} focused={focusId === t.id} onFocus={onFocus} actions={actions} offline={offline} onOpenFigure={onOpenFigure} leaving={leaving.has(t.id)} pagePath={pagePath} />
   );
 
   return (
@@ -501,7 +507,7 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
       {writing ? (
         <div className="roast-arrive rounded-lg border border-border bg-card p-3 shadow-xs">
           <div className="mb-2 flex items-center gap-1.5 text-[12.5px] font-medium text-soft-foreground">
-            <FileText className="size-3.5" /> {kind === "diff" ? "Whole review" : "Whole file"}
+            <FileText className="size-3.5" /> {kind === "diff" ? "Whole review" : kind === "url" ? "Whole app" : "Whole file"}
           </div>
           <CommentBox
             mode="comment"
@@ -532,7 +538,9 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
                 ? "Select text, or mark an area, to comment on it."
                 : kind === "diff"
                   ? "Click or drag line numbers, or select code, to comment on lines. Comment on file covers a whole file."
-                  : "Select any passage in the file to comment on it."}
+                  : kind === "url" || kind === "html"
+                    ? "Select text on the page, or mark an area, to comment on it."
+                    : "Select any passage in the file to comment on it."}
           </p>
         </div>
       )}
@@ -561,7 +569,7 @@ export function ThreadsPanel({ kind, threads, spans, pending, focusId, onFocus, 
       {lost.length > 0 && (
         <section className="space-y-3 pt-2">
           <SectionHeading icon={<Unlink />} tone="muted">
-            {kind === "diff" ? "Lost · file no longer in the diff" : "Lost · passage no longer in the file"}
+            {kind === "diff" ? "Lost · file no longer in the diff" : kind === "url" ? "Lost · passage no longer on its page" : "Lost · passage no longer in the file"}
           </SectionHeading>
           {lost.map(card)}
         </section>

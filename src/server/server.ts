@@ -5,16 +5,18 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
-import type {
-  ClearResolvedResponse,
-  DiffFile,
-  DiffSidesResponse,
-  HealthResponse,
-  StateResponse,
-  SubmitResponse,
-  ThreadResponse,
+import {
+  FRAME_PROXY_HEADER,
+  type ClearResolvedResponse,
+  type DiffFile,
+  type DiffSidesResponse,
+  type FrameInfo,
+  type HealthResponse,
+  type StateResponse,
+  type SubmitResponse,
+  type ThreadResponse,
 } from "../shared/api.ts";
-import { fileTypeFor, isTextKind } from "../shared/fileKinds.ts";
+import { fileTypeFor, isTextKind, isWebKind, type FileType } from "../shared/fileKinds.ts";
 import type { ReviewState, Thread } from "../shared/types.ts";
 import {
   addAgentReply,
@@ -29,7 +31,7 @@ import {
   updateThread,
   validateDiffAnchor,
 } from "../store/review.ts";
-import { decodePicture, removePicture, savePicture } from "../store/picture.ts";
+import { decodePicture, pictureHomeForFile, pictureHomeForState, removePicture, savePicture } from "../store/picture.ts";
 import { saveState } from "../store/state.ts";
 import { ASSET_CSP, MAX_ASSET_BYTES, resolveAsset } from "./asset.ts";
 import { PROBE_HEADER } from "./port.ts";
@@ -69,6 +71,13 @@ export interface RoastServerOptions {
   onTabHealth?: () => void;
   /** Set for a `roast diff` review. */
   diff?: DiffReviewOptions;
+  /**
+   * Set for a `roast url` review: there's no file, the kind is "url", and
+   * `absPath` is the state file's path (it keys the port and `GET /api/health`).
+   */
+  url?: true;
+  /** HTML files and `roast url`: where the tab frames the page (`StateResponse.frame`). */
+  frame?: () => FrameInfo | null;
 }
 
 export interface RoastServer {
@@ -134,9 +143,22 @@ function field(body: unknown, key: string): unknown {
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>)[key] : undefined;
 }
 
+/**
+ * Web page anchors (`anchor.dom`) go only on HTML files and `roast url`
+ * reviews; a `roast url` review takes nothing else (it has no lines).
+ */
+function checkDomAnchor(kind: FileType["kind"], anchor: unknown): void {
+  if (anchor === null || anchor === undefined) return;
+  const dom = field(anchor, "dom") !== undefined;
+  if (dom && !isWebKind(kind)) throw new HttpError(400, "anchor.dom is for HTML files and roast url reviews");
+  if (!dom && kind === "url") throw new HttpError(400, "a roast url review anchors on the page: it needs anchor.dom");
+}
+
 export function createRoastServer(opts: RoastServerOptions): RoastServer {
   const session = randomBytes(8).toString("hex");
   const state = opts.state;
+  // Pictures of marked areas: next to the reviewed file's state; a review with no file of its own (url, diff) next to its state file.
+  const pictures = opts.url || opts.diff ? pictureHomeForState(opts.statePath) : pictureHomeForFile(opts.absPath);
   let rev = 1;
   let accepting = true;
   let resolveWake!: (reason: WakeReason) => void;
@@ -183,6 +205,8 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     origin === undefined || origin === `http://127.0.0.1:${port()}` || origin === `http://localhost:${port()}`;
 
   const diff = opts.diff;
+  /** The reviewed file's type (diffs: unused). */
+  const fileType: FileType = opts.url ? { kind: "url" } : (fileTypeFor(opts.absPath) ?? { kind: "markdown" });
 
   const handleApi = async (req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> => {
     const pathname = url.pathname;
@@ -221,7 +245,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       return sendJson(res, 200, body);
     }
     if (route("GET", "state")) {
-      const type = fileTypeFor(opts.absPath) ?? { kind: "markdown" as const };
+      const type = fileType;
       let text = "";
       if (isTextKind(type.kind)) {
         try {
@@ -231,10 +255,13 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
         }
       }
       const body: StateResponse = { session, rev, displayPath: opts.displayPath, kind: type.kind, language: type.language, text, state };
+      const frame = opts.frame?.();
+      if (frame) body.frame = frame;
       return sendJson(res, 200, body);
     }
     if (route("GET", "file")) {
       if (diff) throw new HttpError(404, "a diff review has no single file; see GET /api/state and /api/diff/sides");
+      if (opts.url) throw new HttpError(404, "a roast url review has no file: the app is in the frame (see StateResponse.frame)");
       let bytes: Buffer;
       try {
         bytes = fs.readFileSync(opts.absPath);
@@ -252,7 +279,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     }
     if (route("GET", "asset")) {
       // Markdown reviews only: the images the doc shows. Anything else is 404.
-      const kind = (fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind;
+      const kind = fileType.kind;
       const src = url.searchParams.get("src");
       const asset = !diff && kind === "markdown" && src ? resolveAsset(opts.absPath, src) : null;
       if (!asset) throw new HttpError(404, "no such image");
@@ -279,12 +306,14 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       const rawPicture = field(body, "picture");
       let picture: Buffer | null = null;
       const anchor = field(body, "anchor");
-      const kind = diff ? "diff" : (fileTypeFor(opts.absPath) ?? { kind: "markdown" as const }).kind;
+      const kind = diff ? "diff" : fileType.kind;
       if (field(anchor, "figure") !== undefined && kind !== "markdown") throw new HttpError(400, "figures are for markdown reviews");
+      checkDomAnchor(kind, anchor);
       if (rawPicture !== undefined) {
-        // Markdown: only a marked area on a figure comes with a picture.
-        if (kind === "diff" || (isTextKind(kind) && (kind !== "markdown" || field(anchor, "figure") === undefined))) {
-          throw new HttpError(400, "pictures are for PDF and image reviews, and figures in markdown");
+        // Markdown: only a marked area on a figure comes with a picture. Web pages: a marked area on the page (anchor.dom).
+        const onPage = isWebKind(kind) && field(anchor, "dom") !== undefined;
+        if (!onPage && (kind === "diff" || kind === "url" || (isTextKind(kind) && (kind !== "markdown" || field(anchor, "figure") === undefined)))) {
+          throw new HttpError(400, "pictures are for PDF and image reviews, figures in markdown, and marked areas on web pages");
         }
         if (field(anchor, "rect") === undefined) throw new HttpError(400, "a picture goes with a region comment (anchor.rect)");
         picture = decodePicture(rawPicture);
@@ -292,7 +321,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       const { thread, question } = mutate(() => {
         const check = diff ? (a: unknown) => validateDiffAnchor(a, diff.files) : undefined;
         const made = createThread(state, field(body, "anchor") ?? null, field(body, "text"), check, field(body, "cut") ?? false);
-        if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(opts.absPath, made.thread.id, picture);
+        if (picture && made.thread.anchor) made.thread.anchor.picture = savePicture(pictures, made.thread.id, picture);
         return made;
       });
       sendJson(res, 200, threadResponse(thread));
@@ -302,7 +331,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
     if (route("POST", "threads", "clear-resolved")) {
       const body = await readJson(req);
       const removed = mutate(() => clearResolved(state, field(body, "threadIds")));
-      for (const t of removed) removePicture(opts.absPath, t.anchor?.picture);
+      for (const t of removed) removePicture(pictures, t.anchor?.picture);
       const out: ClearResolvedResponse = { rev, removed: removed.map((t) => t.id) };
       return sendJson(res, 200, out);
     }
@@ -318,13 +347,14 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       if (diff && ["anchor", "lost", "changed", "picture"].some((key) => field(body, key) !== undefined)) {
         throw new HttpError(400, "roast re-attaches diff threads itself: send only state");
       }
+      if (field(body, "anchor") !== undefined) checkDomAnchor(diff ? "diff" : fileType.kind, field(body, "anchor"));
       // A mark moved on a draft region comment: a new picture of the area.
       const rawPicture = field(body, "picture");
       const picture = rawPicture === undefined ? null : decodePicture(rawPicture);
       const thread = mutate(() => {
         if (picture) checkPictureMove(state, parts[1]!, field(body, "anchor"));
         const t = updateThread(state, parts[1]!, body);
-        if (picture && t.anchor) t.anchor.picture = savePicture(opts.absPath, t.id, picture);
+        if (picture && t.anchor) t.anchor.picture = savePicture(pictures, t.id, picture);
         return t;
       });
       return sendJson(res, 200, threadResponse(thread));
@@ -340,7 +370,7 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
       const owner = state.threads.find((t) => t.messages.some((m) => m.id === parts[1]));
       const picture = owner?.anchor?.picture;
       const thread = mutate(() => deleteDraft(state, parts[1]!));
-      if (owner && thread === null) removePicture(opts.absPath, picture); // the thread went with its only draft
+      if (owner && thread === null) removePicture(pictures, picture); // the thread went with its only draft
       return sendJson(res, 200, threadResponse(thread));
     }
     if (route("POST", "submit")) {
@@ -360,6 +390,8 @@ export function createRoastServer(opts: RoastServerOptions): RoastServer {
 
   const server = http.createServer((req, res) => {
     const handle = async (): Promise<void> => {
+      // It came through a frame server's proxy: the app address was a roast server. Never answer that.
+      if (req.headers[FRAME_PROXY_HEADER] !== undefined) throw new HttpError(403, "roast doesn't answer through a frame proxy");
       if (!hostAllowed(req.headers.host)) throw new HttpError(403, "wrong host");
       const method = req.method ?? "GET";
       if (method !== "GET" && method !== "HEAD" && !originAllowed(req.headers.origin)) {

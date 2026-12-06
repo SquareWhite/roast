@@ -40,6 +40,11 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/components/FinishedScreen.tsx` | `packages/ui/components/CompletionOverlay.tsx` (the full-page done screen: check badge, title, close-tab line), cut down and restyled |
 | `ui/src/lib/cut.ts`, `ui/src/components/NewThread.tsx`, the `roast-cut` highlights in `ui/src/styles.css` | Plannotator's deletions: `AnnotationType.DELETION` in `packages/ui/types.ts`, the Delete button beside Comment in `packages/ui/components/AnnotationToolbar.tsx`, and the red strikethrough of `.annotation-highlight.deletion` in `packages/ui/theme.css`; roast adds an optional note |
 | `src/server/asset.ts` (response headers) | `packages/shared/local-image.ts` (`LOCAL_IMAGE_CSP`, nosniff, same-origin resource policy); the path rules are roast's |
+| `src/server/htmlInject.ts` | `packages/shared/live-proxy-core.ts` (`createHtmlInjector`: one script tag after `<head>`, comment-aware, streaming), unchanged |
+| `src/server/frame.ts` | `packages/shared/live-proxy-node.ts` (the node:http proxy: streaming injection, WebSocket handshake replayed over a raw socket) and `packages/shared/live-proxy-core.ts` (Host check, WebSocket Origin gate, `rewriteLoopbackLocation`, `isDocumentIntentRequest`, `applyHtmlFramingHeaders`, `isLoopbackHostname`), cut down: no tokens or port registry; the file mode and the down page are roast's |
+| `ui/src/bridge/main.ts` | `packages/ui/components/html-viewer/bridge-script.ts` (parent and origin checks, a post per parent origin, the shadow-rooted overlay on `<html>`, `pushState`/`replaceState`/`popstate` as page changes, the restore ladder: anchored element, whole page, else unanchored), rewritten in TypeScript and cut down |
+| `ui/src/bridge/selector.ts` | `packages/ui/components/html-viewer/bridge-script.ts` (`semanticSelectorFor`, `buildAnchorSelector`, `isLikelyGeneratedClass`, `ANCHOR_IDENTITY_ATTRS`), no structural anchors |
+| `ui/src/bridge/text.ts` | `packages/ui/hooks/useAnnotationHighlighter.ts` (whitespace-blind quote search); picking a copy by its surrounding text is roast's |
 
 ## Bundled libraries
 
@@ -55,7 +60,7 @@ The tab bundles these into `dist/ui/assets/` (and so `plugin/lib/ui/`). `ui/publ
 | [clsx](https://github.com/lukeed/clsx), Copyright (c) Luke Edwards | MIT | Class names (`cn()`) |
 | [tailwind-merge](https://github.com/dcastil/tailwind-merge), Copyright (c) 2021 Dany Castillo | MIT | Class names (`cn()`): a later Tailwind class wins |
 | [tw-animate-css](https://github.com/Wombosvideo/tw-animate-css), Copyright (c) 2025 Wombosvideo | MIT | Enter and exit animations (CSS only) |
-| [perfect-freehand](https://github.com/steveruizok/perfect-freehand), Copyright (c) 2021 Stephen Ruiz Ltd | MIT | Pen marks on PDF pages and images |
+| [perfect-freehand](https://github.com/steveruizok/perfect-freehand), Copyright (c) 2021 Stephen Ruiz Ltd | MIT | Pen marks on PDF pages, images and web pages (also in `roast-bridge.js`) |
 | [DOMPurify](https://github.com/cure53/DOMPurify), Copyright Cure53 and other contributors | MPL-2.0 OR Apache-2.0 (used under Apache-2.0) | Sanitising raw HTML blocks and drawn diagrams in markdown docs |
 | [Mermaid](https://github.com/mermaid-js/mermaid), Copyright (c) 2014 - 2022 Knut Sveidqvist | MIT | Drawing ```` ```mermaid ```` fences, loaded only when a doc has one (its own chunks in `assets/`). Brings d3 (ISC), d3-sankey (BSD-3-Clause), dagre-d3-es, cytoscape and its layouts, khroma, katex, marked, roughjs, stylis, dayjs, es-toolkit, ts-dedent, @braintree/sanitize-url, @iconify/utils, @upsetjs/venn.js, @mermaid-js/parser (MIT), chevrotain (Apache-2.0) and elkjs (EPL-2.0, source at https://github.com/kieler/elkjs) |
 

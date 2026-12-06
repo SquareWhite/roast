@@ -16,7 +16,11 @@ export type DiffTarget =
   | { kind: "staged" } // HEAD to the index
   | { kind: "pr"; url: string; ref: string }; // a checked-out GitHub PR: like "base" with the PR's base branch
 
-/** A box on a PDF page or an image, as fractions (0-1) of the page's width and height from its top-left corner. */
+/**
+ * A box on a PDF page or an image, as fractions (0-1) of the page's width and
+ * height from its top-left corner. On a rendered web page (`Anchor.dom`): of
+ * the element's box.
+ */
 export interface Rect {
   x: number;
   y: number;
@@ -33,10 +37,10 @@ export interface Anchor {
   endLine: number;
   /** PDF: 1-based page. Images: always 1. Unset for text files. */
   page?: number;
-  /** PDF and images, region comments only: the marked box on the page. */
+  /** PDF and images, region comments only: the marked box on the page. Web pages: on the element (`dom`). */
   rect?: Rect;
   /**
-   * PDF and images, region comments only: a PNG of the marked area, saved by
+   * PDF and images, region comments only (and marked areas on web pages, when the page could take one): a PNG of the marked area, saved by
    * the server under `.roast/`, as a path relative to the reviewed file's folder.
    * The agent opens it to see what you marked.
    */
@@ -60,8 +64,43 @@ export interface Anchor {
    * code block, identified by its lines.
    */
   figure?: { kind: "image" | "diagram"; src?: string };
+  /**
+   * Rendered web pages (an HTML file shown rendered, or a `roast url` app):
+   * the comment sits on an element of the page, not on source lines.
+   * startLine/endLine are 0. `quote` is the selected text as rendered (for a
+   * marked area: the text inside it, or ""). A marked area also has `rect`,
+   * as fractions of the element's box.
+   */
+  dom?: DomAnchor;
   /** Opaque data the tab uses to restore the exact highlight. The CLI and server never read it. */
   hint?: unknown;
+}
+
+/**
+ * Where a comment sits on a rendered web page. The page re-attaches it on
+ * load: the element `selector` names, if it still holds the quote; else the
+ * quote searched in the whole page (the copy whose `context` matches best);
+ * else the thread is lost.
+ */
+export interface DomAnchor {
+  /**
+   * The page the comment was made on: its path and query on the frame
+   * server, e.g. "/docs/page.html" or "/settings?tab=2". A hash that looks
+   * like a route ("#/…" or "#!…") is kept; any other hash isn't.
+   */
+  url: string;
+  /** A CSS selector for the element holding the quote (or, for a marked area, the element around it). "" when none was unique. */
+  selector: string;
+  /** Up to 40 characters of the page's text before and after the quote, for telling copies apart. */
+  context?: { before: string; after: string };
+}
+
+/** `roast url`: the running app under review. Saved with the review so `roast reply` can name it. */
+export interface UrlTarget {
+  /** The app's origin as given, e.g. "http://localhost:3000". Loopback only. */
+  origin: string;
+  /** The path (and query) the review opened on, e.g. "/" or "/settings". */
+  path: string;
 }
 
 export interface Message {
@@ -113,6 +152,8 @@ export interface ReviewState {
   file: string;
   /** Diffs only: what to compare, and on which branch (a short commit when detached). */
   diff?: { target: DiffTarget; branch: string };
+  /** `roast url` only: the app under review. `file` is the review's name, e.g. `localhost-3000`. */
+  url?: UrlTarget;
   /**
    * The round in progress, from 1. Submit closes it: every draft is sent with
    * this round number, the agent gets the round's output, and `round` goes up by one.

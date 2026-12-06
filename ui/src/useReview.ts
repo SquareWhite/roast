@@ -9,6 +9,7 @@ import { reattach } from "./lib/reattach.ts";
 import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
 import { POLL_MS, startHealthPoll, watchHealth, type HealthResult, type WorkerLike } from "./lib/healthPoll.ts";
 import { tabStore } from "./lib/tabStore.ts";
+import type { PagePatch } from "./lib/web.ts";
 import {
   applyOps,
   describeOp,
@@ -91,6 +92,12 @@ export interface Review {
   clearResolved: (threadIds: string[]) => void;
   /** The id a thread goes by now: the server's, once it replaced the temporary one `id`; else `id`. */
   currentId: (id: string) => string;
+  /**
+   * Web pages: what the page's re-attach found (lost or not, a new element).
+   * Sent at once, not queued, like a file's re-attach: with roast down, the
+   * next session's page re-attaches again.
+   */
+  patchPage: (patches: PagePatch[]) => void;
 }
 
 export function useReview(): Review {
@@ -290,6 +297,27 @@ export function useReview(): Review {
     };
   }, [kick]);
 
+  const patchPage = useCallback(
+    async (patches: PagePatch[]) => {
+      const s = loadedRef.current;
+      if (!s || endedSession.current === s.session) return;
+      let sent = 0;
+      for (const p of patches) {
+        const key = `${s.session}:${s.rev}:${JSON.stringify(p)}`;
+        if (sentPatches.current.has(key)) continue;
+        sentPatches.current.add(key);
+        try {
+          await patchThread(p.id, { anchor: p.anchor, lost: p.lost });
+          sent++;
+        } catch {
+          break; // 503 or gone: the next session's page re-attaches again
+        }
+      }
+      if (sent > 0) kick();
+    },
+    [kick],
+  );
+
   const push = useCallback(
     (op: Op) => {
       setQueue(enqueue(readQueue(), op));
@@ -334,5 +362,6 @@ export function useReview(): Review {
       if (threadIds.length > 0) push({ kind: "clear", opId: tempId("o"), threadIds });
     },
     currentId: (id) => renamed.current.get(id) ?? id,
+    patchPage: (patches) => void patchPage(patches),
   };
 }

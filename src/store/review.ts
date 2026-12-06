@@ -4,7 +4,7 @@
 
 import { patchSideLines, readAnchor, type AnchorFile } from "../diff/anchor.ts";
 import { canSubmit, isClearable } from "../shared/api.ts";
-import { mentionsAgent, type Anchor, type Author, type Message, type Rect, type ReviewState, type Thread } from "../shared/types.ts";
+import { mentionsAgent, type Anchor, type Author, type DomAnchor, type Message, type Rect, type ReviewState, type Thread } from "../shared/types.ts";
 import { newMessageId, newThreadId } from "./state.ts";
 
 /** A refused action. `status` is the HTTP status the server answers with. */
@@ -67,8 +67,36 @@ function validateFigure(figure: unknown): NonNullable<Anchor["figure"]> {
   throw new ReviewError(400, 'anchor.figure.kind must be "image" or "diagram"');
 }
 
+/** Longest page URL, selector and context side a web page anchor takes. */
+const MAX_DOM_URL = 2048;
+const MAX_DOM_SELECTOR = 2048;
+const MAX_DOM_CONTEXT = 200;
+
+/** Rendered web pages: the page (path and query, from "/"), the element's selector, and the text around the quote. */
+function validateDom(dom: unknown): DomAnchor {
+  if (typeof dom !== "object" || dom === null) throw new ReviewError(400, "anchor.dom must be an object");
+  const d = dom as Record<string, unknown>;
+  if (typeof d.url !== "string" || !d.url.startsWith("/") || d.url.length > MAX_DOM_URL || /[\0\r\n]/.test(d.url)) {
+    throw new ReviewError(400, "anchor.dom.url must be the page's path, from /, on one line");
+  }
+  if (typeof d.selector !== "string" || d.selector.length > MAX_DOM_SELECTOR || /[\0\r\n]/.test(d.selector)) {
+    throw new ReviewError(400, "anchor.dom.selector must be a CSS selector on one line");
+  }
+  const out: DomAnchor = { url: d.url, selector: d.selector };
+  if (d.context !== undefined) {
+    const c = d.context as Record<string, unknown> | null;
+    const side = (v: unknown): v is string => typeof v === "string" && v.length <= MAX_DOM_CONTEXT;
+    if (typeof c !== "object" || c === null || !side(c.before) || !side(c.after)) {
+      throw new ReviewError(400, `anchor.dom.context needs before and after, each a string of at most ${MAX_DOM_CONTEXT} characters`);
+    }
+    out.context = { before: c.before, after: c.after };
+  }
+  return out;
+}
+
 /**
  * Checks an anchor from the tab. Text files: 1-based `startLine <= endLine`.
+ * Rendered web pages: `dom`, lines 0, and for a marked area a `rect` on the element.
  * Markdown figures: lines as for text, plus `figure` and the marked area's `rect`.
  * PDF and images: a 1-based `page`, lines 0, and for a region a `rect`.
  * `picture` is never taken from the tab: the server sets it.
@@ -78,7 +106,12 @@ export function validateAnchor(anchor: unknown): Anchor {
   const a = anchor as Record<string, unknown>;
   if (typeof a.quote !== "string") throw new ReviewError(400, "anchor needs a quote");
   let out: Anchor;
-  if (a.page !== undefined) {
+  if (a.dom !== undefined) {
+    if (a.startLine !== 0 || a.endLine !== 0) throw new ReviewError(400, "a web page anchor has startLine and endLine 0");
+    if (a.page !== undefined || a.figure !== undefined || a.path !== undefined) throw new ReviewError(400, "a web page anchor has no page, figure or path");
+    out = { quote: a.quote, startLine: 0, endLine: 0, dom: validateDom(a.dom) };
+    if (a.rect !== undefined) out.rect = validateRect(a.rect);
+  } else if (a.page !== undefined) {
     if (typeof a.page !== "number" || !Number.isInteger(a.page) || a.page < 1) throw new ReviewError(400, "anchor.page must be a 1-based page number");
     if (a.startLine !== 0 || a.endLine !== 0) throw new ReviewError(400, "a page anchor has startLine and endLine 0");
     if (a.figure !== undefined) throw new ReviewError(400, "a page anchor has no figure");

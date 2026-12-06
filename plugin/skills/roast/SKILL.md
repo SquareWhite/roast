@@ -1,13 +1,13 @@
 ---
 name: roast
-description: Review loop for a file you made (markdown, code or text, PDF, image) or for your code changes (`roast diff`). The user comments on passages, lines or marked areas in their browser; you answer each comment with `roast reply` and edit, round after round, until they finish. Use when the user asks to review, comment on or "roast" a file you made or the changes on a branch or pull request. After you write a long doc, offer it.
+description: Review loop for a file you made (markdown, code or text, HTML, PDF, image), your code changes (`roast diff`) or a running local app (`roast url http://localhost:3000`). The user comments on passages, lines or marked areas in their browser; you answer each comment with `roast reply` and edit, round after round, until they finish. Use when the user asks to review, comment on or "roast" a file you made, the changes on a branch or pull request, or the app you're building. After you write a long doc, offer it.
 argument-hint: [file]
 allowed-tools: Bash(roast *)
 ---
 
 # roast
 
-`roast <file>` opens the file in the user's browser and waits for them. It takes markdown, code and plain text, PDFs and images (`.png`, `.jpg`, `.gif`, `.webp`). If `roast` isn't found, use `node "${CLAUDE_PLUGIN_ROOT}/lib/cli.mjs"` in its place.
+`roast <file>` opens the file in the user's browser and waits for them. It takes markdown, code and plain text, HTML (shown rendered, scripts running), PDFs and images (`.png`, `.jpg`, `.gif`, `.webp`). If `roast` isn't found, use `node "${CLAUDE_PLUGIN_ROOT}/lib/cli.mjs"` in its place.
 
 ## Wait
 
@@ -40,6 +40,20 @@ Run `roast <file>` with the Bash tool, `run_in_background: true` and `timeout: 7
 - A thread header like `page 3, marked area (picture: <path>)` means the user drew on the page. Open the picture with the Read tool before you reply: it shows the area and their marks.
 - In markdown, `line 42, image <src>, marked area (picture: <path>)` or `lines 50-61, diagram, marked area (picture: <path>)` is an area marked on that image or mermaid diagram: open the picture the same way, then fix the image's source or the diagram's code.
 - You usually can't edit a PDF or image in place. If you made it from a source (markdown, HTML, a chart script), edit the source and make the file again, then wait again. If you can't, reply with what you'd change.
+
+## Running apps
+
+`roast url http://localhost:<port>[/path]` reviews an app running on this machine (a dev server you or the user started): the user clicks through it and comments on its pages. Only `localhost`, `127.0.0.1` or `[::1]` over http. Start the dev server first (in the background); if it's down, the page says so and retries. Wait, act on the output and reply exactly as for a file; to wait again, run the `roast url ...` command the `Next:` line gives. Edit the app's code; with hot reload the user sees it at once, and the next `roast url` reloads the page anyway. `roast reply` finds its threads from the repository root.
+
+- `/settings, form > button.save: "Save"`: a comment on that page of the app, on the element the selector names. `whole app` is a comment on the app as a whole.
+- `lost, was /about, …`: the text isn't on that page any more. Reply to say where it went.
+
+## Web pages (HTML)
+
+- `page.html (rendered), #out: "…"`: a comment on the page as it renders. The CSS selector names the element; find it in the source (or the script that writes it) and change that. `marked area on <selector>, text inside: "…"` is an area drawn on that element. With `(picture: <path>)`, open the picture with the Read tool before you reply; without one, go by the element and the text.
+- `/about.html (rendered), …`: the same, on another page of the site the user clicked through to.
+- `line 12: "…"`: a comment on the source, as for code.
+- `lost, was page.html (rendered), …`: the passage isn't on the page any more. Reply to say where it went.
 
 ## Rules
 

@@ -5,8 +5,11 @@ import {
   formatQuestion,
   formatRound,
   formatTimeout,
+  fileSubject,
+  urlSubject,
   flatQuote,
   shellArg,
+  threadHeader,
 } from "../src/output/format.ts";
 import type { Message, ReviewState, Thread } from "../src/shared/types.ts";
 
@@ -276,5 +279,91 @@ test("question output, PDF: the page header", () => {
   you: @agent which year?
 
 Next: reply with \`roast reply c_9f00 "..."\`, then run \`roast report.pdf\` to keep waiting.`,
+  );
+});
+
+test("round output, HTML: rendered threads name the page and element; source threads their lines; another page by its path", () => {
+  const dom = (url: string, selector: string) => ({ url, selector, context: { before: "", after: "" } });
+  const s = state(
+    [
+      thread("c_0a01", { quote: "Rendered by   script", startLine: 0, endLine: 0, dom: dom("/site/page.html", "#out") }, [msg("you", "Say when.", 1)]),
+      thread("c_0a02", { quote: '<p id="out">', startLine: 12, endLine: 12 }, [msg("you", "Give it a class.", 1)]),
+      thread("c_0a03", { quote: "Map of the route", startLine: 0, endLine: 0, dom: dom("/site/page.html", "#map"), rect: { x: 0, y: 0.2, w: 0.5, h: 0.5 }, picture: ".roast/page.html.pictures/c_0a03.png" }, [msg("you", "Bigger.", 1)]),
+      thread("c_0a04", { quote: "About us", startLine: 0, endLine: 0, dom: dom("/site/about.html", "h1") }, [msg("you", "", 1)], { kind: "cut" }),
+      thread("c_0a05", { quote: "", startLine: 0, endLine: 0, dom: dom("/site/page.html", ""), rect: { x: 0, y: 0, w: 1, h: 0.1 } }, [msg("you", "Empty corner.", 1)]),
+      thread("c_0a06", { quote: "Old intro", startLine: 0, endLine: 0, dom: dom("/site/page.html", "#intro") }, [msg("you", "Drop it.", 0)], { lost: true }),
+    ],
+    2,
+  );
+  s.file = "page.html";
+  assert.equal(
+    formatRound(s, 1, fileSubject("site/page.html", "/site/page.html")),
+    `Review of site/page.html: round 1 submitted, 5 open threads
+
+[c_0a02] line 12: "<p id="out">"
+  you: Give it a class.
+
+[c_0a04] /site/about.html (rendered), h1, cut: "About us"
+
+[c_0a01] site/page.html (rendered), #out: "Rendered by script"
+  you: Say when.
+
+[c_0a05] site/page.html (rendered), marked area on the page
+  you: Empty corner.
+
+[c_0a03] site/page.html (rendered), marked area on #map (picture: site/.roast/page.html.pictures/c_0a03.png), text inside: "Map of the route"
+  you: Bigger.
+
+Lost: 1 open thread's passage is gone from the file. Reply to say where it went, or ask.
+[c_0a06] lost, was site/page.html (rendered), #intro: "Old intro"
+
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the file, then run \`roast site/page.html\` again.`,
+  );
+});
+
+test("roast url: a marked area's picture, relative to the review's folder", () => {
+  const where = urlSubject("localhost:3000", "roast url http://localhost:3000", ".roast/url/").where;
+  const t = thread("c_0b05", { quote: "Lanterns", startLine: 0, endLine: 0, dom: { url: "/", selector: "section.hero" }, rect: { x: 0, y: 0, w: 1, h: 0.5 }, picture: "localhost-3000.pictures/c_0b05.png" }, [msg("you", "x", 1)]);
+  assert.equal(threadHeader(t, [], where), `[c_0b05] /, marked area on section.hero (picture: .roast/url/localhost-3000.pictures/c_0b05.png), text inside: "Lanterns"`);
+});
+
+test("round and question output, roast url: by page path, the app's code, the command again", () => {
+  const subject = urlSubject("localhost:3000", "roast url http://localhost:3000/settings");
+  const s = state(
+    [
+      thread("c_0b01", { quote: "Save", startLine: 0, endLine: 0, dom: { url: "/settings", selector: "form > button" } }, [msg("you", "Say Save changes.", 1)]),
+      thread("c_0b02", { quote: "the lantern map", startLine: 0, endLine: 0, dom: { url: "/", selector: "main > p" } }, [msg("you", "Spell out map.", 1)]),
+      thread("c_0b03", null, [msg("you", "Dark mode please.", 1)]),
+      thread("c_0b04", { quote: "Gone", startLine: 0, endLine: 0, dom: { url: "/about", selector: "h2" } }, [msg("you", "x", 0)], { lost: true }),
+    ],
+    2,
+  );
+  assert.equal(
+    formatRound(s, 1, subject),
+    `Review of localhost:3000: round 1 submitted, 3 open threads
+
+[c_0b03] whole app
+  you: Dark mode please.
+
+[c_0b02] /, main > p: "the lantern map"
+  you: Spell out map.
+
+[c_0b01] /settings, form > button: "Save"
+  you: Say Save changes.
+
+Lost: 1 open thread's passage is gone from its page. Reply to say where it went, or ask.
+[c_0b04] lost, was /about, h2: "Gone"
+
+Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` when you did what it asked, edit the app's code, then run \`roast url http://localhost:3000/settings\` again.`,
+  );
+  const q = thread("c_0b05", { quote: "Save", startLine: 0, endLine: 0, dom: { url: "/settings", selector: "form > button" } }, [msg("you", "@agent why grey?", 2)]);
+  assert.equal(
+    formatQuestion(q, subject),
+    `Question on localhost:3000: answer now, don't edit the code
+
+[c_0b05] /settings, form > button: "Save"
+  you: @agent why grey?
+
+Next: reply with \`roast reply c_0b05 "..."\`, then run \`roast url http://localhost:3000/settings\` to keep waiting.`,
   );
 });
