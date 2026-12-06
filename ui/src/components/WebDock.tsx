@@ -1,25 +1,25 @@
 // The web page's tool dock: one dark pill at the bottom of the stage, so
 // nothing of roast covers the page's own top bar. Left to right: the frame's
 // back, forward, reload and the page it's on (click it to type another, in
-// `roast url`); the tools (comment on text T, mark an area R, arrow A, pen
-// P); Interact (I) and Hide marks (H); while drawing, the colours and undo;
-// then the view's own controls (an HTML file's Rendered/Source).
-// The tools, colours and undo are the marks toolbar's (marks/Toolbar.tsx),
+// `roast url`); the tools (select text T, area R, arrow A, pen P); Interact
+// (I) and Hide marks (H); while drawing, the colours and undo; then the
+// view's own controls (an HTML file's Rendered/Source). The tools' icons,
+// labels and keys are every dock's (hud/tools.tsx, lib/toolKeys.ts).
+// The colours and undo are the marks toolbar's (marks/Toolbar.tsx),
 // adapted from Plannotator: packages/ui/components/ImageAnnotator/Toolbar.tsx.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 // The address part, Interact and Hide marks are written for roast from the
 // approved mockup.
 
 import { useState, type ReactNode } from "react";
-import { ArrowUpRight, ChevronLeft, ChevronRight, Eye, EyeOff, MessageSquare, MousePointer2, Pen, RotateCw, Square, Undo2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, MousePointer2, RotateCw } from "lucide-react";
 import { cn } from "@/lib/utils.ts";
-import { HIDE_KEY, INTERACT_KEY, typedPath, WEB_TOOL_KEYS, WEB_TOOLS, type WebTool } from "../lib/web.ts";
+import { INTERACT_KEY, WEB_TOOLS, type WebTool } from "../lib/toolKeys.ts";
+import { typedPath } from "../lib/web.ts";
 import { DockButton, DockSeparator, DockSwatches, DockTools, ToolDock, dockItem } from "./hud/index.ts";
+import { dockTools, HideMarksButton, UndoButton } from "./hud/tools.tsx";
 import { COLOR_NAMES, COLORS } from "./marks/types.ts";
 import { Tip } from "./ui/tooltip.tsx";
-
-const TOOL_LABEL: Record<WebTool, string> = { text: "Comment on text", box: "Mark an area", arrow: "Arrow", pen: "Pen" };
-const TOOL_ICON: Record<WebTool, ReactNode> = { text: <MessageSquare />, box: <Square />, arrow: <ArrowUpRight />, pen: <Pen /> };
 
 export interface WebDockProps {
   /** The page the frame is on (path and query), or what to say until it's known. */
@@ -73,22 +73,18 @@ export function WebDock(p: WebDockProps) {
       <DockTools<WebTool>
         value={(p.interact ? "" : p.tool) as WebTool}
         onChange={p.onTool}
-        tools={WEB_TOOLS.map((id) => ({ id, label: TOOL_LABEL[id], icon: TOOL_ICON[id], keys: WEB_TOOL_KEYS[id] }))}
+        tools={dockTools(WEB_TOOLS)}
       />
       <DockSeparator />
       <DockButton label="Interact with the page" keys={INTERACT_KEY} active={p.interact} onClick={p.onInteract} data-interact>
         <MousePointer2 />
       </DockButton>
-      <DockButton label="Hide marks" keys={HIDE_KEY} active={p.hidden} onClick={p.onHide} data-hide-marks>
-        {p.hidden ? <EyeOff /> : <Eye />}
-      </DockButton>
+      <HideMarksButton hidden={p.hidden} onHide={p.onHide} />
       {drawing && (
         <>
           <DockSeparator />
           <DockSwatches value={p.color} onChange={p.onColor} colors={COLORS} name={(c) => COLOR_NAMES[c] ?? c} />
-          <DockButton label="Undo" onClick={p.onUndo} disabled={!p.canUndo} className="disabled:pointer-events-auto disabled:cursor-not-allowed">
-            <Undo2 />
-          </DockButton>
+          <UndoButton canUndo={p.canUndo} onUndo={p.onUndo} />
         </>
       )}
       {p.children && <DockSeparator />}

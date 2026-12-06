@@ -2025,14 +2025,14 @@ async function cuts(): Promise<void> {
   equal("diff cut output", out.stdout.split("\n")[2], `[${diffCut.id}] greet.ts:2 (new), cut: "console.log("greeting", name);"`);
   workDir = fileDir;
 
-  // PDF text, in text mode (V).
+  // PDF text, in text mode (T).
   reviewFile = "cuts.pdf";
   fs.writeFileSync(path.join(workDir, "cuts.pdf"), makePdf(REPORT_V1));
   run = await startRoast([], "cuts.pdf");
   await waitFor("the PDF's text layer", () => js<boolean>(`[...document.querySelectorAll('.roast-page .textLayer[data-ready]')].some((l) => l.textContent.includes("Paper lanterns"))`), 20000);
-  await pressKey("b", "KeyB");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
-  await pressKey("v", "KeyV");
+  await pressKey("r", "KeyR");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Area");
+  await pressKey("t", "KeyT");
   await waitFor("text mode again", async () => (await pressedTool()) === "Select text");
   await selectPassage("Paper lanterns glow", '.roast-page[data-page="1"] .textLayer');
   await clickButton("Cut");
@@ -2658,6 +2658,7 @@ async function textStage(): Promise<void> {
   equal("the dock's tools", dock.tools, ["Select text", "Cut"]);
   equal("Select is on", dock.checked, "Select text");
   check("the dock has the whole-doc comment and Source", await js<boolean>(`!!document.querySelector('[data-text-dock] button[aria-label="Comment on the whole doc"]') && !!document.querySelector("[data-text-dock] [data-doc-source]")`));
+  await sameKeys("markdown", "[data-text-dock]", [["Select text", "T"], ["Cut", "X"]], { hide: false });
 
   // Cut (X): a selection cuts at once, the note box after.
   await pressKey("x", "KeyX");
@@ -2716,14 +2717,15 @@ async function textStage(): Promise<void> {
   await stop(run.child);
   await ended(run, "SIGTERM");
 
-  // A code file: the wider column, the dock (Select, Cut | whole file), margin cards, Cut in the gutter at once.
+  // A code file: the wider column, the dock (Select text, Cut | whole file), margin cards, Cut in the gutter at once.
   reviewFile = "stage.ts";
   fs.writeFileSync(path.join(workDir, "stage.ts"), CODE);
   run = await startRoast([], "stage.ts");
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitFor("the code view", () => js<boolean>(`!!document.querySelector("article.doc .code-view")`));
   const codeDock = await dockTools();
-  equal("the code dock's tools", codeDock.tools, ["Select", "Cut"]);
+  equal("the code dock's tools", codeDock.tools, ["Select text", "Cut"]);
+  await sameKeys("code", "[data-text-dock]", [["Select text", "T"], ["Cut", "X"]], { hide: false });
   check("the code dock has the whole-file comment", await js<boolean>(`!!document.querySelector('[data-text-dock] button[aria-label="Comment on the whole file"]') && !document.querySelector("[data-text-dock] [data-doc-source]")`));
   const codeCol = await js<number>(`document.querySelector("[data-text-column]").getBoundingClientRect().width`);
   check("the code column is wider, up to 1100 px", codeCol > 700 && codeCol <= 1100, codeCol);
@@ -3153,6 +3155,62 @@ async function dragOnPage(n: number, from: [number, number], to: [number, number
 const pressedTool = (scope = "") =>
   js<string | null>(`document.querySelector('${scope} [role="toolbar"][aria-label="Marking tools"] [aria-checked="true"][aria-keyshortcuts]')?.getAttribute("aria-label") ?? null`);
 
+/** A dock's tools (label, key, icon) and the pressed one; its Hide marks button's key, if it has one. */
+const toolsIn = (dock: string) =>
+  js<{ tools: [string, string][]; icons: Record<string, string>; checked: string | null; hide: string | null; titles: string[] }>(`(() => {
+    const d = document.querySelector(${JSON.stringify(dock)});
+    const items = [...(d?.querySelectorAll('[role="radio"][aria-keyshortcuts]') ?? [])];
+    return {
+      tools: items.map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-keyshortcuts")]),
+      icons: Object.fromEntries(items.map((b) => [b.getAttribute("aria-label"), b.querySelector("svg")?.getAttribute("class") ?? ""])),
+      checked: items.find((b) => b.getAttribute("aria-checked") === "true")?.getAttribute("aria-label") ?? null,
+      hide: d?.querySelector("[data-hide-marks]")?.getAttribute("aria-keyshortcuts") ?? null,
+      titles: [...(d?.querySelectorAll("button[aria-label]") ?? [])].map((b) => b.getAttribute("aria-label")),
+    };
+  })()`);
+
+/** Each tool's icon as the first dock showed it: every dock draws the same tool the same. */
+const TOOL_ICON_SEEN = new Map<string, string>();
+/** Every tool letter (lib/toolKeys.ts). */
+const ALL_TOOL_KEYS = ["T", "V", "R", "A", "O", "P", "X"];
+
+/**
+ * One key map for every dock: this dock shows these tools with these keys
+ * (and the same icon as any other dock with that tool), each key picks its
+ * tool, a letter for a tool it lacks does nothing, and Escape goes back to
+ * the first tool (`escape: false` where Escape closes the view instead).
+ */
+async function sameKeys(kind: string, dock: string, want: [string, string][], opts: { hide: boolean; escape?: boolean }): Promise<void> {
+  const got = await toolsIn(dock);
+  equal(`${kind}: the dock's tools and their keys`, got.tools, want);
+  equal(`${kind}: Hide marks (H)`, got.hide, opts.hide ? "H" : null);
+  for (const [label, icon] of Object.entries(got.icons)) {
+    const seen = TOOL_ICON_SEEN.get(label);
+    if (seen === undefined) TOOL_ICON_SEEN.set(label, icon);
+    else equal(`${kind}: ${label} has the same icon as in the other docks`, icon, seen);
+  }
+  for (const [label, k] of want) {
+    await pressKey(k.toLowerCase(), `Key${k}`);
+    await waitFor(`${kind}: ${k} picks ${label}`, async () => (await toolsIn(dock)).checked === label);
+  }
+  const last = want[want.length - 1]![0];
+  for (const k of ALL_TOOL_KEYS.filter((x) => !want.some(([, w]) => w === x))) {
+    await pressKey(k.toLowerCase(), `Key${k}`);
+    await sleep(60);
+    equal(`${kind}: ${k} isn't a tool here`, (await toolsIn(dock)).checked, last);
+  }
+  if (opts.escape === false) return;
+  await pressKey("Escape");
+  await waitFor(`${kind}: Escape goes back to ${want[0]![0]}`, async () => (await toolsIn(dock)).checked === want[0]![0]);
+}
+
+/** Cmd+Z (Ctrl+Z off a Mac) as a real key press. */
+async function pressUndoKey(): Promise<void> {
+  const modifiers = process.platform === "darwin" ? 4 : 2;
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers });
+}
+
 /** Types one character as a real key press (keydown, then the text), into whatever has focus. */
 async function typeKey(ch: string): Promise<void> {
   const key = { key: ch, code: `Key${ch.toUpperCase()}`, windowsVirtualKeyCode: ch.toUpperCase().charCodeAt(0) };
@@ -3244,27 +3302,28 @@ async function pdfReview(): Promise<void> {
 
   // Modes: a PDF opens on text selection, with a text cursor and the keys in the hint.
   equal("a PDF starts in text mode", await pressedTool(), "Select text");
+  await sameKeys("pdf", '[aria-label="Marking tools"]', [["Select text", "T"], ["Area", "R"], ["Arrow", "A"], ["Circle", "O"], ["Pen", "P"]], { hide: true });
   equal("with a text cursor", await js<string>(`getComputedStyle(document.querySelector('[data-page="1"]')).cursor`), "text");
-  check("the hint names the keys, not Alt", await js<boolean>(`(() => { const t = document.querySelector('[aria-label="Marking tools"]').textContent; return t.includes("pick a tool (B, A, C, P)") && !/Alt|⌥/.test(t); })()`));
+  check("the hint names the keys, not Alt", await js<boolean>(`(() => { const t = document.querySelector('[aria-label="Marking tools"]').textContent; return t.includes("pick a tool (R, A, O, P)") && !/Alt|⌥/.test(t); })()`));
   await selectPassage("Paper lanterns glow", '.roast-page[data-page="1"] .textLayer');
   await clickButton("Comment");
   // A tool's key typed in a comment box is just a letter.
   await waitFor("a focused text box", () => js<boolean>(`document.activeElement?.tagName === "TEXTAREA"`));
-  await typeKey("b");
-  equal("typing b in a comment box types it", await js<string>(`document.activeElement.value`), "b");
+  await typeKey("r");
+  equal("typing r in a comment box types it", await js<string>(`document.activeElement.value`), "r");
   equal("…and keeps the mode", await pressedTool(), "Select text");
   for (const type of ["keyDown", "keyUp"]) await cdp.send("Input.dispatchKeyEvent", { type, key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 });
   equal("…and Backspace takes it out", await js<string>(`document.activeElement.value`), "");
   await type("Make this warmer.");
   await clickButton("Add draft");
-  // B picks the box: a mark, no modifier held.
-  await pressKey("b", "KeyB");
-  await waitFor("the box tool by its key", async () => (await pressedTool()) === "Box");
+  // R picks the area: a mark, no modifier held.
+  await pressKey("r", "KeyR");
+  await waitFor("the box tool by its key", async () => (await pressedTool()) === "Area");
   equal("a drawing mode has a crosshair", await js<string>(`getComputedStyle(document.querySelector('[data-page="3"]')).cursor`), "crosshair");
   await dragOnPage(3, [0.16, 0.38], [0.44, 0.52]);
   await type("Is this bar to scale?");
   await clickButton("Add draft");
-  equal("the mode stays after a comment", await pressedTool(), "Box");
+  equal("the mode stays after a comment", await pressedTool(), "Area");
   // Two marks on one comment: a pen stroke, then an arrow.
   await clickLabelled("Pen");
   await dragOnPage(2, [0.15, 0.3], [0.5, 0.36]);
@@ -3301,12 +3360,17 @@ async function pdfReview(): Promise<void> {
   const regionCard = (await cards()).find((c) => c.text.includes("Is this bar to scale?"));
   equal("the panel labels the marked area", regionCard?.lines, "page 3 · marked area");
   check("the marked area is outlined on the page", await js<boolean>(`!!document.querySelector('[data-page="3"] [data-region="${region!.id}"]')`));
+  // Hide marks (H): the outlines, the marks and the pins go; H again brings them back.
+  await pressKey("h", "KeyH");
+  await waitFor("H hides the PDF's marks and pins", () => js<boolean>(`!document.querySelector(".roast-page [data-region]") && !document.querySelector("[data-pin]") && document.querySelector('[aria-label="Marking tools"] [data-hide-marks]').getAttribute("aria-pressed") === "true"`));
+  await pressKey("h", "KeyH");
+  await waitFor("H again shows them", () => js<boolean>(`!!document.querySelector('[data-page="3"] [data-region="${region!.id}"]') && !!document.querySelector("[data-pin]")`));
   await shotHere("4-pdf-marked-area");
   await js(`document.querySelector("[data-stage]")?.scrollTo(0, 0)`);
   await shotHere("5-pdf-text-comment");
 
   // Moving a mark: while you write the comment, on your draft comment, and undo takes a move back.
-  await clickLabelled("Box");
+  await clickLabelled("Area");
   await dragOnPage(3, [0.6, 0.65], [0.8, 0.75]);
   const edge = await js<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-page="3"]').getBoundingClientRect(); return { x: r.left + r.width * 0.7, y: r.top + r.height * 0.65 }; })()`);
   await mouse("mouseMoved", edge.x, edge.y, { button: "none" });
@@ -3343,13 +3407,23 @@ async function pdfReview(): Promise<void> {
     await clickButton("Delete"); // the confirm dialog
     await waitFor("the draft deleted", () => !storedOf(file).threads.some((x) => x.id === t.id));
   }
+  // Cmd/Ctrl+Z takes back the last mark under way (out of the comment box: there it's the box's own undo).
+  await dragOnPage(3, [0.6, 0.86], [0.7, 0.92]);
+  await dragOnPage(3, [0.3, 0.87], [0.4, 0.91]); // left of the first: its comment box sits right of it
+  await waitFor("a comment box", () => js<boolean>(`!!document.querySelector("[data-popover] textarea")`));
+  await js(`document.activeElement?.blur()`);
+  await pressUndoKey();
+  await sleep(150);
+  check("Cmd/Ctrl+Z takes back one mark: the other stays, with its box", await js<boolean>(`!!document.querySelector("[data-popover] textarea") && !document.querySelector('[aria-label="Marking tools"] [aria-label="Undo"]').disabled`));
+  await pressUndoKey();
+  await waitFor("…and again: no mark, no comment box", () => js<boolean>(`!document.querySelector("[data-popover] textarea")`));
   // Escape drops a mark under way first, and only then goes back to text.
-  equal("still in box mode", await pressedTool(), "Box");
+  equal("still in box mode", await pressedTool(), "Area");
   await dragOnPage(3, [0.6, 0.86], [0.7, 0.92]);
   await waitFor("a comment box", () => js<boolean>(`!!document.querySelector("[data-popover] textarea")`));
   await pressKey("Escape");
   await waitFor("the mark dropped", () => js<boolean>(`!document.querySelector("[data-popover] textarea")`));
-  equal("the first Escape keeps the tool", await pressedTool(), "Box");
+  equal("the first Escape keeps the tool", await pressedTool(), "Area");
   await pressKey("Escape");
   await waitFor("the second Escape: text mode", async () => (await pressedTool()) === "Select text");
 
@@ -3604,8 +3678,8 @@ async function pdfStage(): Promise<void> {
   equal("numbered", pin.text, "1");
 
   // An area mark after the zoom: its rect in page shares, as at any zoom; a second pin.
-  await pressKey("b", "KeyB");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Box");
+  await pressKey("r", "KeyR");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Area");
   await dragOnPage(4, [0.2, 0.3], [0.5, 0.45]);
   await type("Box after a zoom.");
   await clickButton("Add draft");
@@ -3873,7 +3947,14 @@ async function imageReview(): Promise<void> {
   if ((await js<string>(`location.port`)) !== String(reviewPort)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitFor("the image", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete`));
   check("no text tool on an image; it opens on the hand", await js<boolean>(`!document.querySelector('[aria-label="Select text"]') && !!document.querySelector('[aria-label="Pan"][aria-checked="true"]')`));
-  check("the image's hint", await js<boolean>(`document.querySelector('[aria-label="Marking tools"]').textContent.includes("pick a tool (B, A, P) and draw on the image")`));
+  check("the image's hint", await js<boolean>(`document.querySelector('[aria-label="Marking tools"]').textContent.includes("pick a tool (R, A, O, P) and draw on the image")`));
+  await waitFor("the image's size in the header", () => js<boolean>(`!!document.querySelector("header [data-image-size]")`));
+  equal("the header shows the image's size by its name", await js<string>(`document.querySelector("header [data-image-size]").textContent`), "200 × 100");
+  await sameKeys("image", '[aria-label="Marking tools"]', [["Pan", "V"], ["Area", "R"], ["Arrow", "A"], ["Circle", "O"], ["Pen", "P"]], { hide: true });
+  check(
+    "the image's dock has the colours and Undo (off with no mark under way), as the PDF's",
+    await js<boolean>(`(() => { const d = document.querySelector('[aria-label="Marking tools"]'); return ["Colour: Red", "Colour: Yellow", "Colour: Blue"].every((l) => !!d.querySelector('[aria-label="' + l + '"]')) && d.querySelector('[aria-label="Undo"]')?.disabled === true; })()`),
+  );
   // Keys on an image: P picks the pen, V the hand, Escape goes back to the hand; then the area by click.
   await pressKey("p", "KeyP");
   await waitFor("the pen by its key", async () => (await pressedTool()) === "Pen");
@@ -3898,6 +3979,46 @@ async function imageReview(): Promise<void> {
   check("the picture shows the red half, cropped from the image's own pixels", pr! > 180 && pg! < 60 && pb! < 60 && pic.w < 100 && pic.h <= 100, pic);
   equal("the panel says marked area, no page", (await cards()).find((c) => c.text.includes("Soften"))?.lines, "marked area");
   await shotHere("6-image-marked-area");
+
+  // Colours, the circle and Undo, as on a PDF: a blue circle; Cmd/Ctrl+Z and Undo take a mark back.
+  await clickLabelled("Colour: Blue");
+  await pressKey("o", "KeyO");
+  await waitFor("the circle by its key", async () => (await pressedTool()) === "Circle");
+  await dragOnPage(1, [0.65, 0.4], [0.85, 0.6]);
+  await waitFor("Undo on, with a mark under way", () => js<boolean>(`document.querySelector('[aria-label="Marking tools"] [aria-label="Undo"]').disabled === false`));
+  await dragOnPage(1, [0.92, 0.1], [0.97, 0.3]);
+  await js(`document.activeElement?.blur()`);
+  await pressUndoKey();
+  await sleep(150);
+  check("Cmd/Ctrl+Z takes back the last mark, the circle stays", await js<boolean>(`!!document.querySelector("[data-image-view] [data-popover] textarea")`));
+  await clickLabelled("Comment…", "[data-image-view] [data-popover] textarea");
+  await type("Ring the legend.");
+  await clickButton("Add draft");
+  const circled = await waitFor("the circle's thread stored", () => storedOf(file).threads.find((x) => x.messages[0]?.text === "Ring the legend."));
+  const circleMarks = (circled.anchor as { hint?: { marks?: { tool: string; color: string }[] } }).hint?.marks ?? [];
+  equal("one blue circle kept with the comment", circleMarks.map((m) => [m.tool, m.color]), [["circle", "#3b82f6"]]);
+  const blueAt = (fx: number, fy: number) =>
+    js<boolean>(`(() => {
+      const c = document.querySelector("[data-zoom-surface] > canvas"); const p = document.querySelector('[data-image-view] [data-page="1"]').getBoundingClientRect(); const cr = c.getBoundingClientRect();
+      const k = c.width / cr.width; const x = Math.round((p.left + p.width * ${fx} - cr.left) * k); const y = Math.round((p.top + p.height * ${fy} - cr.top) * k);
+      const d = c.getContext("2d").getImageData(x - 5, y - 5, 11, 11).data;
+      for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 60 && d[i + 2] > 150 && d[i] < 120) return true;
+      return false;
+    })()`);
+  // The circle's top: its centre (0.75, 0.5), its radius half the drag (about 22 of the image's 100 pixels).
+  await waitFor("the blue circle on the canvas", () => blueAt(0.75, 0.276));
+  await cdp.send("Page.reload");
+  await waitFor("the image again", () => js<boolean>(`!!document.querySelector('.roast-page img[data-render]')?.complete && !!document.querySelector("[data-zoom-surface] > canvas")`));
+  await waitFor("after a reload the circle is still blue", () => blueAt(0.75, 0.276));
+  // Undo takes back the only mark: no comment box, Undo off again.
+  await pressKey("r", "KeyR");
+  await dragOnPage(1, [0.55, 0.15], [0.6, 0.3]);
+  await waitFor("a comment box", () => js<boolean>(`!!document.querySelector("[data-image-view] [data-popover] textarea")`));
+  await clickLabelled("Undo", '[aria-label="Marking tools"] [aria-label="Undo"]');
+  await waitFor("Undo: no mark, no comment box", () => js<boolean>(`!document.querySelector("[data-image-view] [data-popover] textarea") && document.querySelector('[aria-label="Marking tools"] [aria-label="Undo"]').disabled`));
+  await clickTitled("Delete draft", `#thread-${circled.id}`);
+  await clickButton("Delete");
+  await waitFor("the circle's draft deleted", () => !storedOf(file).threads.some((x) => x.id === circled.id));
   await clickButton("Submit");
   const out = await ended(run, "Submit of the image review");
   sameText(
@@ -4003,7 +4124,11 @@ async function imageCanvas(): Promise<void> {
   check("opens at Fit: the whole image, scaled to fit", near(s.page.w, W * fitScale, 1.5) && near(s.page.h, H * fitScale, 1.5), { page: s.page, fitScale });
   check("…centred in the free part of the canvas", near(s.page.l + s.page.w / 2, (free.l + free.r) / 2, 1.5) && near(s.page.t + s.page.h / 2, (free.t + free.b) / 2, 1.5), { page: s.page, free });
   check("…Fit pressed, the level shown, the hint at the bottom left, no minimap", s.fit && s.level === `${Math.round(fitScale * 100)}%` && s.hint && !s.minimap, s);
-  check("the dock: Pan, Area, Arrow, Pen, the whole image, Hide marks", await js<boolean>(`["Pan", "Area", "Arrow", "Pen", "Comment on the whole image", "Hide marks"].every((l) => !!document.querySelector('[aria-label="Marking tools"] [aria-label="' + l + '"]'))`));
+  check(
+    "the dock: Pan, Area, Arrow, Circle, Pen, the colours, Undo, Hide marks, the whole image",
+    await js<boolean>(`["Pan", "Area", "Arrow", "Circle", "Pen", "Colour: Red", "Colour: Blue", "Undo", "Hide marks", "Comment on the whole image"].every((l) => !!document.querySelector('[aria-label="Marking tools"] [aria-label="' + l + '"]'))`),
+  );
+  equal("the header shows the image's size", await js<string>(`document.querySelector("header [data-image-size]")?.textContent ?? ""`), `${W} × ${H}`);
   check("a soft shadow under the image, on a dot grid", await js<boolean>(`getComputedStyle(document.querySelector('[data-image-view] [data-page="1"]')).boxShadow !== "none" && getComputedStyle(document.querySelector("[data-image-view]")).backgroundImage.includes("radial-gradient")`));
   await shotHere("12g-image-fit");
 
@@ -4060,7 +4185,7 @@ async function imageCanvas(): Promise<void> {
   await cdp.send("Emulation.setEmulatedMedia", { features: [] });
 
   // Pan: Space + drag in any tool, and the hand. Nothing loses the image.
-  await pressKey("b", "KeyB");
+  await pressKey("r", "KeyR");
   await waitFor("the area tool", async () => (await pressedTool()) === "Area");
   free = freeBox(await imageNow()); // the status line under the header may have come or gone
   const mid = { x: (free.l + free.r) / 2, y: (free.t + free.b) / 2 };
@@ -4104,7 +4229,7 @@ async function imageCanvas(): Promise<void> {
   equal("+ four times from 1:1: 300%", s.level, "300%");
   centre = imagePixelAt(s, W, mid.x, mid.y);
   check("…still over the red quarter", centre.x > 40 && centre.x < 760 && centre.y > 30 && centre.y < 460, centre);
-  await pressKey("b", "KeyB");
+  await pressKey("r", "KeyR");
   await waitFor("the area tool", async () => (await pressedTool()) === "Area");
   const from = { x: mid.x - 90, y: mid.y - 60 };
   const to = { x: mid.x + 90, y: mid.y + 60 };
@@ -4391,6 +4516,7 @@ async function markdownFigures(): Promise<void> {
   await waitText("the figures doc", "Kiln Layout");
   const mocked = await figuresOnPage({ image: [5, 5], diagram: [9, 12] });
   if (mocked) process.stdout.write("  (this build draws no figures yet: a stand-in with the renderer's marks is used)\n");
+  await sameKeys("markdown with figures", "[data-text-dock]", [["Select text", "T"], ["Area", "R"], ["Cut", "X"]], { hide: false });
   check("a figure is focusable and says it opens", await js<boolean>(`document.querySelector('[data-figure-kind="image"]').tabIndex === 0 && getComputedStyle(document.querySelector('[data-figure-kind="image"]')).cursor === "zoom-in"`));
 
   // The image: a box on its red half.
@@ -4401,9 +4527,11 @@ async function markdownFigures(): Promise<void> {
   );
   check("the image is enlarged, and fits the screen", fits.w > 240 && fits.h <= fits.vh, fits);
   // The lightbox's tools by key and by click; its hint names the keys.
-  check("the lightbox's hint", await js<boolean>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"]').textContent.includes("pick a tool (B, A, P) and draw on the image")`));
+  check("the lightbox's hint", await js<boolean>(`document.querySelector('[data-figure-lightbox] [aria-label="Marking tools"]').textContent.includes("pick a tool (R, A, O, P) and draw on the image")`));
   // The figure's canvas is the image review's: it zooms and fits again (step 12g has the rest).
   await figureCanvas();
+  // Its dock answers the same keys (Escape closes the figure, so not that).
+  await sameKeys("figure", '[data-figure-lightbox] [aria-label="Marking tools"]', [["Pan", "V"], ["Area", "R"], ["Arrow", "A"], ["Circle", "O"], ["Pen", "P"]], { hide: true, escape: false });
   await pressKey("a", "KeyA");
   await waitFor("the arrow by its key, in the lightbox", async () => (await pressedTool("[data-figure-lightbox]")) === "Arrow");
   await clickLabelled("Area", '[data-figure-lightbox] [aria-label="Area"]');
@@ -4652,7 +4780,7 @@ async function webPage(): Promise<void> {
 
   // An area: R (typed in the page, the bridge passes it on) picks the box; draw over the map.
   await pressKey("r", "KeyR");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Mark an area");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await dragInFrame("#map", [0.05, 0.1], [0.6, 0.9]);
   await waitText("the marked area's comment box", "Marked area");
@@ -4670,8 +4798,8 @@ async function webPage(): Promise<void> {
   const ink = await pictureInk(pictureFile);
   if (SHOTS && fs.existsSync(pictureFile)) fs.copyFileSync(pictureFile, path.join(SHOTS, "web-area-picture.png"));
   check("it shows the page: the area's text (dark pixels) and the red mark", ink.dark > 40 && ink.red > 40 && ink.w > 100, ink);
-  await clickLabelled("Comment on text");
-  await waitFor("back to text", async () => (await pressedTool()) === "Comment on text");
+  await clickLabelled("Select text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
   await shotHere("web-1-rendered");
 
   // Source: the code view of the same file.
@@ -4809,7 +4937,7 @@ async function scrollPanels(threadsOf: () => WebThread[]): Promise<void> {
   await frameJs(`document.getElementById("inner").scrollTop = 120`);
   const before = threadsOf().length;
   await pressKey("r", "KeyR");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Mark an area");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await dragInFrame("#inner", [0.2, 0.25], [0.7, 0.55]);
   await waitText("the marked area's comment box", "Marked area");
@@ -4819,8 +4947,8 @@ async function scrollPanels(threadsOf: () => WebThread[]): Promise<void> {
   const panelArea = threadsOf().at(-1)!;
   const hint = (panelArea.anchor as { hint?: { scroll?: { x: number; y: number } } } | null)?.hint;
   check("the area sits on the scrolled panel, with its scroll offset", panelArea.anchor?.dom?.selector === "#inner" && hint?.scroll?.y === 120, panelArea.anchor);
-  await clickLabelled("Comment on text");
-  await waitFor("back to text", async () => (await pressedTool()) === "Comment on text");
+  await clickLabelled("Select text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
 
   const a = await outlineNow();
   check("the area's outline is drawn", !!a, a);
@@ -5032,7 +5160,7 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   // A marked area on the app: its picture goes next to the review's state file.
   const before = threadsOf().length;
   await pressKey("r", "KeyR");
-  await waitFor("the box tool", async () => (await pressedTool()) === "Mark an area");
+  await waitFor("the box tool", async () => (await pressedTool()) === "Area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await dragInFrame("#view", [0.02, 0.05], [0.5, 0.9]);
   await waitText("the marked area's comment box", "Marked area");
@@ -5046,8 +5174,8 @@ Next: reply to each thread with \`roast reply <id> "..."\`, add \`--resolve\` wh
   const appPictureFile = path.join(workDir, ".roast", "url", `localhost-${appPort}.pictures`, `${appArea.id}.png`);
   check("saved in .roast/url/<host>-<port>.pictures/, a PNG", fs.existsSync(appPictureFile) && isPng(fs.readFileSync(appPictureFile)));
   check("no .roast inside .roast/url", !fs.existsSync(path.join(workDir, ".roast", "url", ".roast")));
-  await clickLabelled("Comment on text");
-  await waitFor("back to text", async () => (await pressedTool()) === "Comment on text");
+  await clickLabelled("Select text");
+  await waitFor("back to text", async () => (await pressedTool()) === "Select text");
 
   // The app goes down: the frame says so, then comes back by itself.
   await stopApp(app);
@@ -5161,7 +5289,7 @@ async function webDock(): Promise<void> {
   check("the dock has back, forward, reload and the path, left of the tools", await js<boolean>(`(() => {
     const d = document.querySelector("[data-web-dock]"); if (!d) return false;
     const x = (sel) => d.querySelector(sel)?.getBoundingClientRect().left ?? NaN;
-    return x('[aria-label="Back"]') < x('[aria-label="Forward"]') && x('[aria-label="Forward"]') < x('[aria-label="Reload the page"]') && x('[aria-label="Reload the page"]') < x("[data-frame-path]") && x("[data-frame-path]") < x('[aria-label="Comment on text"]');
+    return x('[aria-label="Back"]') < x('[aria-label="Forward"]') && x('[aria-label="Forward"]') < x('[aria-label="Reload the page"]') && x('[aria-label="Reload the page"]') < x("[data-frame-path]") && x("[data-frame-path]") < x('[aria-label="Select text"]');
   })()`));
   await waitFor("Back and Forward off on the first page", async () => (await dockDisabled("Back")) && (await dockDisabled("Forward")));
   await shotHere("web-dock-1-wide");
@@ -5183,6 +5311,7 @@ async function webDock(): Promise<void> {
     return all.includes("Low tide at the far pier") && all.includes("tide table for the harbour");
   });
 
+  await sameKeys("web", "[data-web-dock]", [["Select text", "T"], ["Area", "R"], ["Arrow", "A"], ["Pen", "P"]], { hide: true });
   // Interact: the page's own clicks, selections and keys; no roast popovers, no thread clicks.
   await pressKey("i", "KeyI");
   await waitFor("Interact on", () => dockPressed("data-interact"));
@@ -5206,19 +5335,19 @@ async function webDock(): Promise<void> {
   check("…and the tab left it alone: still Interact", (await dockPressed("data-interact")) && (await pressedTool()) === null);
   equal("no thread made in Interact", threadsOf().length, 2);
   await pressKey("i", "KeyI");
-  await waitFor("I again: back to the last tool", async () => (await pressedTool()) === "Comment on text" && !(await dockPressed("data-interact")));
+  await waitFor("I again: back to the last tool", async () => (await pressedTool()) === "Select text" && !(await dockPressed("data-interact")));
   // From a mark tool: Interact lets the page have the pointer; I goes back to the mark tool.
   await pressKey("r", "KeyR");
-  await waitFor("the area tool", async () => (await pressedTool()) === "Mark an area");
+  await waitFor("the area tool", async () => (await pressedTool()) === "Area");
   await waitFor("the page ready to draw on", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "auto"`));
   await clickLabelled("Interact with the page", dockButton("Interact with the page"));
   await waitFor("the overlay lets the page have the pointer", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "none"`));
   await clickInFrame("#count");
   await waitFor("a click reaches the button over the area tool", async () => (await frameJs<string>(`document.getElementById("count").textContent`)) === "Clicked 2");
   await clickLabelled("Interact with the page", dockButton("Interact with the page"));
-  await waitFor("leaving Interact: the area tool again", async () => (await pressedTool()) === "Mark an area");
+  await waitFor("leaving Interact: the area tool again", async () => (await pressedTool()) === "Area");
   await pressKey("t", "KeyT");
-  await waitFor("T: comment on text", async () => (await pressedTool()) === "Comment on text");
+  await waitFor("T: comment on text", async () => (await pressedTool()) === "Select text");
   await waitFor("the page's pointer back to the page", () => frameJs<boolean>(`document.querySelector("roast-overlay")?.style.pointerEvents === "none"`));
   // The control: out of Interact, a click on the highlight opens its thread. (A moment first: the dock just
   // changed size, and Chrome routes a click into the frame, another process, by where things were a moment ago.)

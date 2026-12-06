@@ -18,7 +18,7 @@ import { figureWhere, isFigureAnchor } from "../../lib/figures.ts";
 import { CARD_WIDTH, STACK_GAP, stackCards } from "../../lib/margin.ts";
 import { lastAgentMessage, threadCategory } from "../../lib/threadsModel.ts";
 import { CommentBox } from "../CommentBox.tsx";
-import type { Located } from "../PagedView.tsx";
+import type { Located } from "../../lib/locate.ts";
 import { ThreadCard, waitingForAgent, Working, type ThreadActions } from "../threads/ThreadCard.tsx";
 import { Button } from "../ui/button.tsx";
 

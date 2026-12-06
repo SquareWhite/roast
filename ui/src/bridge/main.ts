@@ -58,7 +58,7 @@ const MAX_QUOTE = 2000;
 const MAX_AREA_TEXT = 500;
 /** No more than this many boxes per thread go to the tab. */
 const MAX_BOXES = 12;
-/** How near a mark's line (CSS pixels) a press grabs it. (PagedView's.) */
+/** How near a mark's line (CSS pixels) a press grabs it. (The PDF and image views'.) */
 const GRAB_PX = 7;
 /** The page counts as settled this long after its last change (and its load). */
 const SETTLE_MS = 1200;
@@ -572,7 +572,7 @@ function start(): void {
   });
 
   // ---- moving marks: press on a mark's line and drag ----
-  // As on PDF pages and images (PagedView): the marks you're drawing for a
+  // As on PDF pages and images (pdf/PdfView, image/ImageView): the marks you're drawing for a
   // new comment, and the marks of your comments still all drafts, resolved or
   // not. A press on a mark's line grabs it, in any tool; a press that doesn't
   // move opens the thread. In the text tool the overlay lets presses through,
@@ -877,13 +877,7 @@ function start(): void {
         scheduleRender();
         return;
       case "undo":
-        pending = pending.slice(0, -1);
-        if (pending.length === 0) send({ type: "area-clear" });
-        else {
-          const area = pendingArea();
-          if (area) sendArea(area);
-        }
-        scheduleRender();
+        undoMark();
         return;
       case "reveal": {
         const l = located.get(m.id);
@@ -902,15 +896,35 @@ function start(): void {
   // offerStepKey). Copyright (c) backnotprop and Plannotator contributors.
   // Licence: MIT OR Apache-2.0.
 
+  /** Takes back the last stroke of the marks under way (the dock's Undo, Cmd/Ctrl+Z). */
+  function undoMark() {
+    pending = pending.slice(0, -1);
+    if (pending.length === 0) send({ type: "area-clear" });
+    else {
+      const area = pendingArea();
+      if (area) sendArea(area);
+    }
+    scheduleRender();
+  }
+
   /** The last keydown that bubbled up to the window. */
   let reachedWindow: KeyboardEvent | null = null;
   window.addEventListener(
     "keydown",
     (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (e.isComposing) return;
       const t = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       const tag = t?.tagName ?? "";
       if (t?.isContentEditable || tag === "TEXTAREA" || tag === "SELECT" || (tag === "INPUT" && !["button", "checkbox", "radio", "submit", "reset", "range", "color", "file"].includes((t as HTMLInputElement).type))) return;
+      // Cmd/Ctrl+Z takes back a mark under way (not in Interact: the page's own undo).
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === "z" || e.code === "KeyZ")) {
+        if (!interact && pending.length > 0) {
+          e.preventDefault();
+          undoMark();
+        }
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       const letter = /^[a-z]$/i.test(e.key) || (e.key.length === 1 && /^Key[A-Z]$/.test(e.code));
       if (interact) {
         if (letter) window.setTimeout(() => reachedWindow === e && !e.defaultPrevented && send({ type: "key", key: e.key, code: e.code }), 0);

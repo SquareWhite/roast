@@ -28,19 +28,19 @@ App (h-dvh, flex column, the page never scrolls)
 
 All are shadcn/Tailwind on roast's tokens, with Radix for toggle groups and tooltips. They come in with `roast-hud-in` (fade up 6 px, 200 ms). Colours: `bg-dock` / `text-dock-foreground` / `bg-dock-active` (the dark pill, the same in light and dark), `bg-hud` with `shadow-hud` (light panels and pills), `shadow-dock`, `shadow-menu`.
 
-### `HudSlot` and `HudInline`
+### `HudSlot`
 
 ```tsx
 <HudSlot at="bottom-center">…</HudSlot>   // "top-left" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right"
 ```
 
-Portals its children into that slot of the stage's HUD. A view never positions its own HUD. Slots: top-left and top-right 16 px in (top-right and bottom-right keep clear of the pinned panel), bottom-centre 20 px up and centred on the stage left of the panel, bottom-left/right 20 px up. On a phone (< 640 px) the bottom-left/right slots rise above the dock. Outside a stage, or inside `<HudInline>`, a slot renders in place: FigureLightbox wraps PagedView in `HudInline` so its dock sits above the figure in its own dialog.
+Portals its children into that slot of the stage's HUD. A view never positions its own HUD. Slots: top-left and top-right 16 px in (top-right and bottom-right keep clear of the pinned panel), bottom-centre 20 px up and centred on the stage left of the panel, bottom-left/right 20 px up. On a phone (< 640 px) the bottom-left/right slots rise above the dock. Outside a stage a slot renders in place. FigureLightbox's image view (`hud="local"`) puts its docks in slots of its own over the figure.
 
 ### `ToolDock` (dark pill)
 
 ```tsx
 <ToolDock label="Marking tools">
-  <DockTools value={tool} onChange={setTool} tools={[{ id: "box", label: "Box", icon: <BoxIcon />, keys: "B" }]} />
+  <DockTools value={tool} onChange={setTool} tools={dockTools(["box", "arrow"])} />   // hud/tools.tsx: the label, icon and key of each
   <DockSeparator />
   <DockSwatches value={color} onChange={setColor} colors={COLORS} name={(c) => COLOR_NAMES[c]} />
   <DockButton label="Undo" onClick={undo} disabled={!canUndo}><UndoIcon /></DockButton>
@@ -57,7 +57,29 @@ Portals its children into that slot of the stage's HUD. A view never positions i
 - `DockSeparator`, `DockText` (tabular numbers), and `dockItem` / `dockSurface` / `tipWithKey` for anything custom (a minimap).
 - Tooltips go above (`tipSide="top"`) since the dock is at the bottom.
 
-The marks dock is `marks/Toolbar.tsx`: `{ tool, withText, color, canUndo, onToolChange, onColorChange, onUndo, hint?, tipSide?, children? }`. Its keys stay in `marks/keys.ts` (V B A C P, Escape back to text), unchanged; `hint` is read out to a screen reader only; `children` go after the marks (an HTML file's Rendered/Source switch).
+The marks dock is `marks/Toolbar.tsx` (PDFs and images): `{ tools, tool, color, canUndo, hidden, onToolChange, onColorChange, onUndo, onHide, hint?, tipSide?, children? }`: the tools, the colours, Undo, Hide marks, then `children` (a page step, a comment on the whole image). `hint` is read out to a screen reader only.
+
+Every dock draws a tool the same way: `hud/tools.tsx` has each tool's icon, `dockTools(ids)` (label, icon and key for `DockTools`), `HideMarksButton` and `UndoButton`.
+
+### Tool keys (`lib/toolKeys.ts`)
+
+One key map for every dock, from the approved mockup. A view lists its tools (`PDF_TOOLS`, `IMAGE_TOOLS`, `WEB_TOOLS`, `DOC_TOOLS`, `CODE_TOOLS`) and asks `toolKey(event, { tools, initial, busy, hide?, interact?, canUndo? })` what a key does; a letter for a tool it lacks is left alone. Each tool has one label and one icon everywhere, and its tooltip shows the key.
+
+| Key | Does | Where |
+| --- | --- | --- |
+| T | Select text (comment on text) | markdown, code, PDF, web page |
+| V | Pan (Space + drag pans too, in any tool) | image, figure |
+| R | Area | markdown with figures, PDF, image, figure, web page |
+| A | Arrow | PDF, image, figure, web page |
+| O | Circle | PDF, image, figure |
+| P | Pen | PDF, image, figure, web page |
+| X | Cut | markdown, code |
+| I | Interact with the page | web page |
+| H | Hide marks | PDF, image, figure, web page |
+| Esc | Back to the first tool (Select text; Pan on an image), once nothing is under way | every view (in a figure, Escape closes it) |
+| ⌘Z / Ctrl+Z | Undo the last stroke of a mark under way | PDF, image, figure, web page |
+
+Keys never fire while typing (an input, a textarea, a select, contenteditable; so ⌘Z in a comment box is the box's own undo), with another modifier held, or inside an input method's composition. A non-Latin layout uses the letter on the key. In a web page's Interact, a key goes to roast only when the page didn't use it, and Escape is the page's.
 
 ### `ZoomDock`
 
@@ -113,7 +135,7 @@ A light pill, 36 px tall, rounded 12. `hudButton` styles a 32 px button inside i
 
 | Layer | z | Where |
 | --- | --- | --- |
-| Page marks and outlines | 2–5 | PagedView's canvas and regions, the pulse |
+| Page marks and outlines | 2–5 | The PDF pages' and the image's marks canvas and outlines, the pulse |
 | The view's sticky bits | 10–20 | DiffView's file headers |
 | HUD slots | 20 | `[data-hud]` |
 | Pinned Threads panel | 25 | `[data-threads-pinned]` |
@@ -132,15 +154,16 @@ A view is rendered by App inside `<Stage>`. It provides:
 2. **Its tool set**: one `ToolDock` in `<HudSlot at="bottom-center">`. Marks tools come from `marks/Toolbar.tsx` with the view's own controls as children (a page step, Split/Unified, Rendered/Source). The text views share App's `ReviewDock` (previous/next open thread, comment on the whole file, the HTML Rendered/Source switch) until each gets its own.
 3. **Optional panels**: `FloatingPanel` (top-left: pages, contents, files) and `HudPill` (top-left: an address bar; top-right: a status pill).
 4. **Zoom handlers**, if it zooms: its own scale, fed to a `ZoomDock` in `<HudSlot at="bottom-right">`.
-5. **Its thread locator** (`locate`, viewport rects for a thread) and, for a page that can show another page first, `reveal`, as PagedView and WebView do now. App uses them for the popover by a passage, the pulse, and scrolling to a picked thread.
+5. **Its thread locator** (`locate`, viewport rects for a thread) and, for a page that can show another page first, `reveal`, as the PDF, image and web views do. App uses them for the popover by a passage, the pulse, and scrolling to a picked thread.
 6. **After a zoom** that moves passages within the stage, fire `window.dispatchEvent(new Event("roast-layout"))`: App places the thread popover again (as on a resize).
-7. **Coordinates**: popovers in its own positioned box are fine (PagedView, WebView); anything App places (a cut's note box) is in stage pixels: call `toStage(clientX, clientY)`.
+7. **Coordinates**: popovers in its own positioned box are fine (PdfView, ImageView, WebView); anything App places (a cut's note box) is in stage pixels: call `toStage(clientX, clientY)`.
 
 What each view still needs from phase B:
 
-- **Web page**: done. One `WebDock` at the bottom (back, forward, reload and the page's path; T R A P; Interact I; Hide marks H; Rendered/Source), no HUD in the top slots, the pinned panel 72 px down (docs/web-pages.md).
+- **Web page**: done. One `WebDock` at the bottom (back, forward, reload and the page's path; Select text T, Area R, Arrow A, Pen P; Interact I; Hide marks H; Rendered/Source), no HUD in the top slots, the pinned panel 72 px down (docs/web-pages.md).
 - **PDF** (built, `components/pdf/`): stays in `scroll` mode, so popovers by a passage, a picked thread's scroll and the cut's note box work unchanged; a zoom resizes the pages and scrolls the stage to keep the point under the pointer. ZoomDock (Width / Page, ctrl/⌘+wheel, pinch, `+ - 0`), a page step in the dock (a pill at the top right on a phone), page thumbnails in a FloatingPanel with thread dots, numbered margin pins. The zoom dock rises above the tool dock when they'd meet.
-- **Image**: done (`image/ImageView.tsx`, maths in `lib/zoom.ts`): `fill` mode, a dot grid, opens centred at Fit (never past 100%), wheel or pinch zooms about the cursor, a two-finger scroll pans once zoomed, Space + drag or the hand (V) pans, keys 0 / 1 / + / −, ZoomDock (Fit, 1:1), a minimap bottom left (top left on a phone) once the image overflows, a hint at Fit. Marks live in page widths, drawn on one stage-sized canvas, so they follow the view. It sets `reveal` too: a thread picked in the list pans to its area. FigureLightbox uses the same view (`hud="local"`: its docks float over the figure's canvas, no stage HUD).
+  Its dock: Select text, Area, Arrow, Circle, Pen, the colours, Undo, Hide marks (H hides the highlights, outlines, marks and pins; picking a thread shows them again).
+- **Image**: done (`image/ImageView.tsx`, maths in `lib/zoom.ts`): `fill` mode, a dot grid, opens centred at Fit (never past 100%), wheel or pinch zooms about the cursor, a two-finger scroll pans once zoomed, Space + drag or the hand (V) pans, keys 0 / 1 / + / −; the marks dock as a PDF's (Pan, Area, Arrow, Circle, Pen, the colours, Undo, Hide marks, a comment on the whole image); the header shows the image's size by its name (`1600 × 1000`); ZoomDock (Fit, 1:1), a minimap bottom left (top left on a phone) once the image overflows, a hint at Fit. Marks live in page widths, drawn on one stage-sized canvas, so they follow the view. It sets `reveal` too: a thread picked in the list pans to its area. FigureLightbox uses the same view (`hud="local"`: its docks float over the figure's canvas, no stage HUD).
 - **Markdown**: done (see "Text views" below).
 - **Code**: done (see "Text views" below); maybe a symbols panel later.
 - **Diff** (done, phase B): App renders `DiffView` straight on the stage (`scroll`, full width), not through `TextFileView`. Its Files tree is a FloatingPanel (top left; on a phone it opens from the dock) and the diff starts right of it on a wide screen; its dock has file steps, Split / Unified, next open thread and the whole-change comment. Threads show as cards under their lines (`ThreadCard variant="inline"`), so App opens no popover for them (`showsInline` in `lib/diffModel.ts`); a changed thread still gets one. See docs/code-review.md.
@@ -152,5 +175,5 @@ A markdown doc, a code file and an HTML file's source render in `TextStage`. App
 - **The column**: a doc reads in a ~680 px column, code gets up to 1100 px. Pinned, the stage's padding keeps it clear of the panel and it centres in what's left.
 - **Margin cards** (`MarginCards.tsx`): unpinned, with room (`lib/margin.ts` `marginLayout`: a doc from about 1190 px of stage, code from about 980), each open thread on a passage gets a 300 px card beside it. The column stays centred while the cards fit, else it moves left (never under the Contents panel) and narrows to 600 px; narrower still, no cards. Cards stack without overlapping (`stackCards`): each by its passage or just under the card above; a focused card stays by its passage and the ones above move up. A card folds to where, your message and the agent's reply (a draft in the draft yellow; a cut draft one line with Add note); a click opens it to the whole thread (ThreadCard's popover variant, same width), Escape folds it. With cards on, a click on a highlight, a pick in the menu or N opens the card instead of a popover; resolved threads (no card) still get the popover. App learns which threads have cards through `onCards` (null: cards off).
 - **Contents** (`Contents.tsx`, `lib/contents.ts`): a FloatingPanel top left with the h1–h3 headings, the section being read (from the headings' tops as the stage scrolls), an amber count of open threads per section (a section runs to the next listed heading), a click scrolls there. Only with 2+ headings; it starts folded when it would cover the column.
-- **Dock**: Select text (T), Area (R: a rendered doc with figures; a click on a figure opens it enlarged), Cut (X: a selection, or gutter lines, is cut at once and the note box follows), Escape back to Select; Comment on the whole doc (file); a doc's **Source** switch; an HTML file's Rendered/Source switch after them. Keys never fire while typing, with a modifier, or in a dialog (`lib/textTools.ts`).
+- **Dock**: Select text (T), Area (R: a rendered doc with figures; a click on a figure opens it enlarged), Cut (X: a selection, or gutter lines, is cut at once and the note box follows), Escape back to Select; Comment on the whole doc (file); a doc's **Source** switch; an HTML file's Rendered/Source switch after them. Keys never fire while typing, with a modifier, or in a dialog (`lib/toolKeys.ts`).
 - **Source** (`lib/sourceMap.ts`): the raw markdown in the code view (coloured with a markdown grammar registered privately as `MARKDOWN_SOURCE`, so ```md fences and diffs stay plain). Threads stay anchored to the rendered text: a thread's span maps onto the source by a greedy walk of each line range (rendering only drops syntax), falling back to whole lines; a selection or gutter lines in the source map back to the rendered text, so a thread made in Source shows in the rendered doc and the agent gets the same kind of quote.

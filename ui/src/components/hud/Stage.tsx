@@ -12,8 +12,7 @@
 // FloatingPanel or a HudPill in <HudSlot at="…">, and the slot puts it in
 // its corner. The slots keep clear of the pinned Threads panel through the
 // `--threads-inset` CSS variable (its width and margin, 0 when it's not
-// pinned). Inside a dialog that has no HUD (a figure, enlarged), wrap the
-// view in <HudInline>: its slots then render in place.
+// pinned). Outside a stage a slot renders in place.
 
 import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -36,20 +35,15 @@ const SLOT_CLASS: Record<HudArea, string> = {
 
 type Slots = Partial<Record<HudArea, HTMLElement>>;
 
-/** The HUD's slots; "inline" renders slots in place (no HUD); null: no stage at all (in place too). */
-const HudContext = createContext<Slots | "inline" | null>(null);
+/** The HUD's slots; null: no stage (slots render in place). */
+const HudContext = createContext<Slots | null>(null);
 
-/** Puts its children in a HUD slot of the stage (in place, outside a stage or inside <HudInline>). */
+/** Puts its children in a HUD slot of the stage (in place, outside a stage). */
 export function HudSlot({ at, children }: { at: HudArea; children: ReactNode }) {
   const hud = useContext(HudContext);
-  if (hud === null || hud === "inline") return <>{children}</>;
+  if (hud === null) return <>{children}</>;
   const el = hud[at];
   return el ? createPortal(children, el) : null;
-}
-
-/** Slots under this render in place: for a view drawn in a dialog of its own (FigureLightbox). */
-export function HudInline({ children }: { children: ReactNode }) {
-  return <HudContext.Provider value="inline">{children}</HudContext.Provider>;
 }
 
 export interface StageProps {

@@ -948,7 +948,7 @@
   color: var(--destructive);
 }
 
-/* ---- PDF pages and images (components/PagedView.tsx) ---- */
+/* ---- PDF pages and images (components/pdf/PdfPage.tsx, components/image/ImageView.tsx) ---- */
 
 .roast-page {
   --scale-round-x: 1px;
@@ -1119,16 +1119,16 @@ article.doc [data-figure-state="resolved"]::after {
   max-width: none;
 }
 /* Area (R): the text stays put; the figures take the click and open enlarged to mark an area. */
-article.doc[data-text-tool="area"] {
+article.doc[data-text-tool="box"] {
   user-select: none;
   -webkit-user-select: none;
 }
-article.doc[data-text-tool="area"] .doc-figure {
+article.doc[data-text-tool="box"] .doc-figure {
   cursor: crosshair;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--highlight) 45%, transparent);
   transition: box-shadow 150ms ease-out;
 }
-article.doc[data-text-tool="area"] .doc-figure:hover {
+article.doc[data-text-tool="box"] .doc-figure:hover {
   box-shadow: 0 0 0 3px var(--highlight);
 }
 /* Cut (X): a selection shows what goes, in the cut's red. */

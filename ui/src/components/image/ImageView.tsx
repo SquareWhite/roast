@@ -7,9 +7,9 @@
 //   pinch) zooming about the pointer, two fingers pinching about their
 //   midpoint and panning with it, the finger left behind carrying on the pan,
 //   Safari's gesture events, eased jumps (none under reduced motion);
-// - the marks (drawing, dragging a mark, the picture of the area) as
-//   PagedView.tsx has them, from packages/ui/components/ImageAnnotator/Canvas.tsx
-//   and index.tsx.
+// - the marks (drawing, dragging a mark, the picture of the area) and the
+//   dock's colours and undo, as the PDF view has them, from
+//   packages/ui/components/ImageAnnotator/Canvas.tsx, index.tsx and Toolbar.tsx.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 //
 // The image is laid out at its size on screen (its own pixels times the
@@ -26,7 +26,7 @@
 //   └─ HUD: tool dock, zoom dock, minimap or hint (the stage's slots, or local ones in a dialog)
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { ArrowUpRight, Eye, EyeOff, Hand, ImageOff, MessageSquarePlus, Pencil, Square } from "lucide-react";
+import { ImageOff, MessageSquarePlus } from "lucide-react";
 import type { StateResponse } from "../../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
@@ -35,6 +35,7 @@ import { useMedia } from "../../lib/popover.ts";
 import { boundsToRect, containsPoint } from "../../lib/rect.ts";
 import { stageMoved } from "../../lib/stage.ts";
 import { isImeCompositionKey } from "../../lib/submitKey.ts";
+import { IMAGE_TOOLS, isTypingTarget, toolKey, type ImageTool } from "../../lib/toolKeys.ts";
 import {
   centreOf,
   centreOn,
@@ -58,21 +59,21 @@ import {
   type View,
 } from "../../lib/zoom.ts";
 import { CommentBox } from "../CommentBox.tsx";
-import { DockButton, DockSeparator, DockTools, HudSlot, ToolDock, ZoomDock, type HudArea, type ZoomPreset } from "../hud/index.ts";
-import type { FigureImage, Locate } from "../PagedView.tsx";
+import { DockButton, HudSlot, ZoomDock, type HudArea, type ZoomPreset } from "../hud/index.ts";
+import type { FigureImage } from "../../lib/figureDom.ts";
+import type { Locate } from "../../lib/locate.ts";
 import { useThreadsUi } from "../threads/ThreadsUi.tsx";
 import { AnchoredPopover } from "../ui/popover.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
 import { compactMarks, isMarksHint, makePicture, type MarksHint } from "../marks/area.ts";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "../marks/history.ts";
 import { strokeAt } from "../marks/hit.ts";
-import { isTypingTarget, toolForKey } from "../marks/keys.ts";
 import { marksBounds, renderStroke } from "../marks/render.ts";
-import { COLORS, STROKE_PX, type Point, type Stroke, type Tool } from "../marks/types.ts";
+import { Toolbar } from "../marks/Toolbar.tsx";
+import { COLORS, STROKE_PX, type Point, type Stroke } from "../marks/types.ts";
 import { Minimap } from "./Minimap.tsx";
 
-/** Pan (the hand), or a marking tool. */
-export type ImageTool = "pan" | Exclude<Tool, "circle">;
+
 
 export interface ImageViewProps {
   loaded: StateResponse;
@@ -95,6 +96,8 @@ export interface ImageViewProps {
   onBusy?: (busy: boolean) => void;
   /** "stage": the docks go in the stage's HUD. "local": over the canvas itself (a dialog with no HUD). */
   hud?: "stage" | "local";
+  /** The picture's own size in pixels, once it's loaded (the header's size badge). */
+  onSize?: (size: { w: number; h: number } | null) => void;
 }
 
 /** The picture drawn: the file's image or a figure. */
@@ -140,20 +143,6 @@ const LOCAL_SLOT: Record<HudArea, string> = {
 
 const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The key's letter, upper case; a non-Latin letter counts as the Latin one on its key. */
-function letterOf(e: KeyboardEvent): string {
-  if (/^[a-z]$/i.test(e.key)) return e.key.toUpperCase();
-  if (e.key.length === 1 && /\p{L}/u.test(e.key)) return /^Key([A-Z])$/.exec(e.code ?? "")?.[1] ?? "";
-  return "";
-}
-
-const TOOLS: { id: ImageTool; label: string; icon: ReactNode; keys: string }[] = [
-  { id: "pan", label: "Pan", icon: <Hand />, keys: "V" },
-  { id: "box", label: "Area", icon: <Square />, keys: "B" },
-  { id: "arrow", label: "Arrow", icon: <ArrowUpRight />, keys: "A" },
-  { id: "pen", label: "Pen", icon: <Pencil />, keys: "P" },
-];
-
 const PRESETS: ZoomPreset[] = [
   { id: "fit", label: "Fit", title: "Fit to the screen", keys: "0" },
   { id: "actual", label: "1:1", title: "Actual size", keys: "1" },
@@ -174,7 +163,7 @@ interface GestureLike extends Event {
   clientY: number;
 }
 
-export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onMoveMarks, offline, figure, onBusy, hud = "stage" }: ImageViewProps) {
+export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onMoveMarks, offline, figure, onBusy, hud = "stage", onSize }: ImageViewProps) {
   const ui = useThreadsUi();
   const phone = useMedia(PHONE_QUERY);
   const local = hud === "local";
@@ -220,6 +209,14 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       alive = false;
     };
   }, [loaded.session, figure]);
+
+  // The picture's own size, for the header.
+  const picW = pic?.w ?? 0;
+  const picH = pic?.h ?? 0;
+  useEffect(() => {
+    if (!onSize) return;
+    onSize(picW > 0 && picH > 0 ? { w: picW, h: picH } : null);
+  }, [onSize, picW, picH]);
 
   useEffect(() => () => {
     if (file) URL.revokeObjectURL(file.url);
@@ -366,6 +363,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
   // An image review opens on the hand (look first); a figure, opened to be marked, on the area tool.
   const [tool, setTool] = useState<ImageTool>(figure ? "box" : "pan");
   const [hidden, setHidden] = useState(false);
+  const [color, setColor] = useState<string>(COLORS[0]);
   const [marks, setMarks] = useState<MarksState | null>(null);
   const marksPop = useLinger(marks && marks.strokes.length > 0 ? marks : null);
   /** A draft comment's marks while you drag one of them. */
@@ -384,6 +382,9 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
   useEffect(() => onBusy?.(busy), [busy, onBusy]);
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const canUndo = (marks?.strokes.length ?? 0) > 0;
+  const canUndoRef = useRef(canUndo);
+  canUndoRef.current = canUndo;
 
   // Every placed area thread shows: open ones as they are, resolved ones faint (and still clickable).
   const placed = useMemo(() => threads.filter((t) => t.anchor?.page !== undefined && t.anchor.rect && !t.lost), [threads]);
@@ -543,9 +544,17 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       if (e.defaultPrevented) return;
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (outside(target) || isTypingTarget(target) || isImeCompositionKey(e)) return;
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && letterOf(e) === "Z" && busyRef.current) {
-        e.preventDefault();
-        act.current.undo();
+      // The dock's keys (lib/toolKeys.ts): a tool's letter, H, Escape back to the hand, Cmd/Ctrl+Z.
+      const k = toolKey(
+        { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target },
+        { tools: IMAGE_TOOLS, initial: "pan", busy: busyRef.current, hide: true, canUndo: canUndoRef.current },
+      );
+      if (k) {
+        // Escape also drops a mark under way (below); with nothing under way it's back to the hand.
+        if (e.key !== "Escape") e.preventDefault();
+        if ("tool" in k) setTool(k.tool);
+        else if ("hide" in k) setHidden((h) => !h);
+        else if ("undo" in k) act.current.undo();
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -561,29 +570,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       if (zoomKey) {
         e.preventDefault();
         zoomKey();
-        return;
       }
-      if (e.key === "Escape") {
-        // Escape drops a mark under way (below); with nothing under way, back to the hand.
-        if (!busyRef.current) setTool("pan");
-        return;
-      }
-      if (e.shiftKey) return;
-      const letter = letterOf(e);
-      if (letter === "V") {
-        e.preventDefault();
-        setTool("pan");
-        return;
-      }
-      if (letter === "H") {
-        e.preventDefault();
-        setHidden((h) => !h);
-        return;
-      }
-      const next = toolForKey({ key: e.key, code: e.code, target, isComposing: e.isComposing, keyCode: e.keyCode }, { withText: false, busy: busyRef.current });
-      if (!next || next === "text" || next === "circle") return;
-      e.preventDefault();
-      setTool(next);
     };
     const onUp = (e: KeyboardEvent) => {
       if (e.key !== " ") return;
@@ -740,7 +727,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     }
     const onImage = at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= aspect;
     if (tool === "pan" || !onImage) return pan();
-    const stroke: Stroke = { id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, tool, points: [at], color: COLORS[0], size: STROKE_PX / (pic.w * viewRef.current.scale) };
+    const stroke: Stroke = { id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, tool, points: [at], color, size: STROKE_PX / (pic.w * viewRef.current.scale) };
     press.current = { kind: "draw", ...base, stroke };
     setMarks((m) => ({ ...(m ?? EMPTY_MARKS), currentStroke: stroke }));
   };
@@ -891,6 +878,23 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     }
   }, [box, view, pic, shown, focusId, marks, hidden]);
 
+  // The zoom dock rises above the tool dock when the two would meet (a phone,
+  // where the tool dock takes two rows; a narrow stage): by how much its
+  // slot's bottom (where it sits unlifted) runs past the tool dock's top. As
+  // the PDF view does it.
+  const zoomWrapRef = useRef<HTMLDivElement>(null);
+  const [lift, setLift] = useState(0);
+  useLayoutEffect(() => {
+    const wrap = zoomWrapRef.current;
+    const toolsEl = local ? rootRef.current?.querySelector('[role="toolbar"][aria-label="Marking tools"]') : document.querySelector('[data-hud-slot="bottom-center"] [role="toolbar"]');
+    const tools = toolsEl?.getBoundingClientRect();
+    const zoomDock = wrap?.firstElementChild?.getBoundingClientRect();
+    const slotBox = wrap?.parentElement?.getBoundingClientRect();
+    let next = 0;
+    if (tools && zoomDock && slotBox && tools.right + 8 > zoomDock.left && zoomDock.right + 8 > tools.left) next = Math.max(0, Math.ceil(slotBox.bottom - (tools.top - 10)));
+    if (Math.abs(next - lift) > 1) setLift(next);
+  });
+
   // ---- render ----
 
   const slot = (at: HudArea, children: ReactNode) =>
@@ -900,21 +904,25 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       <HudSlot at={at}>{children}</HudSlot>
     );
 
-  const tipSide = "top" as const;
   const dock = (
-    <ToolDock label="Marking tools">
-      <DockTools value={tool} onChange={setTool} tipSide={tipSide} tools={TOOLS} />
-      <DockSeparator />
+    <Toolbar
+      tools={IMAGE_TOOLS}
+      tool={tool}
+      color={color}
+      canUndo={canUndo}
+      hidden={hidden}
+      onToolChange={setTool}
+      onColorChange={setColor}
+      onUndo={undo}
+      onHide={() => setHidden((h) => !h)}
+      hint="Pan with V, or pick a tool (R, A, O, P) and draw on the image to comment on an area"
+    >
       {!figure && (
         <DockButton label="Comment on the whole image" onClick={ui.writeWhole}>
           <MessageSquarePlus />
         </DockButton>
       )}
-      <DockButton label="Hide marks" keys="H" active={hidden} onClick={() => setHidden((h) => !h)}>
-        {hidden ? <EyeOff /> : <Eye />}
-      </DockButton>
-      <span className="sr-only">Pan with V, or pick a tool (B, A, P) and draw on the image to comment on an area</span>
-    </ToolDock>
+    </Toolbar>
   );
 
   if (error) {
@@ -1018,16 +1026,18 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
         lim &&
         slot(
           "bottom-right",
-          <ZoomDock
-            zoom={view.scale}
-            onZoomIn={() => zoomStep(1)}
-            onZoomOut={() => zoomStep(-1)}
-            canZoomIn={view.scale < lim.max - 1e-3}
-            canZoomOut={view.scale > lim.min + 1e-3}
-            presets={phone ? PRESETS.slice(0, 1) : PRESETS}
-            preset={mode}
-            onPreset={(id) => (id === "fit" ? fit() : actual())}
-          />,
+          <div ref={zoomWrapRef} style={{ marginBottom: lift }}>
+            <ZoomDock
+              zoom={view.scale}
+              onZoomIn={() => zoomStep(1)}
+              onZoomOut={() => zoomStep(-1)}
+              canZoomIn={view.scale < lim.max - 1e-3}
+              canZoomOut={view.scale > lim.min + 1e-3}
+              presets={phone ? PRESETS.slice(0, 1) : PRESETS}
+              preset={mode}
+              onPreset={(id) => (id === "fit" ? fit() : actual())}
+            />
+          </div>,
         )}
       {showMinimap &&
         slot(

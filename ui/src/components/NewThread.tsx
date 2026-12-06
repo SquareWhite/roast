@@ -1,6 +1,6 @@
 // What a selection (or a gutter pick) offers: Comment and Cut. Comment opens
 // the box for the comment; Cut cuts at once, then offers the cut's optional
-// note (CutNote). Shared by the text views (App) and PDF text (PagedView).
+// note (CutNote). Shared by the text views (App) and PDF text (pdf/PdfView).
 // The Cut button sits beside Comment as Plannotator's selection toolbar puts
 // Delete (packages/ui/components/AnnotationToolbar.tsx, the DELETION button).
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.

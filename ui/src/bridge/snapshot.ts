@@ -2,7 +2,7 @@
 // page (the tab can't read another origin's pixels). Best effort: the part of
 // the page around the area is copied with its computed styles inlined, put
 // in an SVG <foreignObject>, drawn to a canvas, cropped, and the marks drawn
-// on top: a PNG data URL, as the PDF view makes (PagedView's makePicture).
+// on top: a PNG data URL, as the PDF view makes (marks/area.ts makePicture).
 //
 // Same-origin images, canvases, background images and web fonts are inlined
 // as data URLs (an SVG drawn as an image loads nothing). A cross-origin one
@@ -15,9 +15,9 @@ import { renderStroke } from "../components/marks/render.ts";
 import type { Stroke } from "../components/marks/types.ts";
 import type { Box } from "./protocol.ts";
 
-/** Room around the marked area, CSS pixels. (PagedView's PICTURE_PAD_PX.) */
+/** Room around the marked area, CSS pixels. (marks/area.ts's PICTURE_PAD_PX.) */
 const PAD = 12;
-/** Longest side of the picture, and its size limit. (PagedView's.) */
+/** Longest side of the picture, and its size limit. (marks/area.ts's.) */
 const MAX_SIDE = 2000;
 const MAX_BYTES = 2 * 1024 * 1024;
 /** Copying more elements than this isn't worth it: no picture. */

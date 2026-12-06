@@ -7,8 +7,19 @@
 // `data-end-line`, and `tabindex="0"`; it holds an <img> or an inline <svg>.
 
 import type { Thread } from "../../../src/shared/types.ts";
-import type { FigureImage } from "../components/PagedView.tsx";
 import { threadsOnFigures, type FigureSpot } from "./figures.ts";
+
+/** A figure, loaded and ready to draw: its picture at `w` x `h` pixels. */
+export interface FigureImage {
+  /** Tells figures apart (a new one starts afresh). */
+  key: string;
+  url: string;
+  img: HTMLImageElement;
+  w: number;
+  h: number;
+  /** Behind the figure and its picture (a diagram's page colour). White when unset. */
+  background?: string;
+}
 
 export const FIGURE_SELECTOR = "[data-figure-kind]";
 

@@ -1,10 +1,9 @@
 // The reviewed file, drawn by kind. Written for roast. Text kinds (markdown,
 // code) render from their source model (lib/fileModel.ts); PDFs render as
 // pages (pdf/PdfView), images on a canvas that pans and zooms (image/ImageView),
-// each loaded on demand; a `roast diff` review renders
-// its files' patches (DiffView) in the text view's place. A rendered web page
-// (an HTML file shown rendered, a `roast url` app) runs in a frame (WebView);
-// an HTML file's source is a code view.
+// each loaded on demand. A rendered web page (an HTML file shown rendered, a
+// `roast url` app) runs in a frame (WebView); an HTML file's source is a code
+// view. App renders a `roast diff` review's DiffView itself.
 
 import { lazy, Suspense, type MutableRefObject, type ReactNode } from "react";
 import type { DiffFile, StateResponse } from "../../../src/shared/api.ts";
@@ -15,9 +14,8 @@ import type { PagePatch } from "../lib/web.ts";
 import { diffSpans } from "../lib/diffModel.ts";
 import type { DocModel } from "../lib/docModel.ts";
 import { CodeView } from "./CodeView.tsx";
-import { DiffView, type DiffViewProps } from "./DiffView.tsx";
 import { Doc } from "./Doc.tsx";
-import type { Locate } from "./PagedView.tsx";
+import type { Locate } from "../lib/locate.ts";
 import { PageSkeleton } from "./PageSkeleton.tsx";
 
 // Loaded on demand: a markdown or code review never downloads the page view (or pdf.js, which it loads in turn).
@@ -37,33 +35,17 @@ export interface TextFileViewProps {
   model: DocModel;
   /** The lines the comment being written covers, to mark them. Diffs: its file and side too. */
   pending: Anchor | null;
-  /** Code and diffs: lines picked in the gutter (diffs: or a file's Comment button), and where to put the comment box. */
+  /** Code: lines picked in the gutter, and where to put the comment box. */
   onLines: (anchor: Anchor, at: DOMRect) => void;
-  /** kind "diff": the changed files, the threads, and what a text selection does. */
-  diffView?: Omit<DiffViewProps, "pending" | "onLines">;
 }
 
-export function TextFileView({ kind, path, model, pending, onLines, diffView }: TextFileViewProps) {
-  switch (kind) {
-    case "code":
-    case "html":
-      return <CodeView model={model} marked={pending} onLines={onLines} />;
-    case "diff":
-      return diffView ? <DiffView {...diffView} pending={pending} onLines={onLines} /> : null;
-    default:
-      return <Doc model={model} path={path ?? null} />;
-  }
+export function TextFileView({ kind, path, model, pending, onLines }: TextFileViewProps) {
+  return kind === "code" || kind === "html" ? <CodeView model={model} marked={pending} onLines={onLines} /> : <Doc model={model} path={path ?? null} />;
 }
 
 /** Classes for the element that holds a text view. */
 export function viewClass(kind: FileKind | undefined): string {
-  if (kind === "diff") return "min-w-0";
   return kind === "code" || kind === "html" ? "doc doc-code min-w-0" : "doc min-w-0";
-}
-
-/** How wide a scrolling view's column gets on the stage: a diff uses more of a wide screen (its file list sits on the left). */
-export function mainWidth(kind: FileKind | undefined): string {
-  return kind === "diff" ? "max-w-[1680px]" : "max-w-[1040px]";
 }
 // --- Paged kinds: PDF and images
 
@@ -124,6 +106,8 @@ export interface PagedFileViewProps {
   onPatches?: (patches: PagePatch[]) => void;
   /** Web pages: in the tool dock, after the marks (an HTML file's Rendered/Source switch). */
   lead?: ReactNode;
+  /** Images: the picture's own size, once loaded (the header's badge). */
+  onImageSize?: (size: { w: number; h: number } | null) => void;
 }
 
 export function PagedFileView(props: PagedFileViewProps) {
@@ -168,6 +152,7 @@ export function PagedFileView(props: PagedFileViewProps) {
             onMoveMarks={props.onMoveMarks}
             offline={props.offline}
             reveal={props.reveal}
+            onSize={props.onImageSize}
           />
         </Suspense>
       );

@@ -8,7 +8,7 @@
 // thread positions. The frame fills the stage edge to edge
 // (docs/ui-layout.md); the one dock floats at the bottom, so nothing of
 // roast covers the page's top bar. Written for roast; the popovers are the
-// PDF view's (PagedView).
+// PDF view's (pdf/PdfView).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { StateResponse } from "../../../src/shared/api.ts";
@@ -17,12 +17,13 @@ import { BRIDGE_TAG, isFromBridge, type Box, type PageAnchor, type ToBridge } fr
 import { canCut } from "../lib/cut.ts";
 import { useLinger } from "../lib/linger.ts";
 import { toStage } from "../lib/stage.ts";
-import { anchorFromPage, bridgeThreads, pagePatches, webKey, type PagePatch, type WebTool } from "../lib/web.ts";
+import { toolKey, WEB_TOOLS, type WebTool } from "../lib/toolKeys.ts";
+import { anchorFromPage, bridgeThreads, pagePatches, type PagePatch } from "../lib/web.ts";
 import { CommentBox } from "./CommentBox.tsx";
 import { HudSlot } from "./hud/index.ts";
 import { COLORS } from "./marks/types.ts";
 import { NewThreadForm, SelectionButtons } from "./NewThread.tsx";
-import type { Locate } from "./PagedView.tsx";
+import type { Locate } from "../lib/locate.ts";
 import { AnchoredPopover } from "./ui/popover.tsx";
 import { WebDock } from "./WebDock.tsx";
 
@@ -126,17 +127,24 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
     setTool(next);
   }, []);
 
-  /** A key for the dock (T R A P, I, H, Escape): does it, and says whether it was one. */
+  const canUndoRef = useRef(false);
+  canUndoRef.current = pending?.area === true;
+
+  /** A key for the dock (T R A P, I, H, Escape, Cmd/Ctrl+Z; lib/toolKeys.ts): does it, and says whether it was one. */
   const dockKey = useCallback(
-    (key: { key: string; code?: string; target?: EventTarget | null }) => {
-      const a = webKey({ key: key.key, code: key.code, target: (key.target as HTMLElement | null) ?? null }, { busy: busyRef.current, interact: interactRef.current });
+    (key: { key: string; code?: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; target?: EventTarget | null }) => {
+      const a = toolKey(
+        { key: key.key, code: key.code, metaKey: key.metaKey, ctrlKey: key.ctrlKey, altKey: key.altKey, shiftKey: key.shiftKey, target: (key.target as HTMLElement | null) ?? null },
+        { tools: WEB_TOOLS, initial: "text", busy: busyRef.current, interact: interactRef.current, hide: true, canUndo: canUndoRef.current },
+      );
       if (!a) return false;
       if ("tool" in a) pickTool(a.tool);
       else if ("interact" in a) setInteract((v) => !v);
-      else setHidden((v) => !v);
+      else if ("hide" in a) setHidden((v) => !v);
+      else post({ type: "undo" });
       return true;
     },
-    [pickTool],
+    [pickTool, post],
   );
 
   const clearPending = useCallback(() => {
@@ -226,11 +234,11 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
   // A dock's key typed in the tab (not in the page): the same as in the page.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.defaultPrevented) return;
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (target instanceof Element && target.closest('[role="dialog"],[role="alertdialog"],[data-popover],[data-frame-address]')) return;
       if (e.key === "Escape" && busyRef.current) return clearPending();
-      if (dockKey({ key: e.key, code: e.code, target }) && e.key !== "Escape") e.preventDefault();
+      if (dockKey({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, target }) && e.key !== "Escape") e.preventDefault();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -345,7 +353,7 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
             interact
               ? "Interact: the page works as on its own; I goes back to the last tool"
               : tool === "text"
-                ? "Select text to comment, or pick a tool (R, A, P) to mark an area"
+                ? "Select text to comment (T), or pick a tool (R, A, P) to mark an area"
                 : "Draw on the page; T goes back to commenting on text"
           }
         >

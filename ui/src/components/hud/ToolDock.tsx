@@ -7,7 +7,7 @@
 //
 //   <HudSlot at="bottom-center">
 //     <ToolDock label="Marking tools">
-//       <DockTools value={tool} onChange={setTool} tools={[{ id: "box", label: "Box", icon: <Square />, keys: "B" }]} />
+//       <DockTools value={tool} onChange={setTool} tools={dockTools(["box", "arrow"])} />
 //       <DockSeparator />
 //       <DockButton label="Undo" onClick={undo} disabled={!canUndo}><Undo2 /></DockButton>
 //       <DockText>3 / 12</DockText>

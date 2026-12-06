@@ -3,11 +3,11 @@
 // the pointer), a page step in the tool dock, page thumbnails in a floating
 // panel, and a numbered pin in a page's right margin for each thread on it.
 //
-// Selecting text, drawing marks (boxes, arrows, circles, pen), moving them
-// and the comment popovers are PagedView.tsx's, cut down to PDFs; their
-// stroke handling (pointer capture, a stroke from down to up) is adapted from
-// Plannotator's packages/ui/components/ImageAnnotator/Canvas.tsx and
-// index.tsx. The wheel's zoom factor is Plannotator's
+// Selecting text, drawing marks (areas, arrows, circles, pen), moving them
+// and the comment popovers came from roast's old page view, cut down to
+// PDFs; their stroke handling (pointer capture, a stroke from down to up)
+// is adapted from Plannotator's
+// packages/ui/components/ImageAnnotator/Canvas.tsx and index.tsx. The wheel's zoom factor is Plannotator's
 // packages/ui/components/imageZoom.ts (see lib/pdfView.ts).
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 // The zoom around a point, the page step, the thumbnails and the margin pins
@@ -49,20 +49,20 @@ import {
 import { useMedia } from "../../lib/popover.ts";
 import { boundsToRect, containsPoint } from "../../lib/rect.ts";
 import { toStage } from "../../lib/stage.ts";
+import { isTypingTarget, PDF_TOOLS, toolKey, type PdfTool } from "../../lib/toolKeys.ts";
 import { layerText, offsetOf, rangeFor, textInRect } from "../../lib/textLayer.ts";
 import { CommentBox } from "../CommentBox.tsx";
 import { DockButton, FloatingPanel, HudPill, HudSlot, ZoomDock, dockItem, hudButton, type ZoomPreset } from "../hud/index.ts";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "../marks/history.ts";
 import { strokeAt } from "../marks/hit.ts";
-import { isTypingTarget, toolForKey } from "../marks/keys.ts";
 import { marksBounds } from "../marks/render.ts";
 import { Toolbar } from "../marks/Toolbar.tsx";
-import { COLORS, STROKE_PX, type PageTool, type Point, type Stroke } from "../marks/types.ts";
+import { COLORS, STROKE_PX, type Point, type Stroke } from "../marks/types.ts";
 import { NewThreadForm, SelectionButtons } from "../NewThread.tsx";
-import type { Locate } from "../PagedView.tsx";
+import type { Locate } from "../../lib/locate.ts";
 import { AnchoredPopover } from "../ui/popover.tsx";
 import { Skeleton } from "../ui/skeleton.tsx";
-import { compactMarks, isMarksHint, makePicture, type MarksHint } from "./marks.ts";
+import { compactMarks, isMarksHint, makePicture, type MarksHint } from "../marks/area.ts";
 import { PdfPage, type PageBox } from "./PdfPage.tsx";
 import { PdfThumbs } from "./PdfThumbs.tsx";
 
@@ -136,8 +136,10 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
   const [doc, setDoc] = useState<Doc | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The mode: text selection to start. It stays until you pick another tool (a click or its key).
-  const [tool, setTool] = useState<PageTool>("text");
+  const [tool, setTool] = useState<PdfTool>("text");
   const [color, setColor] = useState<string>(COLORS[0]);
+  /** Hide marks (H): every highlight, marked area and pin goes until H again (or a thread is picked). */
+  const [hidden, setHidden] = useState(false);
   const [marks, setMarks] = useState<{ page: number; state: MarksState } | null>(null);
   const [textDraft, setTextDraft] = useState<TextDraft | null>(null);
   const textPop = useLinger(textDraft);
@@ -423,6 +425,12 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
 
   // Every placed thread shows: open ones as they are, resolved ones faint (and still clickable).
   const placed = useMemo(() => threads.filter((t) => t.anchor?.page !== undefined && !t.lost), [threads]);
+  /** The threads drawn on the pages: none while marks are hidden. */
+  const visible = useMemo(() => (hidden ? [] : placed), [hidden, placed]);
+  // A thread picked (in the list, by N): its marks show again.
+  useEffect(() => {
+    if (focusId) setHidden(false);
+  }, [focusId]);
 
   /** A text thread's range on its page, when the page's text layer is drawn. */
   const textRange = useCallback(
@@ -439,7 +447,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
   // Highlights for text threads and the passage being commented on.
   useLayoutEffect(() => {
     const pending = textDraft?.writing ? textRange(textDraft.anchor) : null;
-    paintHighlights(buildLayers(placed, (t) => (t.anchor!.rect ? null : textRange(t.anchor!)), focusId, pending));
+    paintHighlights(buildLayers(visible, (t) => (t.anchor!.rect ? null : textRange(t.anchor!)), focusId, pending));
   });
   useEffect(() => () => paintHighlights(emptyLayers()), []);
 
@@ -505,19 +513,36 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     return () => window.removeEventListener("keydown", onKey);
   }, [marks, textDraft?.writing]);
 
-  // A tool's key picks it (marks/keys.ts); Escape with nothing under way goes
-  // back to text. Read on the way down (capture), so the Escape that drops a
-  // comment box doesn't also change the tool.
+  const undo = () =>
+    setMarks((m) => {
+      if (!m) return m;
+      const state = undoStroke(m.state);
+      return state.strokes.length === 0 ? null : { ...m, state };
+    });
+  const undoRef = useRef(undo);
+  undoRef.current = undo;
+  const canUndoRef = useRef(false);
+  canUndoRef.current = (marks?.state.strokes.length ?? 0) > 0;
+
+  // The dock's keys (lib/toolKeys.ts): a tool's letter picks it, H hides the
+  // marks, Cmd/Ctrl+Z undoes a mark under way; Escape with nothing under way
+  // goes back to text. Read on the way down (capture), so the Escape that
+  // drops a comment box doesn't also change the tool.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       const dialog = target instanceof Element ? target.closest('[role="dialog"],[role="alertdialog"]') : null;
       if (dialog && rootRef.current && !dialog.contains(rootRef.current)) return;
-      const next = toolForKey({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target }, { withText: true, busy: busyRef.current });
-      if (!next) return;
+      const a = toolKey(
+        { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target },
+        { tools: PDF_TOOLS, initial: "text", busy: busyRef.current, hide: true, canUndo: canUndoRef.current },
+      );
+      if (!a) return;
       if (e.key !== "Escape") e.preventDefault();
-      setTool(next);
+      if ("tool" in a) setTool(a.tool);
+      else if ("hide" in a) setHidden((h) => !h);
+      else if ("undo" in a) undoRef.current();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
@@ -571,7 +596,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     (n: number, fx: number, fy: number, clientX: number, clientY: number): string | null => {
       let best: string | null = null;
       let bestArea = Infinity;
-      for (const t of placed) {
+      for (const t of visible) {
         const a = t.anchor!;
         if (a.page !== n || !a.rect || !containsPoint(a.rect, fx, fy)) continue;
         if (a.rect.w * a.rect.h < bestArea) {
@@ -580,7 +605,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
         }
       }
       if (best) return best;
-      for (const t of placed) {
+      for (const t of visible) {
         const a = t.anchor!;
         if (a.page !== n || a.rect) continue;
         const r = textRange(a);
@@ -588,7 +613,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
       }
       return null;
     },
-    [placed, textRange],
+    [visible, textRange],
   );
 
   // ---- drawing marks ----
@@ -613,7 +638,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
   const movable = (n: number): { threadId: string | null; strokes: Stroke[] }[] => {
     const out: { threadId: string | null; strokes: Stroke[] }[] = [];
     if (marks?.page === n) out.push({ threadId: null, strokes: marks.state.strokes });
-    for (const t of placed) {
+    for (const t of visible) {
       const a = t.anchor!;
       if (a.page === n && a.rect && isMarksHint(a.hint) && t.messages.every((m) => m.status === "draft")) out.push({ threadId: t.id, strokes: a.hint.marks });
     }
@@ -783,7 +808,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
   /** Each page's marked-area threads (a draft's marks where you're dragging them), kept from render to render so a page redraws its marks only when they change. */
   const areasByPage = useMemo(() => {
     const m = new Map<number, Thread[]>();
-    for (const t of placed) {
+    for (const t of visible) {
       const a = t.anchor!;
       if (!a.rect) continue;
       let shown = t;
@@ -796,7 +821,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
       m.set(a.page!, [...(m.get(a.page!) ?? []), shown]);
     }
     return m;
-  }, [placed, threadMove, doc]);
+  }, [visible, threadMove, doc]);
   const NONE: Thread[] = useMemo(() => [], []);
 
   /** The part of page `n` on the stage clear of the docks, in the page's pixels (where a comment box may go). */
@@ -824,7 +849,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
 
   /** A page's margin pins: each thread at its anchor's top, stacked so none overlap. */
   const pagePins = (page: PageBox) => {
-    const on = placed.filter((t) => t.anchor!.page === page.n);
+    const on = visible.filter((t) => t.anchor!.page === page.n);
     const shown = on
       .map((t) => ({ t, fy: t.anchor!.rect ? t.anchor!.rect.y : textTops.get(t.id) }))
       .filter((p): p is { t: Thread; fy: number } => p.fy !== undefined)
@@ -862,20 +887,16 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     >
       <HudSlot at="bottom-center">
         <Toolbar
+          tools={PDF_TOOLS}
           tool={tool}
-          withText
           color={color}
           canUndo={(marks?.state.strokes.length ?? 0) > 0}
+          hidden={hidden}
           onToolChange={setTool}
           onColorChange={setColor}
-          onUndo={() =>
-            setMarks((m) => {
-              if (!m) return m;
-              const state = undoStroke(m.state);
-              return state.strokes.length === 0 ? null : { ...m, state };
-            })
-          }
-          hint="Select text to comment, or pick a tool (B, A, C, P) to mark an area"
+          onUndo={undo}
+          onHide={() => setHidden((h) => !h)}
+          hint="Select text to comment (T), or pick a tool (R, A, O, P) to mark an area"
         >
           {!phone && count > 0 && step}
         </Toolbar>

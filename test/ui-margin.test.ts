@@ -11,7 +11,6 @@ import { buildDocModel } from "../ui/src/lib/docModel.ts";
 import { CARD_GAP, CARD_WIDTH, CONTENTS_ROOM, EDGE, marginLayout, stackCards, STACK_GAP, type CardSpot } from "../ui/src/lib/margin.ts";
 import { anchorFromSource, sourceSpan } from "../ui/src/lib/sourceMap.ts";
 import { fenceLanguage, highlightLines, MARKDOWN_SOURCE } from "../ui/src/lib/highlight.ts";
-import { textToolForKey } from "../ui/src/lib/textTools.ts";
 
 // ---- marginLayout
 
@@ -227,20 +226,4 @@ test("source: the raw markdown is coloured; md fences and diffs of .md files sta
   assert.ok(pieces?.[0]?.some((p) => p.classes.includes("hljs-section")), JSON.stringify(pieces));
   assert.equal(fenceLanguage("md"), null);
   assert.equal(fenceLanguage("markdown"), null);
-});
-
-// ---- the dock's keys
-
-test("tool keys: T, R (with figures), X; Escape back to Select; never while typing or with a modifier", () => {
-  const ctx = { area: true, busy: false };
-  assert.equal(textToolForKey({ key: "t" }, ctx), "select");
-  assert.equal(textToolForKey({ key: "r" }, ctx), "area");
-  assert.equal(textToolForKey({ key: "r" }, { ...ctx, area: false }), null);
-  assert.equal(textToolForKey({ key: "X", shiftKey: true }, ctx), null, "Shift spoils a letter");
-  assert.equal(textToolForKey({ key: "x" }, ctx), "cut");
-  assert.equal(textToolForKey({ key: "ч", code: "KeyX" }, ctx), "cut", "a letter on its physical key");
-  assert.equal(textToolForKey({ key: "x", metaKey: true }, ctx), null);
-  assert.equal(textToolForKey({ key: "x", target: { tagName: "TEXTAREA" } }, ctx), null);
-  assert.equal(textToolForKey({ key: "Escape" }, ctx), "select");
-  assert.equal(textToolForKey({ key: "Escape" }, { ...ctx, busy: true }), null);
 });

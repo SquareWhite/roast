@@ -1,14 +1,12 @@
 // Rendered web pages (HTML files and `roast url` apps), the tab's side of
 // them: threads as the bridge draws them, what to record when the bridge
 // re-attaches threads to a page, how the threads list names a place on a
-// page, the dock's keys and the address you type. Pure, so tests can check
+// page, and the address you type. Pure, so tests can check
 // it. Written for roast.
 
 import type { FileKind } from "../../../src/shared/fileKinds.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
-import { isTypingTarget, type ToolKeyEvent } from "../components/marks/keys.ts";
 import type { Stroke } from "../components/marks/types.ts";
-import { isImeCompositionKey } from "./submitKey.ts";
 import type { BridgeThread, FromBridge, PageAnchor } from "../bridge/protocol.ts";
 import type { Span } from "./anchor.ts";
 import { isTempId } from "./queue.ts";
@@ -133,46 +131,6 @@ export function pageWhere(anchor: Anchor, kind: FileKind | undefined, filePath?:
  * the mockup), so roast never covers it. Other views start it 16 px down.
  */
 export const PAGE_TOP_CLEAR = 72;
-
-// ---- the dock's keys ----
-
-/** The web page's tools, in the dock's order: comment on text, mark an area, arrow, pen. */
-export const WEB_TOOLS = ["text", "box", "arrow", "pen"] as const;
-export type WebTool = (typeof WEB_TOOLS)[number];
-
-/** Each tool's key, as the tooltips show it. */
-export const WEB_TOOL_KEYS: Record<WebTool, string> = { text: "T", box: "R", arrow: "A", pen: "P" };
-/** Interact: the page behaves as on its own; again goes back to the last tool. */
-export const INTERACT_KEY = "I";
-/** Hide (and show) every thread's highlight and marks. */
-export const HIDE_KEY = "H";
-
-export type WebKeyAction = { tool: WebTool } | { interact: true } | { hide: true };
-
-/**
- * What a keydown does in a web review, or null to leave it alone: T R A P
- * pick a tool, I toggles Interact, H hides the marks; Escape goes back to
- * text when nothing is under way (in Interact, Escape is the page's). Never
- * while typing, with a modifier held, or inside an input method's
- * composition (as the marks toolbar's keys, marks/keys.ts).
- */
-export function webKey(e: ToolKeyEvent, ctx: { busy: boolean; interact: boolean }): WebKeyAction | null {
-  if (isTypingTarget(e.target) || isImeCompositionKey(e)) return null;
-  if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return null;
-  if (e.key === "Escape") return ctx.busy || ctx.interact ? null : { tool: "text" };
-  const k = letterOf(e);
-  if (k === INTERACT_KEY) return { interact: true };
-  if (k === HIDE_KEY) return { hide: true };
-  const tool = WEB_TOOLS.find((t) => WEB_TOOL_KEYS[t] === k);
-  return tool ? { tool } : null;
-}
-
-/** The key's letter, upper case; a non-Latin letter counts as the Latin one on its key. */
-function letterOf(e: ToolKeyEvent): string {
-  if (/^[a-z]$/i.test(e.key)) return e.key.toUpperCase();
-  if (e.key.length === 1 && /\p{L}/u.test(e.key)) return /^Key([A-Z])$/.exec(e.code ?? "")?.[1] ?? "";
-  return "";
-}
 
 // ---- the address you type ----
 

@@ -1,9 +1,9 @@
 // A marked area's saved form: its marks in the anchor's hint, and its
-// picture (the area of the image with the marks on it). The picture
-// compositing (the image, then its marks scaled to the image's own pixels)
-// is adapted from Plannotator's packages/ui/components/ImageAnnotator/Canvas.tsx
-// and index.tsx, as PagedView.tsx has it; the image view (components/image)
-// uses this copy.
+// picture (the area of the page or image with the marks on it). One module
+// for the PDF view (components/pdf) and the image view (components/image).
+// The picture compositing (the image, then its marks scaled to the image's
+// own pixels) is adapted from Plannotator's
+// packages/ui/components/ImageAnnotator/Canvas.tsx and index.tsx.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 
 import type { Rect } from "../../../../src/shared/types.ts";

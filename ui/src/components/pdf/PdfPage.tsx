@@ -1,7 +1,7 @@
 // One PDF page: a white sheet with its rendered canvas, pdf.js's text layer
 // (selection), the marks canvas (saved and pending marks), the outlines of
 // marked areas, and whatever the view puts on it (popovers, margin pins).
-// Adapted from roast's PagedView.tsx (PageView); its marks canvas follows
+// Adapted from roast's old page view (PageView); its marks canvas follows
 // Plannotator's packages/ui/components/ImageAnnotator/Canvas.tsx.
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 //
@@ -17,7 +17,7 @@ import { renderRatio } from "../../lib/pdfView.ts";
 import type { MarksState } from "../marks/history.ts";
 import { renderStroke } from "../marks/render.ts";
 import type { PageTool } from "../marks/types.ts";
-import { isMarksHint } from "./marks.ts";
+import { isMarksHint } from "../marks/area.ts";
 
 export interface PageBox {
   n: number;

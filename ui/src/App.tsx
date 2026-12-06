@@ -20,16 +20,16 @@ import { onStageMoved, scrollStageBy, stageBox, stageContent, stageOffset, toSta
 import { ordered, stepOpen, tabCounts, type ThreadsTab } from "./lib/threadsModel.ts";
 import { usePinned } from "./lib/threadsPin.ts";
 import { isImeCompositionKey } from "./lib/submitKey.ts";
-import { PagedFileView, TextFileView, fileViewSpans, hasFileView, mainWidth, ownsSpans, showsPage, viewClass, type HtmlView } from "./components/FileView.tsx";
+import { PagedFileView, TextFileView, fileViewSpans, hasFileView, ownsSpans, showsPage, viewClass, type HtmlView } from "./components/FileView.tsx";
 import { PAGE_TOP_CLEAR, pageSpans } from "./lib/web.ts";
-import type { Locate, Located } from "./components/PagedView.tsx";
+import type { Locate, Located } from "./lib/locate.ts";
 import { DiffView, locateInDiff } from "./components/DiffView.tsx";
 import { showsInline } from "./lib/diffModel.ts";
 import { CutNote, NewThreadForm, SelectionButtons } from "./components/NewThread.tsx";
 import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx";
 import { SubmitButton } from "./components/SubmitButton.tsx";
 import { DockButton, DockSegments, DockSeparator, HudSlot, Stage, ToolDock } from "./components/hud/index.ts";
-import { isTypingTarget } from "./components/marks/keys.ts";
+import { isTypingTarget } from "./lib/toolKeys.ts";
 import { ThreadCard, threadCounts, Working, type ThreadActions } from "./components/threads/ThreadCard.tsx";
 import { Threads, wholeLabel } from "./components/threads/Threads.tsx";
 import { PINNED_INSET, ThreadsDropdown, ThreadsPinned } from "./components/threads/ThreadsMenu.tsx";
@@ -120,8 +120,10 @@ export function App() {
   /** Goes up to open the whole-file comment box in the Threads component. */
   const [writeWhole, setWriteWhole] = useState(0);
   /** Text views (markdown, code): the dock's tool, and a markdown doc shown rendered or as its source. */
-  const [textTool, setTextTool] = useState<TextTool>("select");
+  const [textTool, setTextTool] = useState<TextTool>("text");
   const [docView, setDocView] = useState<DocView>("rendered");
+  /** An image review: the picture's own size, for the header's badge. */
+  const [imageSize, setImageSize] = useState<{ w: number; h: number } | null>(null);
   /** Text views: the threads shown as margin cards now (TextStage); a click on their passage opens the card, not a popover. */
   const marginIds = useRef<ReadonlySet<string>>(new Set());
   /** Margin cards are on (a new comment gets a card, not a popover). */
@@ -697,6 +699,11 @@ export function App() {
           <span className="min-w-0 truncate font-mono text-[12.5px] text-soft-foreground" title={r.loaded?.displayPath}>
             {r.loaded?.displayPath ?? ""}
           </span>
+          {r.loaded?.kind === "image" && imageSize && (
+            <Badge variant="outline" data-image-size className="hidden shrink-0 font-mono tabular-nums sm:inline-flex">
+              {imageSize.w} × {imageSize.h}
+            </Badge>
+          )}
           {state && (
             <Badge variant="secondary" className="hidden tabular-nums sm:inline-flex">
               round {state.round}
@@ -737,6 +744,7 @@ export function App() {
               offline={offline}
               reveal={revealRef}
               onPatches={r.patchPage}
+              onImageSize={setImageSize}
             />
           ) : kind === "diff" && r.loaded.diff ? (
             // A diff: full width, its own dock and Files panel, threads as cards under their lines (docs/ui-layout.md).
@@ -755,7 +763,7 @@ export function App() {
             />
           ) : paged ? (
             // A PDF fills the stage's width with its own backdrop and gutters (pdf/PdfView.tsx).
-            <div className={r.loaded.kind === "pdf" ? undefined : "px-4 pt-6 pb-28 sm:px-6"}>
+            <div>
               <PagedFileView
                 loaded={r.loaded}
                 threads={threads}
@@ -793,7 +801,7 @@ export function App() {
               {article}
             </TextStage>
           ) : (
-            <div className={`mx-auto ${mainWidth(r.loaded.kind)} px-4 pt-8 pb-28 sm:px-6`}>
+            <div className="mx-auto max-w-[1040px] px-4 pt-8 pb-28 sm:px-6">
               <HudSlot at="bottom-center">
                 <ReviewDock wholeLabel={wholeLabel(r.loaded.kind)}>{htmlToggle}</ReviewDock>
               </HudSlot>

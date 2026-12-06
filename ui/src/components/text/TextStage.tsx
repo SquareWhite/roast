@@ -11,13 +11,14 @@
 //   or the popovers by a passage, serve).
 // - Contents (Contents.tsx, markdown with 2+ headings): top left.
 // - The dock: Select text (T), Area (R: a figure, enlarged), Cut (X), a
-//   comment on the whole file, and a doc's Source switch.
+//   comment on the whole file, and a doc's Source switch. The keys and icons
+//   are every dock's (lib/toolKeys.ts, hud/tools.tsx).
 //
 // App still owns the article (selections, highlights, figures) and passes it
 // in as `children`; this lays it out and floats the rest round it.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { MessageSquarePlus, Scissors, Square, Type } from "lucide-react";
+import { MessageSquarePlus } from "lucide-react";
 import type { FileKind } from "../../../../src/shared/fileKinds.ts";
 import type { Thread } from "../../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
@@ -25,16 +26,17 @@ import type { Span } from "../../lib/anchor.ts";
 import { contentsOf, sectionCounts, type ContentsItem } from "../../lib/contents.ts";
 import type { DocModel } from "../../lib/docModel.ts";
 import { CONTENTS_ROOM, EDGE, marginLayout } from "../../lib/margin.ts";
-import { TEXT_TOOL_KEYS, textToolForKey, type TextTool } from "../../lib/textTools.ts";
+import { CODE_TOOLS, DOC_TOOLS, toolKey, type TextTool } from "../../lib/toolKeys.ts";
 import { ordered } from "../../lib/threadsModel.ts";
 import { DockButton, DockSeparator, DockTools, HudSlot, ToolDock, type DockTool } from "../hud/index.ts";
-import type { Located } from "../PagedView.tsx";
+import { dockTools } from "../hud/tools.tsx";
+import type { Located } from "../../lib/locate.ts";
 import type { ThreadActions } from "../threads/ThreadCard.tsx";
 import { useThreadsUi } from "../threads/ThreadsUi.tsx";
 import { Contents } from "./Contents.tsx";
 import { MarginCards } from "./MarginCards.tsx";
 
-export type { TextTool } from "../../lib/textTools.ts";
+export type { TextTool } from "../../lib/toolKeys.ts";
 
 /** A markdown doc: rendered, or its raw source in the code view. */
 export type DocView = "rendered" | "source";
@@ -122,10 +124,11 @@ export function TextStage(props: TextStageProps) {
   }, [cardsLeft, onCards]);
   useEffect(() => () => onCards(null), [onCards]);
 
-  // ---- tool keys: T, R, X; Escape back to Select
+  // ---- tool keys: T, R, X; Escape back to Select text
   const area = markdown && !source && figures;
+  const toolIds: readonly TextTool[] = area ? DOC_TOOLS : CODE_TOOLS;
   useEffect(() => {
-    if (tool === "area" && !area) onTool("select");
+    if (tool === "box" && !area) onTool("text");
   }, [tool, area, onTool]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -133,28 +136,24 @@ export function TextStage(props: TextStageProps) {
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (target instanceof Element && target.closest('[role="dialog"],[role="alertdialog"],[data-figure-lightbox]')) return;
       const busy = !!document.querySelector("[data-comment-popover],[data-cut-popover],[data-thread-popover],[data-threads-menu]");
-      const next = textToolForKey({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target }, { area, busy });
-      if (next === null) return;
+      const a = toolKey({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target }, { tools: toolIds, initial: "text", busy });
+      if (!a || !("tool" in a)) return;
       if (e.key === "Escape") {
         // Escape folds a focused margin card first, then drops the tool.
         if (focusId && document.querySelector(`[data-margin-card][data-focused]`)) {
           props.onFocus(null);
           return;
         }
-        if (tool === "select") return;
+        if (tool === "text") return;
       }
       e.preventDefault();
-      onTool(next);
+      onTool(a.tool);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  const tools: DockTool<TextTool>[] = [
-    { id: "select", label: markdown && !source ? "Select text" : "Select", icon: <Type />, keys: TEXT_TOOL_KEYS.select },
-    ...(area ? [{ id: "area" as const, label: "Mark an area on a figure", icon: <Square />, keys: TEXT_TOOL_KEYS.area }] : []),
-    { id: "cut", label: "Cut", icon: <Scissors />, keys: TEXT_TOOL_KEYS.cut },
-  ];
+  const tools = dockTools(toolIds);
 
   return (
     <div ref={outerRef} data-text-stage data-margin={cardsLeft !== null ? "" : undefined} className="relative w-full">
