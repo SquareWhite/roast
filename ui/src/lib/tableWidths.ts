@@ -51,9 +51,55 @@ export function saveWidths(key: string, widths: readonly number[]): void {
   }
 }
 
-/** `widths` with column `col` moved by `dx`, never under MIN_COLUMN. The others keep theirs: the table grows or shrinks. */
-export function resizeColumn(widths: readonly number[], col: number, dx: number): number[] {
-  return widths.map((w, i) => (i === col ? Math.max(MIN_COLUMN, Math.round(w + dx)) : w));
+const sum = (ws: readonly number[]) => ws.reduce((a, b) => a + b, 0);
+
+/**
+ * `widths` after the right border of column `col` moved by `dx`.
+ *
+ * A border between two columns trades width between them: `col` grows by as
+ * much as `col + 1` shrinks (or the other way), neither under MIN_COLUMN, so
+ * the table keeps its width. The rightmost border changes the table's width:
+ * never under MIN_COLUMN, never past `maxTotal` (the page's text column), but a
+ * table already past it may stay as wide as it is.
+ */
+export function resizeColumn(widths: readonly number[], col: number, dx: number, maxTotal = Infinity): number[] {
+  const next = [...widths];
+  const w = widths[col];
+  if (w === undefined) return next;
+  const d = Math.round(dx);
+  if (col < widths.length - 1) {
+    const right = widths[col + 1]!;
+    const moved = Math.min(Math.max(d, Math.min(0, MIN_COLUMN - w)), Math.max(0, right - MIN_COLUMN));
+    next[col] = w + moved;
+    next[col + 1] = right - moved;
+    return next;
+  }
+  const room = Math.max(w, maxTotal - (sum(widths) - w));
+  next[col] = Math.max(MIN_COLUMN, Math.min(w + d, room));
+  return next;
+}
+
+/**
+ * `widths` scaled down to fit `maxTotal`, never a column under MIN_COLUMN
+ * (columns at the minimum stay there and the rest share what's left). Widths
+ * that fit come back as they are; too many columns for the room end up all at
+ * the minimum, and the table scrolls in its wrapper.
+ */
+export function fitToWidth(widths: readonly number[], maxTotal: number): number[] {
+  if (sum(widths) <= maxTotal) return [...widths];
+  const pinned = widths.map((w) => w <= MIN_COLUMN);
+  for (;;) {
+    const fixed = sum(widths.filter((_, i) => pinned[i]).map(() => MIN_COLUMN));
+    const free = sum(widths.filter((_, i) => !pinned[i]));
+    if (free === 0) return widths.map(() => MIN_COLUMN);
+    const scale = Math.max(0, maxTotal - fixed) / free;
+    const next = widths.map((w, i) => (pinned[i] ? MIN_COLUMN : Math.floor(w * scale)));
+    const under = next.findIndex((w, i) => !pinned[i] && w < MIN_COLUMN);
+    if (under < 0) return next;
+    next.forEach((w, i) => {
+      if (w < MIN_COLUMN) pinned[i] = true;
+    });
+  }
 }
 
 /** The width that shows a column's widest content on one line, padding included, within MIN_COLUMN..MAX_FIT. */

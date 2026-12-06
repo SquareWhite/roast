@@ -889,11 +889,13 @@
   overflow-wrap: anywhere;
 }
 
-/* Column resize handle on a header cell's right edge: a line shows on hover and while dragging. */
+/* Column resize handle on every cell's right edge: a thin strip on the border, so
+   text in the cell still selects. Hovering one lights the column's whole border
+   (every row's handle gets .is-hot); so does dragging. */
 .doc-col-handle {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: -1px;
+  bottom: -1px;
   right: -1px;
   width: 7px;
   cursor: col-resize;
@@ -913,6 +915,7 @@
   transition: background-color 0.12s;
 }
 .doc-col-handle:hover::after,
+.doc-col-handle.is-hot::after,
 .doc-col-handle.is-dragging::after {
   background: var(--primary);
 }

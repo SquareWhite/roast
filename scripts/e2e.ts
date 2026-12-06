@@ -6,6 +6,7 @@
 //   CHROME_PATH=<binary> npm run e2e    use another Chrome/Chromium binary
 //   ROAST_E2E_ONLY=rendering,figures npm run e2e  only these markdown steps (images,
 //                                       raw HTML and mermaid; figure marking), or
+//                                       `tables` (markdown tables: column resizing),
 //                                       `cuts` (Cut in markdown, code, a diff, a PDF),
 //                                       `clear` (Clear resolved, wide and narrow),
 //                                       `web` (an HTML file rendered; a `roast url` app;
@@ -686,6 +687,7 @@ async function main(): Promise<void> {
   await launchChrome();
   const only = process.env.ROAST_E2E_ONLY?.split(",");
   if (only) {
+    if (only.includes("tables")) await markdownTables();
     if (only.includes("rendering")) await markdownRendering();
     if (only.includes("figures")) {
       await markdownFigures();
@@ -3183,90 +3185,158 @@ const TABLES_DOC = `# Kiln Table
 `;
 
 /**
- * Drag a header cell's handle: the column resizes, nothing gets selected, the
- * width survives a reload; selections in cells still store the right lines; a
- * wide table scrolls inside its wrapper; a double-click fits a column.
+ * Drag a column's border from any row: an inner border trades width between
+ * its two columns (the table keeps its width, inside the page), the rightmost
+ * one changes the table's width but stops at the page's edge; nothing gets
+ * selected; the widths survive a reload, and saved widths too wide for the
+ * page scale down to fit; selections in cells still store the right lines; a
+ * double-click fits a column from any row.
  */
 async function markdownTables(): Promise<void> {
-  step("12c. Tables: drag a column's edge to resize it; the width persists; comments in cells keep their lines");
+  step("12c. Tables: drag a column's border from any row; inner borders keep the table's width; the widths persist; comments in cells keep their lines");
   reviewFile = "tables.md";
   fs.writeFileSync(path.join(workDir, reviewFile), TABLES_DOC);
   const run = await startRoast([], reviewFile);
+  // Run on its own (ROAST_E2E_ONLY=tables), the tab isn't on the review yet.
+  if (!(await js<string>(`location.href`)).startsWith(`http://127.0.0.1:${reviewPort}/`)) await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   const ready = () => waitFor("the table", () => js<boolean>(`!!document.querySelector("article.doc table .doc-col-handle") && document.body.innerText.includes("Kiln Table")`));
   await ready();
   const width = (col: number) => js<number>(`document.querySelectorAll("article.doc table th")[${col}].getBoundingClientRect().width`);
+  const tableWidth = () => js<number>(`document.querySelector("article.doc table").getBoundingClientRect().width`);
+  const roomWidth = () => js<number>(`document.querySelector("article.doc .doc-table-wrap").clientWidth`);
+  /** The table sits inside the page's text column: no wider than its wrapper, which doesn't scroll. */
+  const insidePage = () =>
+    js<boolean>(`(() => {
+      const w = document.querySelector("article.doc .doc-table-wrap");
+      const t = w.querySelector("table").getBoundingClientRect();
+      return w.scrollWidth <= w.clientWidth && t.right <= w.getBoundingClientRect().right + 1;
+    })()`);
   const pageScrollsSideways = () => js<boolean>(`document.documentElement.scrollWidth > window.innerWidth`);
-  const handleAt = (col: number) =>
+  /** Column `col`'s border in table row `row` (0: the header). */
+  const handleAt = (col: number, row: number) =>
     js<{ x: number; y: number }>(
       fn(
-        `(col) => {
-          const el = document.querySelectorAll("article.doc table .doc-col-handle")[col];
+        `(col, row) => {
+          const el = document.querySelectorAll("article.doc table tr")[row].querySelector('.doc-col-handle[data-col="' + col + '"]');
           el.scrollIntoView({ block: "center", inline: "nearest" });
           const r = el.getBoundingClientRect();
           return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
         }`,
         col,
+        row,
       ),
     );
-  const dragHandle = async (col: number, dx: number) => {
-    const at = await handleAt(col);
+  const dragHandle = async (col: number, row: number, dx: number) => {
+    const at = await handleAt(col, row);
     await mouse("mouseMoved", at.x, at.y, { button: "none" });
     await mouse("mousePressed", at.x, at.y, { clickCount: 1, buttons: 1 });
     for (let i = 1; i <= 6; i++) await mouse("mouseMoved", at.x + (dx * i) / 6, at.y, { buttons: 1 });
     await mouse("mouseReleased", at.x + dx, at.y, { clickCount: 1, buttons: 0 });
+    await sleep(200);
   };
+  const doubleClick = async (col: number, row: number) => {
+    const at = await handleAt(col, row);
+    await mouse("mouseMoved", at.x, at.y, { button: "none" });
+    await mouse("mousePressed", at.x, at.y, { clickCount: 1, buttons: 1 });
+    await mouse("mouseReleased", at.x, at.y, { clickCount: 1, buttons: 0 });
+    await mouse("mousePressed", at.x, at.y, { clickCount: 2, buttons: 1 });
+    await mouse("mouseReleased", at.x, at.y, { clickCount: 2, buttons: 0 });
+    await sleep(200);
+    return at;
+  };
+  /** How many lines each row's cell in column `col` takes. */
+  const linesIn = (col: number) =>
+    js<number[]>(`[...document.querySelectorAll("article.doc tr")].map((tr) => {
+      const tops = new Set();
+      const walker = document.createTreeWalker(tr.cells[${col}], NodeFilter.SHOW_TEXT);
+      for (let n; (n = walker.nextNode()); ) {
+        const r = document.createRange();
+        r.selectNodeContents(n);
+        for (const b of r.getClientRects()) if (b.width > 0) tops.add(Math.round(b.top));
+      }
+      return tops.size;
+    })`);
+  const nothingSelected = () => js<boolean>(`window.getSelection().isCollapsed`);
 
   check("short cells stay on one line", await js<boolean>(`[...document.querySelectorAll("article.doc td")].filter((c) => c.textContent === "240" || c.textContent === "Lanterns").every((c) => getComputedStyle(c).whiteSpace === "nowrap")`));
   check("the page doesn't scroll sideways", !(await pageScrollsSideways()));
+  check("every cell carries a handle on its right edge", await js<boolean>(`(() => { const cells = [...document.querySelectorAll("article.doc table th, article.doc table td")]; return cells.length === 9 && cells.every((c) => c.querySelector(":scope > .doc-col-handle")); })()`));
+  equal("a cell's text is the model's: the handle adds none", await js<string>(`document.querySelectorAll("article.doc table td")[2].textContent`), "Volunteers hang the lanterns along the canal path, then light them row by row at dusk.");
 
-  const before = await width(0);
-  await dragHandle(0, 150);
-  await sleep(200);
-  const after = await width(0);
-  check("dragging the first column's handle widens it by the drag", Math.abs(after - before - 150) <= 3, { before, after });
-  check("the drag selects nothing", await js<boolean>(`window.getSelection().isCollapsed`));
+  // Hovering a body cell's border lights the column's whole edge, every row.
+  const hover = await handleAt(0, 2);
+  await mouse("mouseMoved", hover.x, hover.y, { button: "none" });
+  await sleep(100);
+  check("a body cell's border shows the resize cursor", await js<boolean>(`getComputedStyle(document.elementFromPoint(${hover.x}, ${hover.y})).cursor === "col-resize"`));
+  equal("hovering it lights the border in every row", await js<number>(`document.querySelectorAll('article.doc .doc-col-handle.is-hot[data-col="0"]').length`), 3);
+
+  // An inner border, dragged from a body row: the two columns trade width, the table keeps its own.
+  const [item0, cost0, table0] = [await width(0), await width(1), await tableWidth()];
+  await dragHandle(0, 2, 30);
+  const [item1, cost1, table1] = [await width(0), await width(1), await tableWidth()];
+  check("dragging a body cell's border widens its column by the drag", Math.abs(item1 - item0 - 30) <= 3, { item0, item1 });
+  check("the column on its right gives up the same width", Math.abs(cost0 - cost1 - 30) <= 3, { cost0, cost1 });
+  check("the table keeps its width", Math.abs(table1 - table0) <= 2, { table0, table1 });
+  check("and stays inside the page", await insidePage());
+  check("the drag selects nothing", await nothingSelected());
   check("and opens no comment box", !(await js<boolean>(`[...document.querySelectorAll("button:not([data-dock-comment])")].some((b) => b.textContent.trim() === "Comment")`)));
   check("the table switches to fixed layout", await js<boolean>(`document.querySelector("article.doc table").style.tableLayout === "fixed"`));
+  check("no border stays lit after the drag", await js<boolean>(`!document.querySelector("article.doc .doc-col-handle.is-dragging")`));
+
+  // Dragged far, the border stops where the right-hand column hits its minimum: still the same width.
+  await dragHandle(1, 1, 900);
+  check("a long inner drag keeps the table's width too", Math.abs((await tableWidth()) - table0) <= 2, { table0, now: await tableWidth() });
+  check("and the page's edge", await insidePage());
+  await dragHandle(1, 0, -900);
 
   await cdp.send("Page.reload", {});
   await ready();
   await sleep(200);
   const reloaded = await width(0);
-  check("the width survives a reload", Math.abs(reloaded - after) <= 1, { after, reloaded });
+  check("the widths survive a reload", Math.abs(reloaded - item1) <= 1, { item1, reloaded });
 
-  // The widened table now runs past the doc column: comment on a passage in view.
   await commentOn("Spare boxes wait", "Order more candles.");
   await waitFor("the cell comment stored", async () => stored().threads.length === 1 && (await queuedCount()) === 0);
   const [t] = stored().threads;
   equal("a comment in a resized table's cell stores its line", [t!.anchor?.quote, t!.anchor?.startLine, t!.anchor?.endLine], ["Spare boxes wait", 6, 6]);
   await js(`window.getSelection().removeAllRanges()`);
 
-  await dragHandle(1, 700);
-  await sleep(200);
-  check("a table wider than the column scrolls in its wrapper", await js<boolean>(`(() => { const w = document.querySelector("article.doc .doc-table-wrap"); return w.scrollWidth > w.clientWidth; })()`));
+  // The rightmost border changes the table's width, but never past the page.
+  const wide = await tableWidth();
+  await dragHandle(2, 2, -120);
+  const narrow = await tableWidth();
+  check("dragging the rightmost border in narrows the table", Math.abs(wide - narrow - 120) <= 3, { wide, narrow });
+  await dragHandle(2, 1, 900);
+  const room = await roomWidth();
+  const widest = await tableWidth();
+  check("dragging it out widens the table up to the page's edge, no further", widest <= room + 1 && widest >= room - 3, { widest, room });
+  check("the table stays inside the page", await insidePage());
   check("and the page still doesn't scroll sideways", !(await pageScrollsSideways()));
 
-  const fit = await handleAt(2);
-  await mouse("mouseMoved", fit.x, fit.y, { button: "none" });
-  await mouse("mousePressed", fit.x, fit.y, { clickCount: 1, buttons: 1 });
-  await mouse("mouseReleased", fit.x, fit.y, { clickCount: 1, buttons: 0 });
-  await mouse("mousePressed", fit.x, fit.y, { clickCount: 2, buttons: 1 });
-  await mouse("mouseReleased", fit.x, fit.y, { clickCount: 2, buttons: 0 });
-  await sleep(200);
-  const lines = await js<number[]>(`[...document.querySelectorAll("article.doc tr")].map((tr) => {
-    const tops = new Set();
-    const walker = document.createTreeWalker(tr.cells[2], NodeFilter.SHOW_TEXT);
-    for (let n; (n = walker.nextNode()); ) {
-      const r = document.createRange();
-      r.selectNodeContents(n);
-      for (const b of r.getClientRects()) if (b.width > 0) tops.add(Math.round(b.top));
-    }
-    return tops.size;
-  })`);
-  equal("a double-click fits the column: every cell in it on one line", lines, [1, 1, 1]);
+  // A double-click on an inner border, from a body row, fits that column; the right-hand column pays.
+  await dragHandle(0, 1, -300);
+  const squeezed = await tableWidth();
+  check("squeezed, the first column wraps", (await linesIn(0)).some((n) => n > 1), await linesIn(0));
+  const fit = await doubleClick(0, 2);
+  equal("a double-click on a body cell's border fits the column: every cell in it on one line", await linesIn(0), [1, 1, 1]);
+  check("and keeps the table's width", Math.abs((await tableWidth()) - squeezed) <= 2, { squeezed, now: await tableWidth() });
+  check("the double-click selects nothing", await nothingSelected());
+
+  // On the rightmost border it may change the table's width, still within the page.
+  await doubleClick(2, 0);
+  check("a double-click on the rightmost border stays inside the page", await insidePage());
   check("within the fit cap", (await width(2)) <= 640, await width(2));
-  check("the double-click selects nothing", await js<boolean>(`window.getSelection().isCollapsed`));
   await mouse("mouseMoved", fit.x, fit.y, { button: "none" });
+  await themedShots("table-resized");
+
+  // Saved widths wider than the page (it was wider then) scale down to fit it.
+  await js(`(() => { const k = Object.keys(localStorage).find((k) => k.startsWith("roast-table-widths:")); localStorage.setItem(k, JSON.stringify([500, 300, 900])); })()`);
+  await cdp.send("Page.reload", {});
+  await ready();
+  await sleep(200);
+  check("saved widths too wide for the page scale down to fit it", await insidePage(), { table: await tableWidth(), room: await roomWidth() });
+  const [a, b, c] = [await width(0), await width(1), await width(2)];
+  check("keeping their proportions", a > b && c > a, { a, b, c });
   await themedShots("table-resized");
 
   await stop(run.child);

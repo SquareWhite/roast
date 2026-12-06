@@ -135,18 +135,18 @@ function cellClass(nodes: Inline[] | undefined): string | undefined {
 }
 
 /**
- * A table. Each column's first cell carries a resize handle on its right edge
- * (drag to resize, double-click to fit); the handle is an empty element, so
- * the table's text stays exactly the model's.
+ * A table. Every cell carries a resize handle on its right edge, so a column's
+ * border drags from any row (drag to resize, double-click to fit); the handle
+ * is an empty element, so the table's text stays exactly the model's.
  */
 function TableBody({ body, index, storageKey }: { body: Extract<Body, { kind: "table" }>; index: number; storageKey: string | null }) {
   const cols = Math.max(body.head.length, ...body.rows.map((r) => r.length));
-  const { tableRef, widths, handle } = useColumnResize(storageKey, cols);
+  const { wrapRef, tableRef, widths, handle } = useColumnResize(storageKey, cols);
   const style = (c: number) => (body.align[c] ? { textAlign: body.align[c]! } : undefined);
   const grip = (c: number) => <span className="doc-col-handle" aria-hidden="true" {...handle(c)} />;
   const hasHead = body.head.length > 0;
   return (
-    <div className="doc-table-wrap">
+    <div className="doc-table-wrap" ref={wrapRef}>
       <table
         ref={tableRef}
         data-block={index}
@@ -176,7 +176,7 @@ function TableBody({ body, index, storageKey }: { body: Extract<Body, { kind: "t
               {Array.from({ length: cols }, (_, c) => (
                 <td key={c} style={style(c)} className={cellClass(row[c])}>
                   {row[c] && <InlineNodes nodes={row[c]!} />}
-                  {!hasHead && r === 0 && grip(c)}
+                  {grip(c)}
                 </td>
               ))}
             </tr>

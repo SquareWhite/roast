@@ -1,24 +1,33 @@
-// Resizable table columns: a handle on each header cell's right edge. Written
-// for roast (Plannotator's tables scroll but don't resize).
+// Resizable table columns: a thin handle on every cell's right edge, so a
+// column's border drags from any row. Written for roast (Plannotator's tables
+// scroll but don't resize).
 //
 // Until the user drags a handle, the table lays itself out (auto layout).
 // The first real drag measures every column, switches the table to
-// `table-layout: fixed` with those widths in its <colgroup>, and moves only
-// the dragged column: the table grows or shrinks and scrolls inside its
-// wrapper. While dragging, widths go straight to the DOM; React gets them
-// once, on release. Nothing here adds or moves text nodes.
+// `table-layout: fixed` with those widths in its <colgroup>, and moves the
+// dragged border: an inner border trades width between its two columns (the
+// table keeps its width), the rightmost one changes the table's width, never
+// past the page's text column. Saved widths too wide for the column (a
+// narrower window) are drawn scaled down to fit. While dragging, widths go
+// straight to the DOM; React gets them once, on release. Nothing here adds or
+// moves text nodes.
 
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { fitWidth, loadWidths, resizeColumn, saveWidths } from "../lib/tableWidths.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { fitToWidth, fitWidth, loadWidths, resizeColumn, saveWidths } from "../lib/tableWidths.ts";
 
 /** Pixels a press must travel before it counts as a drag. */
 const DRAG_START = 3;
 
 export interface ColumnResize {
+  /** The table's wrapper: its width is the most the table gets. */
+  wrapRef: React.RefObject<HTMLDivElement | null>;
   tableRef: React.RefObject<HTMLTableElement | null>;
   /** Null: the table lays itself out. */
   widths: number[] | null;
   handle: (col: number) => {
+    "data-col": number;
+    onPointerEnter: () => void;
+    onPointerLeave: () => void;
     onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
     onMouseDown: (e: ReactMouseEvent<HTMLElement>) => void;
     onClick: (e: ReactMouseEvent<HTMLElement>) => void;
@@ -57,6 +66,23 @@ function oneLineWidth(cell: HTMLTableCellElement): number {
   return right > left ? right - left : 0;
 }
 
+/** Every handle on column `col`'s border, one per row: they light up together. */
+function borderHandles(table: HTMLTableElement, col: number): NodeListOf<HTMLElement> {
+  return table.querySelectorAll<HTMLElement>(`.doc-col-handle[data-col="${col}"]`);
+}
+
+/**
+ * The cells' border width (styles.css): collapsed, half of each outer border
+ * lies outside the columns' widths, so the table draws this much wider than
+ * their sum.
+ */
+const OUTER_BORDER = 1;
+
+/** The most the columns get together: the wrapper's width (the page's text column), less the outer border. */
+function roomOf(wrap: HTMLElement | null): number {
+  return wrap && wrap.clientWidth > OUTER_BORDER ? wrap.clientWidth - OUTER_BORDER : Infinity;
+}
+
 const stop = (e: ReactMouseEvent<HTMLElement>) => {
   e.preventDefault();
   e.stopPropagation();
@@ -64,15 +90,34 @@ const stop = (e: ReactMouseEvent<HTMLElement>) => {
 
 /** `storageKey`: where this table's widths live (null: not remembered). */
 export function useColumnResize(storageKey: string | null, cols: number): ColumnResize {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
-  const [widths, setWidths] = useState<number[] | null>(() => (storageKey ? loadWidths(storageKey, cols) : null));
-  useEffect(() => setWidths(storageKey ? loadWidths(storageKey, cols) : null), [storageKey, cols]);
+  const [saved, setSaved] = useState<number[] | null>(() => (storageKey ? loadWidths(storageKey, cols) : null));
+  useEffect(() => setSaved(storageKey ? loadWidths(storageKey, cols) : null), [storageKey, cols]);
+
+  // The wrapper's width, followed as the window resizes: saved widths scale down to fit it.
+  const [room, setRoom] = useState(Infinity);
+  useLayoutEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    setRoom(roomOf(wrap));
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setRoom(roomOf(wrap)));
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, []);
+  const widths = useMemo(() => (saved ? fitToWidth(saved, room) : null), [saved, room]);
   const widthsRef = useRef(widths);
   widthsRef.current = widths;
 
   const commit = (next: number[]) => {
-    setWidths(next);
+    setSaved(next);
     if (storageKey) saveWidths(storageKey, next);
+  };
+
+  const hot = (col: number, on: boolean) => () => {
+    const table = tableRef.current;
+    if (table) borderHandles(table, col).forEach((h) => h.classList.toggle("is-hot", on));
   };
 
   const onPointerDown = (col: number) => (e: ReactPointerEvent<HTMLElement>) => {
@@ -86,19 +131,24 @@ export function useColumnResize(storageKey: string | null, cols: number): Column
     const startX = e.clientX;
     let start: number[] | null = null;
     let live: number[] | null = null;
+    let max = Infinity;
     const move = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       if (!live && Math.abs(dx) < DRAG_START) return;
-      start ??= widthsRef.current ?? measure(table);
-      live = resizeColumn(start, col, dx);
-      handle.classList.add("is-dragging");
+      if (!start) {
+        max = roomOf(wrapRef.current);
+        // A table that laid itself out past the page fits it the moment it's resized.
+        start = fitToWidth(widthsRef.current ?? measure(table), max);
+        borderHandles(table, col).forEach((h) => h.classList.add("is-dragging"));
+      }
+      live = resizeColumn(start, col, dx, max);
       apply(table, live);
     };
     const end = () => {
       handle.removeEventListener("pointermove", move);
       handle.removeEventListener("pointerup", end);
       handle.removeEventListener("pointercancel", end);
-      handle.classList.remove("is-dragging");
+      borderHandles(table, col).forEach((h) => h.classList.remove("is-dragging"));
       if (live) commit(live);
     };
     handle.addEventListener("pointermove", move);
@@ -110,23 +160,34 @@ export function useColumnResize(storageKey: string | null, cols: number): Column
     stop(e);
     const table = tableRef.current;
     if (!table) return;
-    const base = widthsRef.current ?? measure(table);
+    const max = roomOf(wrapRef.current);
+    const base = fitToWidth(widthsRef.current ?? measure(table), max);
     const cells = [...table.rows].map((r) => r.cells[col]).filter((c): c is HTMLTableCellElement => !!c);
-    if (cells.length === 0) return;
+    if (cells.length === 0 || base[col] === undefined) return;
     const before = cells.map((c) => c.style.whiteSpace);
     cells.forEach((c) => (c.style.whiteSpace = "nowrap"));
     const content = cells.map(oneLineWidth);
     cells.forEach((c, i) => (c.style.whiteSpace = before[i]!));
     const cs = getComputedStyle(cells[0]!);
     const padding = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((n, p) => n + (parseFloat(cs[p as "paddingLeft"]) || 0), 0);
-    const next = base.map((w, i) => (i === col ? fitWidth(content, padding) : w));
+    // The same move as dragging this border: the neighbour on the right gives or takes the difference.
+    const next = resizeColumn(base, col, fitWidth(content, padding) - base[col]!, max);
     apply(table, next);
     commit(next);
   };
 
   return {
+    wrapRef,
     tableRef,
     widths,
-    handle: (col) => ({ onPointerDown: onPointerDown(col), onMouseDown: stop, onClick: stop, onDoubleClick: onDoubleClick(col) }),
+    handle: (col) => ({
+      "data-col": col,
+      onPointerEnter: hot(col, true),
+      onPointerLeave: hot(col, false),
+      onPointerDown: onPointerDown(col),
+      onMouseDown: stop,
+      onClick: stop,
+      onDoubleClick: onDoubleClick(col),
+    }),
   };
 }
