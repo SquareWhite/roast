@@ -69,7 +69,8 @@ import {
   type View,
 } from "../../lib/zoom.ts";
 import { CommentBox } from "../CommentBox.tsx";
-import { DockButton, HudSlot, ToolDock, ZoomDock, type HudArea, type ZoomPreset } from "../hud/index.ts";
+import { DockButton, HudSlot, LocalHud, ToolDock, ZoomDock, type HudArea, type ZoomPreset } from "../hud/index.ts";
+import { onContentZoom } from "../../lib/contentZoom.ts";
 import type { FigureImage } from "../../lib/figureDom.ts";
 import type { Locate } from "../../lib/locate.ts";
 import { AnchoredPopover } from "../ui/popover.tsx";
@@ -156,15 +157,6 @@ const DOT_GRID: CSSProperties = {
   backgroundColor: "color-mix(in oklab, var(--foreground) 6%, var(--background))",
   backgroundImage: "radial-gradient(color-mix(in oklab, var(--foreground) 14%, transparent) 1px, transparent 1px)",
   backgroundSize: "20px 20px",
-};
-
-/** Where the docks go in a dialog with no HUD: as the stage's slots (hud/Stage.tsx). */
-const LOCAL_SLOT: Record<HudArea, string> = {
-  "top-left": "top-4 left-4 flex flex-col items-start gap-2",
-  "top-right": "top-4 right-4 flex flex-col items-end gap-2",
-  "bottom-left": "bottom-5 left-4 flex flex-col items-start gap-2 max-sm:bottom-[76px]",
-  "bottom-center": "bottom-5 left-3 right-3 flex justify-center max-sm:bottom-3",
-  "bottom-right": "bottom-5 right-4 flex flex-col items-end gap-2 max-sm:bottom-[76px]",
 };
 
 /** ⌘ on a Mac, Ctrl elsewhere: the key held for the hand, and the one that zooms with the wheel. */
@@ -606,6 +598,16 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
 
   const actions = useRef({ fit, actual, zoomStep, undo });
   actions.current = { fit, actual, zoomStep, undo };
+  // ⌘ = / ⌘ − / ⌘ 0 (Ctrl off a Mac) zoom the image about the middle of the view, not the browser's page: the
+  // zoom dock's steps, and back to the first view (Fit, centred). Opened over a doc (the figure), it's this one's.
+  useEffect(
+    () =>
+      onContentZoom((a) => {
+        if (a === "reset") actions.current.fit();
+        else actions.current.zoomStep(a === "in" ? 1 : -1);
+      }),
+    [],
+  );
   useEffect(() => {
     const act = actions;
     const outside = (target: EventTarget | null) => {
@@ -975,33 +977,11 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     }
   }, [box, view, pic, shown, focusId, marks, hidden]);
 
-  // In a dialog (the figure, `hud="local"`), the zoom dock rises above the
-  // tool dock when the two would meet (a phone, where the tool dock takes two
-  // rows; a narrow figure): by how much its slot's bottom (where it sits
-  // unlifted) runs past the tool dock's top. On the stage, Stage.tsx lifts
-  // the corners itself.
-  const zoomWrapRef = useRef<HTMLDivElement>(null);
-  const [lift, setLift] = useState(0);
-  useLayoutEffect(() => {
-    if (!local) return;
-    const wrap = zoomWrapRef.current;
-    const toolsEl = rootRef.current?.querySelector('[role="toolbar"][aria-label="Marking tools"]');
-    const tools = toolsEl?.getBoundingClientRect();
-    const zoomDock = wrap?.firstElementChild?.getBoundingClientRect();
-    const slotBox = wrap?.parentElement?.getBoundingClientRect();
-    let next = 0;
-    if (tools && zoomDock && slotBox && tools.right + 8 > zoomDock.left && zoomDock.right + 8 > tools.left) next = Math.max(0, Math.ceil(slotBox.bottom - (tools.top - 10)));
-    if (Math.abs(next - lift) > 1) setLift(next);
-  });
-
   // ---- render ----
 
-  const slot = (at: HudArea, children: ReactNode) =>
-    local ? (
-      <div className={cn("pointer-events-none absolute z-20", LOCAL_SLOT[at])}>{children}</div>
-    ) : (
-      <HudSlot at={at}>{children}</HudSlot>
-    );
+  // On the stage, the stage's HUD; in a dialog (the figure, `hud="local"`), a HUD of its own over the canvas
+  // (LocalHud): the same slots, and the same fitting of the docks (lib/dockFit.ts).
+  const slot = (at: HudArea, children: ReactNode) => <HudSlot at={at}>{children}</HudSlot>;
 
   const dock = (
     <Toolbar
@@ -1048,7 +1028,9 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     const left = Math.max(8, Math.min(view.x + b.x0 * pageW, box.width - Math.min(BOX_W, box.width - 16) - 8));
     const top = view.y + b.y0 * pageW;
     const bottom = view.y + b.y1 * pageW;
-    const floor = box.height - (local ? (phone ? 72 : 80) : dockRoom() + 4);
+    // The dock's room: the stage's, or the dialog's own HUD's (LocalHud measures it the same way).
+    const localRoom = parseFloat(rootRef.current?.closest<HTMLElement>("[data-local-hud]")?.style.getPropertyValue("--dock-room") ?? "") || (phone ? 72 : 80);
+    const floor = box.height - (local ? localRoom : dockRoom()) - 4;
     if (bottom + 10 + BOX_PX <= floor) return { left, top: Math.max(8, bottom + 10), above: false };
     if (top - 10 - BOX_PX >= 8) return { left, top: Math.min(floor, top - 10), above: true };
     return { left, top: Math.max(8, floor - BOX_PX), above: false };
@@ -1058,7 +1040,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
   const showMinimap = overflowing && view && box && pic;
   const showHint = !overflowing && mode === "fit" && !phone && !figure;
 
-  return (
+  const root = (
     <div ref={rootRef} data-image-view className="relative h-full w-full overflow-clip" style={DOT_GRID}>
       <span ref={insetRef} aria-hidden="true" className="pointer-events-none invisible absolute top-0 left-0 h-px" style={{ width: "var(--threads-inset, 0px)" }} />
       {!pic ? (
@@ -1127,7 +1109,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
         lim &&
         slot(
           "bottom-right",
-          <div ref={zoomWrapRef} style={{ marginBottom: lift }}>
+          <div>
             <ZoomDock
               zoom={view.scale}
               onZoomIn={() => zoomStep(1)}
@@ -1167,4 +1149,5 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
         )}
     </div>
   );
+  return local ? <LocalHud className="h-full w-full">{root}</LocalHud> : root;
 }

@@ -1,7 +1,8 @@
 // The HUD primitives (docs/ui-layout.md): the stage and its slots, the dark
 // tool and zoom docks, light floating panels and pills.
 
-export { HudSlot, Stage, STAGE_HEIGHT, type HudArea, type StageProps } from "./Stage.tsx";
+export { HudSlot, LocalHud, Stage, STAGE_HEIGHT, type HudArea, type StageProps } from "./Stage.tsx";
+export { DockLabel, useDockFit, type DockFitValue } from "./DockFit.tsx";
 export {
   DockButton,
   DockEnd,
@@ -12,6 +13,7 @@ export {
   DockTools,
   ToolDock,
   dockItem,
+  dockPop,
   dockSurface,
   tipWithKey,
   type DockButtonProps,

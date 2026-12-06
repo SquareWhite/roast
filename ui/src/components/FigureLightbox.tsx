@@ -21,7 +21,7 @@ import { figureTitle, wholeFigureAnchor } from "../lib/figures.ts";
 import { loadFigureImage, type FigureEl, type FigureImage } from "../lib/figureDom.ts";
 import { lineLabel } from "../lib/anchor.ts";
 import { CommentBox } from "./CommentBox.tsx";
-import { DockEnd, DockSeparator, dockItem } from "./hud/index.ts";
+import { DockEnd, DockLabel, DockSeparator, dockItem } from "./hud/index.ts";
 import { ImageView } from "./image/ImageView.tsx";
 import { ClearResolved, ThreadCard, type ThreadActions } from "./threads/ThreadCard.tsx";
 import { Kbd } from "./ui/kbd.tsx";
@@ -115,7 +115,7 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
 
   /** The end of the figure's tool dock: Comment, on the whole figure (no marks). */
   const dockEnd = (
-    <span data-dock-end className="ml-auto flex shrink-0 items-center gap-0.5">
+    <span data-dock-end className="flex shrink-0 items-center gap-0.5">
       <DockSeparator />
       <Tip label={`Comment on the whole ${noun}`}>
         <button
@@ -127,7 +127,7 @@ export function FigureLightbox({ figure, open, onClose, loaded, threads, focusId
           className={cn(dockItem, "px-2.5")}
         >
           <MessageSquarePlus />
-          Comment
+          <DockLabel>Comment</DockLabel>
         </button>
       </Tip>
     </span>

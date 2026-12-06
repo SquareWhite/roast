@@ -30,6 +30,7 @@ import { useLinger } from "../../lib/linger.ts";
 import { spanOnPage, type PageHint } from "../../lib/pages.ts";
 import type { LoadedPdf } from "../../lib/pdf.ts";
 import { contentKey } from "../../lib/fileModel.ts";
+import { onContentZoom } from "../../lib/contentZoom.ts";
 import { readView, saveView } from "../../lib/viewStore.ts";
 import {
   CSS_PER_PT,
@@ -54,7 +55,7 @@ import { dockRoom, toStage } from "../../lib/stage.ts";
 import { isTypingTarget, PDF_TOOLS, toolKey, type PdfTool } from "../../lib/toolKeys.ts";
 import { layerText, offsetOf, rangeFor, textInRect } from "../../lib/textLayer.ts";
 import { CommentBox } from "../CommentBox.tsx";
-import { DockButton, FloatingPanel, HudPill, HudSlot, ToolDock, ZoomDock, dockItem, hudButton, type ZoomPreset } from "../hud/index.ts";
+import { DockButton, FloatingPanel, HudPill, HudSlot, ToolDock, ZoomDock, dockItem, hudButton, useDockFit, type ZoomPreset } from "../hud/index.ts";
 import { EMPTY_MARKS, moveStroke, recordStroke, shiftStroke, undoStroke, type MarksState } from "../marks/history.ts";
 import { strokeAt } from "../marks/hit.ts";
 import { marksBounds } from "../marks/render.ts";
@@ -216,7 +217,8 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     if (!s) return;
     const inset = parseFloat(getComputedStyle(s).getPropertyValue("--threads-inset")) || 0;
     const side = phone ? 8 : Math.max(PIN_MARGIN_PX + 12, showThumbs ? THUMBS_ROOM : 0);
-    const next: Room = { w: Math.max(0, s.clientWidth - inset), h: s.clientHeight, side, top: TOP_PX, bottom: phone ? 132 : 88 };
+    // The bottom band clears the tool dock: taller when it's on two rows (a phone, or a narrow stage beside the pinned panel).
+    const next: Room = { w: Math.max(0, s.clientWidth - inset), h: s.clientHeight, side, top: TOP_PX, bottom: Math.max(phone ? 132 : 88, dockRoom() + 20) };
     const r = roomRef.current;
     if (r && r.w === next.w && r.h === next.h && r.side === next.side && r.bottom === next.bottom) return;
     // A fitted zoom follows the room: keep what you were reading where it was.
@@ -438,6 +440,17 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // ⌘ = / ⌘ − / ⌘ 0 (Ctrl off a Mac) zoom the pages, not the browser's page: the zoom dock's steps, and back to Width.
+  useEffect(
+    () =>
+      onContentZoom((a) => {
+        const k = keysRef.current;
+        if (a === "reset") k.choosePreset("width");
+        else k.zoomTo(zoomStep(zoomRef.current, a === "in" ? 1 : -1));
+      }),
+    [],
+  );
 
   // ---- threads on the pages ----
 
@@ -1038,6 +1051,8 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
 
 /** The page step: ↑, "3 / 12" (click it to type a page), ↓. Compact (a phone's pill): the light HUD's buttons. */
 function PageStep({ current, count, onGo, compact }: { current: number; count: number; onGo: (n: number) => void; compact: boolean }) {
+  // A dock short of room (lib/dockFit.ts) keeps only "3 / 12": PgUp / PgDn and the thumbnails still step.
+  const arrows = !useDockFit().compact || compact;
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -1050,7 +1065,7 @@ function PageStep({ current, count, onGo, compact }: { current: number; count: n
     if (n !== null) onGo(n);
   };
   const button = compact ? hudButton : dockItem;
-  const arrows = (dir: 1 | -1) =>
+  const arrow = (dir: 1 | -1) =>
     compact ? (
       <button type="button" aria-label={dir < 0 ? "Previous page" : "Next page"} className={hudButton} disabled={dir < 0 ? current <= 1 : current >= count} onClick={() => onGo(current + dir)}>
         {dir < 0 ? <ChevronUp /> : <ChevronDown />}
@@ -1062,7 +1077,7 @@ function PageStep({ current, count, onGo, compact }: { current: number; count: n
     );
   return (
     <span className="flex items-center gap-0.5" data-page-step>
-      {arrows(-1)}
+      {arrows && arrow(-1)}
       {typing ? (
         <span className={cn("inline-flex h-9 items-center gap-1 px-1 text-[13px] tabular-nums", compact ? "h-8 text-foreground" : "text-dock-foreground")}>
           <input
@@ -1100,7 +1115,7 @@ function PageStep({ current, count, onGo, compact }: { current: number; count: n
           {current} / {count}
         </button>
       )}
-      {arrows(1)}
+      {arrows && arrow(1)}
     </span>
   );
 }

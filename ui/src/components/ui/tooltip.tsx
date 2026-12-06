@@ -58,9 +58,10 @@ function TooltipContent({ className, sideOffset = 6, collisionPadding = 8, child
 }
 
 /** A trigger with a short tooltip. The trigger keeps its own accessible name (aria-label). */
-function Tip({ label, side = "top", children }: { label: React.ReactNode; side?: "top" | "bottom" | "left" | "right"; children: React.ReactElement }) {
+// `hidden`: kept shut (its trigger has opened a popover where the tooltip would show).
+function Tip({ label, side = "top", hidden, children }: { label: React.ReactNode; side?: "top" | "bottom" | "left" | "right"; hidden?: boolean; children: React.ReactElement }) {
   return (
-    <Tooltip>
+    <Tooltip open={hidden ? false : undefined}>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
       <TooltipContent side={side}>{label}</TooltipContent>
     </Tooltip>

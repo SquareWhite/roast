@@ -14,11 +14,12 @@
 //     </ToolDock>
 //   </HudSlot>
 
-import { createContext, useContext, type ComponentProps, type ReactNode } from "react";
-import { ToggleGroup as ToggleGroupPrimitive } from "radix-ui";
+import { createContext, useContext, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { Popover as PopoverPrimitive, ToggleGroup as ToggleGroupPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils.ts";
 import { Kbd } from "../ui/kbd.tsx";
 import { Tip } from "../ui/tooltip.tsx";
+import { useDockFit } from "./DockFit.tsx";
 
 /** The dock's surface: also for a dock-coloured piece that isn't a ToolDock (a minimap). */
 export const dockSurface = "pointer-events-auto rounded-[14px] bg-dock text-dock-foreground shadow-dock backdrop-blur-md";
@@ -32,6 +33,8 @@ export interface ToolDockProps extends ComponentProps<"div"> {
   label: string;
   /** Ends with the review's own group (DockEnd: theme, Threads, Submit). A zoom dock doesn't. */
   end?: boolean;
+  /** Before the view's parts, and a row of its own when the dock is on rows (a web page's address above its tools). */
+  lead?: ReactNode;
 }
 
 /**
@@ -42,26 +45,47 @@ export interface ToolDockProps extends ComponentProps<"div"> {
 const DockEndContext = createContext<ReactNode>(null);
 export const DockEnd = DockEndContext.Provider;
 
-/** The dark pill. Its children: DockTools, DockButton, DockSeparator, DockText, or anything dock-styled; then DockEnd's group. Wraps on a narrow screen. */
-export function ToolDock({ label, className, children, end = true, ...props }: ToolDockProps) {
+/**
+ * The dark pill. Its children: DockTools, DockButton, DockSeparator, DockText, or anything dock-styled; then DockEnd's group.
+ * One row that never wraps: the stage fits it (lib/dockFit.ts, Stage.tsx), so its parts give things up instead. At the last
+ * level it's tidy rows, centred: `lead` (if any), the view's own parts, then a folded zoom dock and DockEnd's group; never
+ * wider than its slot (a row too long for a phone wraps, as a last resort). The rows are always there (`display: contents`
+ * on one row), so nothing remounts when the level changes.
+ */
+export function ToolDock({ label, className, children, end = true, lead, ...props }: ToolDockProps) {
   const tail = useContext(DockEndContext);
+  const fit = useDockFit();
+  const main = end && fit.setZoomSlot !== null;
+  const row = fit.stacked ? "flex max-w-full flex-wrap items-center justify-center gap-0.5" : "contents";
   return (
     <div
       role="toolbar"
       aria-label={label}
       data-tool-dock
-      className={cn(dockSurface, "roast-hud-in flex max-w-[min(100%,calc(100vw-24px))] flex-wrap items-center justify-center gap-0.5 p-[5px]", className)}
+      data-dock-level={fit.level}
+      data-dock-stacked={fit.stacked ? "" : undefined}
+      className={cn(dockSurface, "roast-hud-in flex w-max shrink-0 flex-nowrap items-center gap-0.5 p-[5px]", fit.stacked && "max-w-full flex-col", className)}
       {...props}
     >
-      {children}
-      {end && tail}
+      {lead !== undefined && (
+        <div data-dock-row className={row}>
+          {lead}
+        </div>
+      )}
+      <div data-dock-row className={row}>
+        {children}
+      </div>
+      <div data-dock-row className={row}>
+        {main && <span data-dock-zoom ref={fit.setZoomSlot} className="contents" />}
+        {end && tail}
+      </div>
     </div>
   );
 }
 
 /** A thin rule between groups in the dock. */
 export function DockSeparator({ className }: { className?: string }) {
-  return <span aria-hidden="true" className={cn("mx-1 h-5 w-px shrink-0 bg-white/18", className)} />;
+  return <span aria-hidden="true" data-dock-sep className={cn("mx-1 h-5 w-px shrink-0 bg-white/18", className)} />;
 }
 
 /** Plain text in the dock: a page count, a zoom level. */
@@ -160,8 +184,32 @@ export interface DockSegmentsProps<T extends string> extends Omit<ComponentProps
   label: string;
 }
 
-/** A text switch in the dock: one of two or three words pressed (Split / Unified, Rendered / Source). */
+/**
+ * A text switch in the dock: one of two or three words pressed (Split / Unified, Rendered / Source).
+ * A compact dock (lib/dockFit.ts) shows a two-word switch as one button with the word it's on; a click flips it.
+ */
 export function DockSegments<T extends string>({ value, onChange, options, label, className, ...props }: DockSegmentsProps<T>) {
+  const fit = useDockFit();
+  if (fit.compact && options.length === 2) {
+    const now = options.find((o) => o.value === value) ?? options[0]!;
+    const other = options.find((o) => o.value !== now.value)!;
+    return (
+      <div role="group" aria-label={label} className={cn("flex items-center", className)} {...props}>
+        <Tip label={`${label}: ${now.label} · click for ${other.label}`}>
+          <button
+            type="button"
+            data-view={now.value}
+            data-segments-flip=""
+            aria-label={`${label}: ${now.label}, switch to ${other.label}`}
+            className={cn(dockItem, "bg-white/15 px-2.5 text-white")}
+            onClick={() => onChange(other.value)}
+          >
+            {now.label}
+          </button>
+        </Tip>
+      </div>
+    );
+  }
   return (
     <ToggleGroupPrimitive.Root
       type="single"
@@ -189,10 +237,23 @@ export interface DockSwatchesProps {
   tipSide?: "top" | "bottom";
 }
 
-/** Colour swatches: one picked (a ring round it). */
-export function DockSwatches({ value, onChange, colors, name = (c) => c, tipSide = "top" }: DockSwatchesProps) {
+const swatchDot =
+  "size-4 rounded-full ring-offset-2 ring-offset-dock-solid transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-white/80 group-aria-checked/swatch:scale-110 group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-white/80";
+
+/** The swatches themselves: one picked (a ring round it). */
+function SwatchGroup({ value, onChange, colors, name = (c) => c, tipSide = "top", onPicked }: DockSwatchesProps & { onPicked?: () => void }) {
   return (
-    <ToggleGroupPrimitive.Root type="single" value={value} onValueChange={(v) => v && onChange(v)} aria-label="Colour" className="flex items-center gap-0.5 px-0.5">
+    <ToggleGroupPrimitive.Root
+      type="single"
+      value={value}
+      onValueChange={(v) => {
+        if (!v) return;
+        onChange(v);
+        onPicked?.();
+      }}
+      aria-label="Colour"
+      className="flex items-center gap-0.5 px-0.5"
+    >
       {colors.map((c) => (
         <Tip key={c} label={name(c)} side={tipSide}>
           <ToggleGroupPrimitive.Item
@@ -200,13 +261,61 @@ export function DockSwatches({ value, onChange, colors, name = (c) => c, tipSide
             aria-label={`Colour: ${name(c)}`}
             className={cn(dockItem, "group/swatch w-8 data-[state=on]:bg-transparent aria-checked:bg-transparent hover:bg-white/10")}
           >
-            <span
-              className="size-4 rounded-full ring-offset-2 ring-offset-dock-solid transition-[box-shadow,transform] duration-150 ease-out group-data-[state=on]/swatch:scale-110 group-data-[state=on]/swatch:ring-2 group-data-[state=on]/swatch:ring-white/80 group-aria-checked/swatch:scale-110 group-aria-checked/swatch:ring-2 group-aria-checked/swatch:ring-white/80"
-              style={{ backgroundColor: c }}
-            />
+            <span className={swatchDot} style={{ backgroundColor: c }} />
           </ToggleGroupPrimitive.Item>
         </Tip>
       ))}
     </ToggleGroupPrimitive.Root>
+  );
+}
+
+/** A small dark dock that opens from a dock button (the folded colours, a folded zoom dock). */
+export const dockPop =
+  "z-50 flex items-center gap-0.5 p-[5px] outline-none origin-(--radix-popover-content-transform-origin) data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.97] data-[state=open]:slide-in-from-bottom-1 data-[state=open]:duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-100";
+
+/** How far above its button a dock's popover goes: 10 px over the dock's top, clear of the whole dock (on rows, a phone's). */
+export function dockPopOffset(trigger: HTMLElement | null): number {
+  const dock = trigger?.closest("[data-tool-dock]");
+  if (!trigger || !dock) return 10;
+  return Math.max(10, Math.round(trigger.getBoundingClientRect().top - dock.getBoundingClientRect().top + 5));
+}
+
+/** A dock popover's open state, and its offset measured as it opens. */
+export function useDockPop(): { open: boolean; onOpenChange: (open: boolean) => void; offset: number; triggerRef: RefObject<HTMLButtonElement | null> } {
+  const [open, setOpen] = useState(false);
+  const [offset, setOffset] = useState(10);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const onOpenChange = (next: boolean) => {
+    if (next) setOffset(dockPopOffset(triggerRef.current));
+    setOpen(next);
+  };
+  return { open, onOpenChange, offset, triggerRef };
+}
+
+/**
+ * Colour swatches: one picked (a ring round it). When the dock is short of
+ * room (lib/dockFit.ts) they fold into one swatch, the colour picked, that
+ * opens the others in a small dock above it.
+ */
+export function DockSwatches(props: DockSwatchesProps) {
+  const fit = useDockFit();
+  const { open, onOpenChange, offset, triggerRef } = useDockPop();
+  if (!fit.swatch) return <SwatchGroup {...props} />;
+  const { value, name = (c) => c, tipSide = "top" } = props;
+  return (
+    <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <Tip label={`Colour: ${name(value)}`} side={tipSide} hidden={open}>
+        <PopoverPrimitive.Trigger asChild>
+          <button ref={triggerRef} type="button" data-swatch-fold="" aria-label={`Colour: ${name(value)}, pick another`} className={cn(dockItem, "w-8", open && "bg-white/10")}>
+            <span className="size-4 rounded-full ring-2 ring-white/80 ring-offset-2 ring-offset-dock-solid" style={{ backgroundColor: value }} />
+          </button>
+        </PopoverPrimitive.Trigger>
+      </Tip>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content side={tipSide} sideOffset={offset} collisionPadding={8} data-swatch-pop="" aria-label="Colour" className={cn(dockSurface, dockPop)}>
+          <SwatchGroup {...props} onPicked={() => onOpenChange(false)} />
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   );
 }

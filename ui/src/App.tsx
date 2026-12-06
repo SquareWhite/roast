@@ -17,7 +17,7 @@ import { pageTitle } from "./lib/pageTitle.ts";
 import { anchorFor, locate, trimSpan, type Span } from "./lib/anchor.ts";
 import { offsetAtPoint, paintHighlights, selectionToSpan, spanToRange } from "./lib/dom.ts";
 import { pickAt, pickRect, placePopover, useMedia, WIDE_QUERY, type Box, type PopoverPlace, type RectPick } from "./lib/popover.ts";
-import { dockRoom, onStageMoved, scrollStageBy, stageBox, stageContent, stageOffset, toStage } from "./lib/stage.ts";
+import { dockRoom, onStageMoved, scrollStageBy, stageBox, stageContent, stageOffset, stageScroller, toStage } from "./lib/stage.ts";
 import { ordered, stepOpen, tabCounts, type ThreadsTab } from "./lib/threadsModel.ts";
 import { usePinned } from "./lib/threadsPin.ts";
 import { isImeCompositionKey } from "./lib/submitKey.ts";
@@ -31,7 +31,7 @@ import { FinishedScreen, useFinishClose } from "./components/FinishedScreen.tsx"
 import { SubmitButton, type SubmitButtonHandle } from "./components/SubmitButton.tsx";
 import { MAC_KEYS, submitShortcut } from "./lib/submitShortcut.ts";
 import { ThemeButton } from "./components/ThemeButton.tsx";
-import { DockButton, DockEnd, DockSegments, DockSeparator, HudSlot, Stage, ToolDock, dockItem } from "./components/hud/index.ts";
+import { DockButton, DockEnd, DockLabel, DockSegments, DockSeparator, HudPill, HudSlot, Stage, ToolDock, dockItem } from "./components/hud/index.ts";
 import { Tip } from "./components/ui/tooltip.tsx";
 import { useFavicon } from "./lib/favicon.ts";
 import { isTypingTarget } from "./lib/toolKeys.ts";
@@ -58,7 +58,8 @@ import { pulseRects } from "./lib/pulse.ts";
 import { useReview } from "./useReview.ts";
 import { contentKey } from "./lib/fileModel.ts";
 import { useKeepScroll } from "./lib/keepScroll.ts";
-import { anchorText, type ScrollTarget } from "./lib/scrollAnchor.ts";
+import { anchorText, captureAnchor, restoreAnchor, type ScrollTarget } from "./lib/scrollAnchor.ts";
+import { loadTextZoom, onContentZoom, saveTextZoom, TEXT_ZOOM_DEFAULT, textZoomStep } from "./lib/contentZoom.ts";
 
 // Loaded on first use: most docs have no figure to open.
 const FigureLightbox = lazy(() => import("./components/FigureLightbox.tsx").then((m) => ({ default: m.FigureLightbox })));
@@ -216,6 +217,46 @@ export function App() {
     contentKey: r.loaded ? `${contentKey(r.loaded)}:${docView}:${htmlView}` : "",
     target: keepTarget,
   });
+
+  // ---- text views' zoom: ⌘ = / ⌘ − / ⌘ 0 (Ctrl off a Mac) scale the type, not the browser's page (lib/contentZoom.ts) ----
+  // Markdown, code, plain text, an HTML file's source and a diff: one level for them all, kept per browser. The
+  // reader's place stays (the first item at the stage's top, as keepScroll notes it); highlights are ranges, and the
+  // margin cards and a popover by a passage are measured again. A PDF and an image zoom themselves.
+  const [textZoom, setTextZoom] = useState(loadTextZoom);
+  const textZoomRef = useRef(textZoom);
+  const keepTargetRef = useRef(keepTarget);
+  keepTargetRef.current = keepTarget;
+  /** The level, shown a moment after a change (a pill over the dock). */
+  const [zoomShown, setZoomShown] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty("--text-zoom", String(textZoom));
+  }, [textZoom]);
+  const textZooms = !!r.loaded && !paged;
+  useEffect(() => {
+    if (!textZooms) return;
+    let timer = 0;
+    const off = onContentZoom((a) => {
+      const now = textZoomRef.current;
+      const next = a === "reset" ? TEXT_ZOOM_DEFAULT : textZoomStep(now, a === "in" ? 1 : -1);
+      window.clearTimeout(timer);
+      setZoomShown(next);
+      timer = window.setTimeout(() => setZoomShown(null), 900);
+      if (next === now) return;
+      const s = stageScroller();
+      const place = s ? captureAnchor(s, keepTargetRef.current) : null;
+      // Applied now, not on the next render, so the place is put back on the new layout before it's painted.
+      document.documentElement.style.setProperty("--text-zoom", String(next));
+      if (s && place) restoreAnchor(s, keepTargetRef.current, { ...place, offset: (place.offset * next) / now });
+      textZoomRef.current = next;
+      setTextZoom(next);
+      saveTextZoom(next);
+      window.dispatchEvent(new Event("roast-layout"));
+    });
+    return () => {
+      off();
+      window.clearTimeout(timer);
+    };
+  }, [textZooms]);
 
   // Paint: open threads, resolved ones (faint), the focused one, and the selection being commented on. Cuts strike through from the moment you cut.
   useLayoutEffect(() => {
@@ -785,15 +826,15 @@ export function App() {
    * The end of every view's tool dock: Comment (a comment on the whole file:
    * its box opens in the Threads list), then the review's own group: the
    * theme (System, Light, Dark), Threads and Submit, one height (36 px). They keep together, at the right end of
-   * the dock's last row when it wraps.
+   * the dock's last row when it's on rows (a phone; lib/dockFit.ts).
    */
   const dockEnd = r.loaded && (
-    <span data-dock-end className="ml-auto flex shrink-0 items-center gap-0.5">
+    <span data-dock-end className="flex shrink-0 items-center gap-0.5">
       <DockSeparator />
       <Tip label={`Comment on the whole ${whole}`}>
         <button type="button" aria-label={`Comment on the whole ${whole}`} data-dock-comment onClick={threadsUi.writeWhole} className={cn(dockItem, "px-2.5")}>
           <MessageSquarePlus />
-          Comment
+          <DockLabel>Comment</DockLabel>
         </button>
       </Tip>
       <DockSeparator />
@@ -812,7 +853,17 @@ export function App() {
   );
 
   /** The agent is working, changes wait in the queue, a notice: a pill over the dock (the header's status line, before). */
-  const status = <StatusPill r={r} finished={finished} />;
+  const status = (
+    <>
+      {/* A text view's zoom, a moment after ⌘ = / ⌘ − / ⌘ 0. */}
+      {zoomShown !== null && textZooms && (
+        <HudPill data-zoom-pill role="status" aria-live="polite" className="pointer-events-none mx-1 px-3 font-medium tabular-nums">
+          {Math.round(zoomShown * 100)}%
+        </HudPill>
+      )}
+      <StatusPill r={r} finished={finished} />
+    </>
+  );
 
   const htmlToggle = kind === "html" ? <HtmlViewToggle view={htmlView} onChange={setHtmlView} /> : undefined;
   /** Markdown, code and an HTML file's source: TextStage lays them out (a diff keeps its own layout). */

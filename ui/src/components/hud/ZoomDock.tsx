@@ -9,10 +9,18 @@
 //   <HudSlot at="bottom-right">
 //     <ZoomDock zoom={scale} onZoomIn={…} onZoomOut={…} preset={mode} onPreset={setMode} />
 //   </HudSlot>
+//
+// When the stage is short of room (lib/dockFit.ts) it folds into the tool
+// dock: a "100%" button there opens the same controls above it.
 
+import { createPortal } from "react-dom";
 import { Minus, Plus } from "lucide-react";
+import { Popover as PopoverPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils.ts";
-import { DockButton, DockSeparator, DockText, ToolDock } from "./ToolDock.tsx";
+import { zoomKeysLabel } from "../../lib/contentZoom.ts";
+import { Tip } from "../ui/tooltip.tsx";
+import { useDockFit } from "./DockFit.tsx";
+import { DockButton, DockSeparator, DockText, ToolDock, dockItem, dockPop, dockSurface, useDockPop } from "./ToolDock.tsx";
 
 export interface ZoomPreset {
   id: string;
@@ -45,16 +53,19 @@ export interface ZoomDockProps {
   className?: string;
 }
 
-export function ZoomDock({ zoom, onZoomIn, onZoomOut, canZoomIn = true, canZoomOut = true, presets = DEFAULT_PRESETS, preset = null, onPreset, className }: ZoomDockProps) {
+const percent = (zoom: number) => `${Math.round(zoom * 100)}%`;
+
+/** −, the level, +, then the presets: the dock's own controls, and the folded dock's popover. */
+function ZoomControls({ zoom, onZoomIn, onZoomOut, canZoomIn = true, canZoomOut = true, presets = DEFAULT_PRESETS, preset = null, onPreset }: ZoomDockProps) {
   return (
-    <ToolDock label="Zoom" end={false} className={cn("flex-nowrap", className)} data-zoom-dock>
-      <DockButton label="Zoom out" onClick={onZoomOut} disabled={!canZoomOut}>
+    <>
+      <DockButton label="Zoom out" keys={zoomKeysLabel("out")} onClick={onZoomOut} disabled={!canZoomOut}>
         <Minus />
       </DockButton>
       <DockText className="min-w-13" aria-live="polite" data-zoom-level>
-        {Math.round(zoom * 100)}%
+        {percent(zoom)}
       </DockText>
-      <DockButton label="Zoom in" onClick={onZoomIn} disabled={!canZoomIn}>
+      <DockButton label="Zoom in" keys={zoomKeysLabel("in")} onClick={onZoomIn} disabled={!canZoomIn}>
         <Plus />
       </DockButton>
       {presets.length > 0 && <DockSeparator />}
@@ -63,6 +74,40 @@ export function ZoomDock({ zoom, onZoomIn, onZoomOut, canZoomIn = true, canZoomO
           {p.label}
         </DockButton>
       ))}
+    </>
+  );
+}
+
+export function ZoomDock(props: ZoomDockProps) {
+  const fit = useDockFit();
+  if (fit.foldZoom && fit.zoomSlot) return createPortal(<ZoomFold {...props} />, fit.zoomSlot);
+  return (
+    <ToolDock label="Zoom" end={false} className={props.className} data-zoom-dock>
+      <ZoomControls {...props} />
     </ToolDock>
+  );
+}
+
+/** The zoom dock folded into the tool dock: the level, as a button that opens − + and the presets above it. */
+function ZoomFold(props: ZoomDockProps) {
+  const { open, onOpenChange, offset, triggerRef } = useDockPop();
+  return (
+    <>
+      <DockSeparator />
+      <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
+        <Tip label={`Zoom · ${zoomKeysLabel("out")} ${zoomKeysLabel("in")} ${zoomKeysLabel("reset")}`} side="top" hidden={open}>
+          <PopoverPrimitive.Trigger asChild>
+            <button ref={triggerRef} type="button" data-zoom-fold="" data-zoom-preset-now={props.preset ?? undefined} aria-label={`Zoom: ${percent(props.zoom)}`} className={cn(dockItem, "min-w-13 px-2 tabular-nums", open && "bg-white/10")}>
+              {percent(props.zoom)}
+            </button>
+          </PopoverPrimitive.Trigger>
+        </Tip>
+        <PopoverPrimitive.Portal>
+          <PopoverPrimitive.Content side="top" align="center" sideOffset={offset} collisionPadding={8} aria-label="Zoom" data-zoom-pop="" className={cn(dockSurface, dockPop)}>
+            <ZoomControls {...props} />
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      </PopoverPrimitive.Root>
+    </>
   );
 }

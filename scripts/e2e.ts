@@ -18,6 +18,7 @@
 //                                       `shell` (no header: every view's dock and its Threads and Submit),
 //                                       `theme` (the theme button: System, Light, Dark; Atom One colours)
 //                                       `keys` (⌘↵ / Ctrl+Enter submits: the stage, a comment box, the web page's frame)
+//                                       `docks` (the bottom docks fit every view at five widths), `zoomkeys` (⌘ = / − / 0 zoom the content)
 //                                       `live` (live reload: edits while roast waits show in place, each kind; the scroll stays put)
 //
 // It walks PRD.md's "One review, start to finish": this script plays the agent
@@ -717,6 +718,8 @@ async function main(): Promise<void> {
     }
     if (only.includes("web") || only.includes("webdock")) await webDock();
     if (only.includes("shell")) await shellDocks();
+    if (only.includes("docks")) await dockFit();
+    if (only.includes("zoomkeys")) await contentZoomKeys();
     if (only.includes("theme")) await themeSwitch();
     if (only.includes("keys")) await submitKeys();
     if (only.includes("live")) await liveReload();
@@ -1106,6 +1109,8 @@ ${NEXT_ROUND}`,
   await submitKeys();
   await closesItself();
   await shellDocks();
+  await dockFit();
+  await contentZoomKeys();
   await themeSwitch();
   await liveReload();
 
@@ -4044,7 +4049,7 @@ const pageBox = (n: number) =>
     `(() => { const r = document.querySelector('.roast-page[data-page="${n}"]').getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height }; })()`,
   );
 const zoomNow = () => js<number>(`Number(document.querySelector("[data-pdf-view]").dataset.zoom)`);
-const pressedPreset = () => js<string | null>(`document.querySelector('[data-zoom-preset][aria-pressed="true"]')?.dataset.zoomPreset ?? null`);
+const pressedPreset = () => js<string | null>(`document.querySelector('[data-zoom-preset][aria-pressed="true"]')?.dataset.zoomPreset ?? document.querySelector("[data-zoom-fold]")?.dataset.zoomPresetNow ?? null`);
 const pageNumber = () => js<string>(`document.querySelector("[data-page-number]")?.textContent.trim() ?? ""`);
 /** Whether page `n`'s bitmap is drawn at its size on screen (device pixels), not stretched. */
 const crisp = (n: number) =>
@@ -4143,7 +4148,9 @@ async function pdfStage(): Promise<void> {
   // The page step: the page most in view; the arrows; type a page; PageUp.
   await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
   await waitFor("page 1 current", async () => (await pageNumber()) === "1 / 5");
-  await clickLabelled("Next page");
+  // Beside the pinned panel the dock is compact (lib/dockFit.ts): just "1 / 5", and PageDown steps as Next page does.
+  if (await js<boolean>(`!!document.querySelector('[aria-label="Next page"]')`)) await clickLabelled("Next page");
+  else await pressKey("PageDown");
   await waitFor("page 2 current", async () => (await pageNumber()) === "2 / 5");
   st = await stageNow();
   check("Next page brings page 2 to the top", Math.abs((await pageBox(2)).top - st.top - 16) <= 2, await pageBox(2));
@@ -4224,7 +4231,13 @@ async function pdfStage(): Promise<void> {
     `({ docks: [...document.querySelectorAll('[data-hud] [role="toolbar"]')].filter((d) => !d.parentElement.closest('[role="toolbar"]')).map((d) => { const r = d.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom }; }), bodyScrolls: document.documentElement.scrollWidth > innerWidth + 1 })`,
   );
   const overlap = (a: Edge, b: Edge) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
-  check("the docks fit the screen and don't overlap", fit.docks.length === 2 && fit.docks.every((d) => d.l >= 0 && d.r <= 390) && !overlap(fit.docks[0]!, fit.docks[1]!) && !fit.bodyScrolls, fit);
+  // A phone: the zoom dock folds into the tool dock (lib/dockFit.ts), one dock on two rows.
+  check(
+    "the docks fit the screen and don't overlap",
+    fit.docks.every((d) => d.l >= 0 && d.r <= 390) && fit.docks.every((a, i) => fit.docks.every((b, j) => i === j || !overlap(a, b))) && !fit.bodyScrolls,
+    fit,
+  );
+  check("the zoom folds into the tool dock", await js<boolean>(`!!document.querySelector('[data-hud-slot="bottom-center"] [data-tool-dock] [data-zoom-fold]') && !document.querySelector("[data-zoom-dock]")`));
   // The pin sits on the page's edge (no margin), and opens the thread popover by its passage.
   await js(`document.querySelector('.roast-page[data-page="3"]').scrollIntoView({ block: "center" })`);
   await settle();
@@ -4571,12 +4584,12 @@ const imageNow = (scope = "") =>
         const root = scope ? document.querySelector(scope) : document;
         const frame = scope ? null : document.querySelector("[data-stage-frame]");
         const inset = frame ? parseFloat(getComputedStyle(frame).getPropertyValue("--threads-inset")) || 0 : 0;
-        const pressed = (id) => root.querySelector('[data-zoom-preset="' + id + '"]')?.getAttribute("aria-pressed") === "true";
+        const pressed = (id) => root.querySelector('[data-zoom-preset="' + id + '"]')?.getAttribute("aria-pressed") === "true" || root.querySelector("[data-zoom-fold]")?.dataset.zoomPresetNow === id;
         return {
           page: box(root.querySelector('[data-image-view] [data-page="1"]')),
           surface: box(root.querySelector("[data-zoom-surface]")),
           inset,
-          level: root.querySelector("[data-zoom-level]")?.textContent ?? "",
+          level: root.querySelector("[data-zoom-level]")?.textContent ?? root.querySelector("[data-zoom-fold]")?.textContent ?? "",
           fit: pressed("fit"),
           actual: pressed("actual"),
           minimap: !!root.querySelector("[data-minimap]"),
@@ -4903,12 +4916,19 @@ async function imageCanvas(): Promise<void> {
   await pressKey("0", "Digit0");
   s = await imageRests();
   check("phone: the image fits the width", s.page.l >= s.surface.l && s.page.l + s.page.w <= s.surface.l + s.surface.w && s.fit, s);
-  const docks = await js<{ tool: number[]; zoom: number[]; presets: string[] }>(
-    `(() => { const b = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }; return { tool: b(document.querySelector('[aria-label="Marking tools"]')), zoom: b(document.querySelector("[data-zoom-dock]")), presets: [...document.querySelectorAll("[data-zoom-preset]")].map((e) => e.textContent) }; })()`,
+  // A phone: the zoom dock folds into the tool dock (lib/dockFit.ts); "100%" opens it, with Fit only.
+  const docks = await js<{ tool: number[]; fold: boolean; zoomDock: boolean }>(
+    `(() => { const b = (el) => { const r = el.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; }; const t = document.querySelector('[aria-label="Marking tools"]'); return { tool: b(t), fold: !!t.querySelector("[data-zoom-fold]"), zoomDock: !!document.querySelector("[data-zoom-dock]") }; })()`,
   );
-  const [t1, z1] = [docks.tool, docks.zoom];
-  check("phone: the docks are on screen and don't overlap", t1[0]! >= 0 && t1[2]! <= 390 && z1[2]! <= 390 && (z1[3]! <= t1[1]! || z1[1]! >= t1[3]!), docks);
-  equal("phone: the zoom dock keeps Fit only", docks.presets, ["Fit"]);
+  const t1 = docks.tool;
+  check("phone: the dock is on screen, the zoom folded into it", t1[0]! >= 0 && t1[2]! <= 390 && docks.fold && !docks.zoomDock, docks);
+  await clickSelector("[data-zoom-fold]");
+  await waitFor("phone: the folded zoom opens", () => js<boolean>(`!!document.querySelector("[data-zoom-pop]")`));
+  equal("phone: the zoom keeps Fit only", await js<string[]>(`[...document.querySelectorAll("[data-zoom-pop] [data-zoom-preset]")].map((e) => e.textContent)`), ["Fit"]);
+  await pressKey("Escape");
+  await sleep(150);
+  if (await js<boolean>(`!!document.querySelector("[data-zoom-pop]")`)) await pressKey("Escape");
+  await waitFor("phone: the folded zoom closes", () => js<boolean>(`!document.querySelector("[data-zoom-pop]")`));
   check("phone: no hint", !s.hint);
   await pressKey("v", "KeyV");
   await pressKey("1", "Digit1");
@@ -5739,11 +5759,12 @@ async function webPage(): Promise<void> {
   await waitFor("the page again", async () => (await framePath()) === "/page.html");
 
   // The switch stays in the dock at the bottom of the stage however far down the source is scrolled, wide and phone-width.
+  // (On a phone the dock is compact, lib/dockFit.ts: one button that flips the view.)
   // (The test makes the view tall: a long page source, or a short window.)
   const scrollDown = `(() => { const v = document.querySelector("[data-stage-content]"); const s = document.createElement("div"); s.dataset.e2eSpacer = ""; s.style.height = "3000px"; v.append(s); document.querySelector("[data-stage]").scrollTo(0, 1500); })()`;
   const toggleAt = (view: string) =>
     js<{ scrolled: number; top: number; bottom: number; header: number; onTop: boolean; x: number; y: number }>(
-      `(() => { const head = document.querySelector("[data-stage-frame]").getBoundingClientRect(); const b = document.querySelector('[data-html-view] [data-view="${view}"]').getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: document.querySelector("[data-stage]").scrollTop, top: b.top, bottom: b.bottom, header: head.top, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
+      `(() => { const head = document.querySelector("[data-stage-frame]").getBoundingClientRect(); const b = (document.querySelector('[data-html-view] [data-view="${view}"]') ?? document.querySelector("[data-html-view] [data-segments-flip]")).getBoundingClientRect(); const x = b.left + b.width / 2, y = b.top + b.height / 2; const hit = document.elementFromPoint(x, y); return { scrolled: document.querySelector("[data-stage]").scrollTop, top: b.top, bottom: b.bottom, header: head.top, onTop: !!hit && !!hit.closest("[data-html-view]"), x, y }; })()`,
     );
   const inDock = (t: Awaited<ReturnType<typeof toggleAt>>, h: number) => t.top > t.header && t.bottom <= h && t.onTop;
   for (const [w, h] of [[1400, 1000], [390, 800]] as const) {
@@ -6402,7 +6423,7 @@ interface DockLayout {
   headers: number;
   frame: { top: number; height: number; vh: number };
   dock: { left: number; right: number; top: number; bottom: number } | null;
-  group: { right: number; last: boolean; parts: string[] } | null;
+  group: { right: number; rowRight: number; last: boolean; parts: string[] } | null;
   hits: Record<string, boolean>;
   overlaps: string[];
   overflow: boolean;
@@ -6442,7 +6463,8 @@ const dockLayout = () =>
       headers: [...document.querySelectorAll("header")].filter((h) => !h.closest("[data-stage-content], [data-figure-lightbox]")).length,
       frame: { top: frame.top, height: frame.height, vh: innerHeight },
       dock: d ?? null,
-      group: group ? { right: box(group).right, last: dockEl.lastElementChild === end && end.lastElementChild === group, parts } : null,
+      // The dock's last row (lib/dockFit.ts: one row, or a phone's rows) ends with the group; its right is the row's.
+      group: group ? (() => { const row = dockEl.querySelector("[data-dock-row]:last-child"); const own = !!row && getComputedStyle(row).display !== "contents"; return { right: box(group).right, rowRight: own ? box(row).right : box(dockEl).right - 5, last: !!row && row.lastElementChild === end && end.lastElementChild === group, parts }; })() : null,
       hits,
       overlaps,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -6459,7 +6481,7 @@ async function checkDock(kind: string, width: number): Promise<void> {
   check(`${where}: the stage starts at the top and fills the viewport`, Math.abs(l.frame.top) < 0.5 && Math.abs(l.frame.height - l.frame.vh) < 1, l.frame);
   check(`${where}: the dock is on screen`, !!l.dock && l.dock.left >= 0 && l.dock.right <= width + 0.5 && l.dock.bottom <= l.frame.vh, l.dock);
   check(`${where}: the dock ends with Comment, then theme, Threads and Submit`, !!l.group && l.group.last && JSON.stringify(l.group.parts) === JSON.stringify(DOCK_GROUP), l.group);
-  check(`${where}: the group sits at the dock's right end`, !!l.group && !!l.dock && l.dock.right - l.group.right <= 8, { group: l.group, dock: l.dock });
+  check(`${where}: the group sits at the right end of the dock's (last) row`, !!l.group && !!l.dock && Math.abs(l.group.rowRight - l.group.right) <= 8, { group: l.group, dock: l.dock });
   check(`${where}: Comment, theme, Threads and Submit can be clicked`, DOCK_GROUP.every((p) => l.hits[p] === true), l.hits);
   equal(`${where}: nothing in the HUD covers the dock`, l.overlaps, []);
   check(`${where}: nothing wider than the screen`, !l.overflow);
@@ -6521,6 +6543,404 @@ async function shellDocks(): Promise<void> {
       reviewFile = "doc.md";
     } else await stop(run.child);
   }
+}
+
+// ---------------------------------------------------------------- the docks fit; ⌘ = / − / 0 zoom the content
+
+interface FitNow {
+  level: number;
+  dock: { left: number; right: number; top: number; bottom: number } | null;
+  zoom: { left: number; right: number; top: number; bottom: number } | null;
+  fold: boolean;
+  stage: { left: number; right: number; bottom: number; centre: number };
+  rows: number;
+  strays: string[];
+  hits: string[];
+}
+
+/**
+ * Where the bottom docks sit now (lib/dockFit.ts): the tool dock's level and
+ * box, the zoom dock's (or that it's folded into the tool dock), the stage
+ * less the pinned panel, how many rows the dock's parts take, a rule that
+ * starts or ends a row (a stray separator), and what of the HUD the dock
+ * meets (side panels, the pinned panel, the zoom dock).
+ */
+const fitNow = () =>
+  js<FitNow>(`(() => {
+    const box = (el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+    const seen = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden"; };
+    const frame = document.querySelector("[data-stage-frame]");
+    const fb = frame.getBoundingClientRect();
+    const inset = parseFloat(getComputedStyle(frame).getPropertyValue("--threads-inset")) || 0;
+    const dockEl = document.querySelector('[data-hud-slot="bottom-center"] [data-tool-dock]');
+    const zoomEl = document.querySelector('[data-hud-slot="bottom-right"] [data-zoom-dock]');
+    const items = dockEl ? [...dockEl.querySelectorAll("button, input, [data-dock-sep], [data-zoom-level], [data-file-step], span[data-frame-path]")].filter(seen) : [];
+    const rows = [];
+    for (const el of items) {
+      const r = el.getBoundingClientRect();
+      const mid = r.top + r.height / 2;
+      let row = rows.find((x) => Math.abs(x.mid - mid) < 10);
+      if (!row) rows.push((row = { mid, els: [] }));
+      row.els.push({ el, left: r.left });
+    }
+    const strays = [];
+    for (const row of rows) {
+      row.els.sort((a, b) => a.left - b.left);
+      const ends = [row.els[0], row.els[row.els.length - 1]];
+      for (const e of ends) if (e && e.el.hasAttribute("data-dock-sep")) strays.push(Math.round(row.mid) + ":" + Math.round(e.left));
+    }
+    const d = dockEl && box(dockEl);
+    const meets = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+    const others = [
+      ...[...document.querySelectorAll("[data-floating-panel]")].filter(seen).map((el) => ["panel " + el.dataset.floatingPanel, el]),
+      ...[...document.querySelectorAll("[data-threads-pinned]")].map((el) => ["pinned threads", el]),
+      ...(zoomEl ? [["zoom dock", zoomEl]] : []),
+    ];
+    const hits = d ? others.filter(([, el]) => meets(box(el), d)).map(([name]) => name) : [];
+    return {
+      level: Number(dockEl?.dataset.dockLevel ?? -1),
+      dock: d ?? null,
+      zoom: zoomEl && seen(zoomEl) ? box(zoomEl) : null,
+      fold: !!dockEl?.querySelector("[data-zoom-fold]"),
+      stage: { left: fb.left, right: fb.right - inset, bottom: fb.bottom, centre: (fb.left + fb.right - inset) / 2 },
+      rows: rows.length,
+      strays,
+      hits,
+    };
+  })()`);
+
+async function checkFit(where: string, zooms: boolean, rowsMax = 2): Promise<FitNow> {
+  const f = await fitNow();
+  check(`${where}: a tool dock`, !!f.dock && f.level >= 0, f);
+  if (!f.dock) return f;
+  // Rows only when the stage left of the pinned panel is a phone's width.
+  const narrow = f.stage.right - f.stage.left < 660;
+  check(`${where}: one row (tidy rows only on a phone-narrow stage)`, f.rows === 1 || (narrow && f.level === 5 && f.rows <= rowsMax), { rows: f.rows, level: f.level, stage: f.stage });
+  equal(`${where}: no rule starts or ends a row`, f.strays, []);
+  check(`${where}: the dock is inside the stage`, f.dock.left >= f.stage.left - 0.5 && f.dock.right <= f.stage.right + 0.5 && f.dock.bottom <= f.stage.bottom, { dock: f.dock, stage: f.stage });
+  equal(`${where}: the dock meets nothing (side panels, the pinned panel, the zoom dock)`, f.hits, []);
+  const centred = Math.abs((f.dock.left + f.dock.right) / 2 - f.stage.centre) < 2;
+  const pushed = !!f.zoom && f.dock.right <= f.zoom.left - 8;
+  check(`${where}: centred over the stage, or moved left just clear of the zoom dock`, centred || pushed, { dock: f.dock, zoom: f.zoom, stage: f.stage });
+  if (zooms) {
+    check(`${where}: the zoom dock beside the tool dock on its row, or folded into it`, f.fold || (!!f.zoom && Math.abs(f.zoom.bottom - f.dock.bottom) < 1.5), { zoom: f.zoom, dock: f.dock, fold: f.fold });
+  }
+  return f;
+}
+
+/** A small repo with one change, for a `roast diff` review. */
+function fitRepo(): string {
+  const repo = tempDir("roast-e2e-fit-");
+  fs.writeFileSync(path.join(repo, "rota.ts"), ROTA_MAIN);
+  gitIn(repo, "init", "-q", "-b", "main");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-q", "-m", "initial");
+  gitIn(repo, "switch", "-q", "-c", "feature/fit");
+  fs.writeFileSync(path.join(repo, "rota.ts"), ROTA_BRANCH);
+  gitIn(repo, "commit", "-q", "-am", "rota checks");
+  return repo;
+}
+
+/** A doc with headings (the Contents panel), long enough to scroll. */
+const FIT_DOC = `# Fit Notes\n\n${["Route", "Lights", "Crew", "Weather", "Timing"].map((h, i) => `## ${h}\n\n${Array.from({ length: 6 }, (_, j) => `Paragraph ${i + 1}.${j + 1} about the ${h.toLowerCase()} of the lantern walk, long enough to wrap onto a second line in the reading column.`).join("\n\n")}\n`).join("\n")}`;
+
+/** The review's files for the dock and zoom checks: what's ready to look at, and whether it has a zoom dock. */
+function fitFiles(): { file: string; args: string[]; dir: string; ready: string; zooms: boolean }[] {
+  const dir = workDir;
+  fs.writeFileSync(path.join(dir, "fit.md"), FIT_DOC);
+  fs.writeFileSync(path.join(dir, "fit.ts"), CODE);
+  fs.writeFileSync(path.join(dir, "fit.html"), `<!doctype html><html><head><title>Fit page</title></head><body style="margin:0"><main><h1>Fit</h1><p>The crew meets at seven.</p></main></body></html>`);
+  fs.writeFileSync(path.join(dir, "fit.pdf"), makePdf(REPORT_V1));
+  fs.writeFileSync(path.join(dir, "fit.png"), makePng(320, 200, (x) => (x < 160 ? [210, 30, 30] : [30, 60, 210])));
+  return [
+    { file: "fit.md", args: [], dir, ready: "article.doc [data-block]", zooms: false },
+    { file: "fit.ts", args: [], dir, ready: "article.doc .code-view", zooms: false },
+    { file: "fit.html", args: [], dir, ready: "[data-web-view] iframe, iframe", zooms: false },
+    { file: "fit.pdf", args: [], dir, ready: ".roast-page canvas", zooms: true },
+    { file: "fit.png", args: [], dir, ready: ".roast-page img", zooms: true },
+    { file: "diff", args: [], dir: fitRepo(), ready: "[data-diff-path] .diff-row", zooms: false },
+  ];
+}
+
+/** Opens a review of `f` on the test's port and waits for it. */
+async function openFit(f: { file: string; args: string[]; dir: string; ready: string }): Promise<Run> {
+  const home = workDir;
+  const port = reviewPort;
+  workDir = f.dir;
+  // A diff on a port of its own: the tab keeps the last review per port, and the next review there isn't a diff.
+  if (f.file === "diff") reviewPort = await freePort();
+  const run = await startRoast(f.args, f.file);
+  const url = `http://127.0.0.1:${reviewPort}/`;
+  workDir = home;
+  reviewPort = port;
+  await cdp.send("Page.navigate", { url });
+  await waitFor(`the ${f.file} review`, () => js<boolean>(`!!document.querySelector(${JSON.stringify(f.ready)}) && !!document.querySelector("[data-dock-actions]")`));
+  return run;
+}
+
+/** Leaves the review (the tab off it first, so it asks the next review on the port nothing of this one), and stops it. */
+async function closeFit(run: Run): Promise<void> {
+  await cdp.send("Page.navigate", { url: "about:blank" });
+  await sleep(150);
+  await stop(run.child);
+}
+
+/**
+ * The bottom docks fit every view at 1440, 1024, 820, 600 and 390 px, with
+ * the pinned Threads panel and without, with a side panel (PDF pages, a
+ * doc's Contents, a diff's Files) open and folded: one row (two tidy rows on
+ * a phone), no rule at a row's end, inside the stage, clear of the zoom dock
+ * (beside it on the row, or folded in) and of every panel; centred unless
+ * it's moved just clear of the zoom dock.
+ */
+async function dockFit(): Promise<void> {
+  step("17b. The docks fit: one row, clear of the zoom dock and the panels, at every width");
+  const widths = [
+    [1440, 900],
+    [1024, 768],
+    [820, 1180],
+    [600, 900],
+    [390, 844],
+  ] as const;
+  const levels: Record<string, number[]> = {};
+  for (const f of fitFiles()) {
+    const run = await openFit(f);
+    for (const [w, h] of widths) {
+      await setViewport(w, h);
+      await sleep(350);
+      const variants: string[] = [];
+      // The pinned panel (wide screens), shown and put away; a side panel open and folded.
+      const pinnable = await js<boolean>(`!!document.querySelector("[data-threads-pinned]")`);
+      const states = pinnable ? ["pinned", "unpinned"] : ["plain"];
+      for (const s of states) {
+        if (s === "unpinned") {
+          await clickSel("[data-threads-toggle]");
+          await waitFor("the pinned panel put away", () => js<boolean>(`!document.querySelector("[data-threads-pinned]")`));
+          await sleep(250);
+        }
+        for (const panel of ["as it is", "toggled"]) {
+          if (panel === "toggled") {
+            const had = await js<boolean>(`(() => { const p = document.querySelector('[data-hud-slot="top-left"] [data-floating-panel]'); if (!p) return false; (p.dataset.state === "open" ? p.querySelector('button[aria-label^="Hide"]') : p).click(); return true; })()`);
+            if (!had) continue;
+            await sleep(300);
+          }
+          const where = `${f.file} at ${w} px, ${s}, panel ${panel}`;
+          const got = await checkFit(where, f.zooms, f.file === "fit.html" ? 3 : 2);
+          if (f.file === "fit.pdf" && w >= 640) {
+            // The page step: arrows while there's room, just "1 / 3" on a compact dock.
+            const step = await js<{ arrows: boolean; number: boolean }>(`(() => { const d = document.querySelector('[data-hud-slot="bottom-center"] [data-tool-dock]'); return { arrows: !!d.querySelector('[aria-label="Next page"]'), number: !!d.querySelector("[data-page-number]") }; })()`);
+            equal(`${where}: the page step (arrows until the dock is compact)`, step, { arrows: got.level < 2, number: true });
+          }
+          variants.push(`${s}/${panel}: ${got.level}`);
+          (levels[f.file] ??= []).push(got.level);
+          if (panel === "toggled") {
+            // Back as it was.
+            await js(`(() => { const p = document.querySelector('[data-hud-slot="top-left"] [data-floating-panel]'); if (p) (p.dataset.state === "open" ? p.querySelector('button[aria-label^="Hide"]') : p).click(); })()`);
+            await sleep(250);
+          }
+        }
+        if (s === "unpinned") {
+          await clickSel("[data-threads-toggle]");
+          await sleep(250);
+        }
+      }
+      process.stdout.write(`       ${f.file} at ${w}: levels ${variants.join(", ")}\n`);
+      await shot(`fit-${f.file.replace(/\W/g, "-")}-${w}`);
+    }
+    await setViewport(1400, 1000);
+    await closeFit(run);
+  }
+  // A wide screen keeps the whole dock: no step taken at 1440 px without the pinned panel (a PDF's dock is the widest).
+  check("a phone's PDF and image docks are on two tidy rows", (levels["fit.pdf"] ?? []).includes(5) && (levels["fit.png"] ?? []).includes(5), levels);
+
+  step("17c. A folded dock still does everything: the colours and the zoom open from it");
+  const pdf = fitFiles().find((f) => f.file === "fit.pdf")!;
+  const run = await openFit(pdf);
+  await setViewport(390, 844);
+  await waitFor("the phone's dock folds the zoom and the colours", () => js<boolean>(`!!document.querySelector("[data-zoom-fold]") && !!document.querySelector("[data-swatch-fold]")`));
+  const zoomBefore = await js<string>(`document.querySelector("[data-pdf-view]").dataset.zoom`);
+  await clickSel("[data-zoom-fold]");
+  await waitFor("the zoom opens above the dock", () => js<boolean>(`!!document.querySelector("[data-zoom-pop] [data-zoom-level]")`));
+  check("…with −, + and Width / Page", await js<boolean>(`(() => { const p = document.querySelector("[data-zoom-pop]"); return !!p.querySelector('[aria-label="Zoom in"]') && !!p.querySelector('[aria-label="Zoom out"]') && !!p.querySelector('[data-zoom-preset="width"]'); })()`));
+  check("…above the dock", await js<boolean>(`document.querySelector("[data-zoom-pop]").getBoundingClientRect().bottom <= document.querySelector('[data-hud-slot="bottom-center"] [data-tool-dock]').getBoundingClientRect().top`));
+  await sleep(300);
+  await clickSel('[data-zoom-pop] [aria-label="Zoom in"]');
+  await waitFor("+ in the popover zooms the pages", async () => (await js<string>(`document.querySelector("[data-pdf-view]").dataset.zoom`)) !== zoomBefore);
+  check("the folded button shows the level", /^\d+%$/.test(await js<string>(`document.querySelector("[data-zoom-fold]").textContent.trim()`)));
+  // Escape closes the tooltip over + first (Radix's layers), then the zoom.
+  await pressKey("Escape");
+  await sleep(150);
+  if (await js<boolean>(`!!document.querySelector("[data-zoom-pop]")`)) await pressKey("Escape");
+  await waitFor("Escape closes the zoom", () => js<boolean>(`!document.querySelector("[data-zoom-pop]")`), 3000);
+  await clickSel("[data-swatch-fold]");
+  await waitFor("the colours open above the dock", () => js<boolean>(`!!document.querySelector('[data-swatch-pop] [aria-label="Colour: Blue"]')`));
+  await sleep(300); // placed (Radix places it a frame after it opens) and in
+  await clickSel('[data-swatch-pop] [aria-label="Colour: Blue"]');
+  await waitFor("…and a pick closes them, the swatch the new colour", () => js<boolean>(`!document.querySelector("[data-swatch-pop]") && document.querySelector("[data-swatch-fold]").getAttribute("aria-label").startsWith("Colour: Blue")`));
+  await setViewport(1400, 1000);
+  await closeFit(run);
+}
+
+/** Presses ⌘ (Ctrl off a Mac) with `key`: = zooms in, - out, 0 back. Notes whether the tab kept the key from the browser. */
+async function pressZoomKey(key: "=" | "-" | "0", repeat = false, held = false): Promise<void> {
+  const mac = await js<boolean>(`/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)`);
+  // As a hand does it: ⌘ down, the key, ⌘ up (unless the test holds ⌘ itself).
+  if (!held) await holdMod(true);
+  const code = key === "=" ? "Equal" : key === "-" ? "Minus" : "Digit0";
+  const vk = key === "=" ? 187 : key === "-" ? 189 : 48;
+  await js(`(() => { window.__zoomKey = null; if (!window.__zoomSeen) { window.__zoomSeen = true; window.addEventListener("keydown", (e) => { if (e.code === "Equal" || e.code === "Minus" || e.code === "Digit0") window.__zoomKey = { prevented: e.defaultPrevented }; }); } })()`);
+  const ev = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: mac ? 4 : 2, autoRepeat: repeat };
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...ev });
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...ev });
+  if (!held) await holdMod(false);
+  await sleep(150);
+}
+/** The browser's own zoom, and whether the last zoom key was kept from it. */
+const browserZoom = () => js<{ dpr: number; scale: number; width: number; prevented: boolean | null }>(`({ dpr: devicePixelRatio, scale: visualViewport ? visualViewport.scale : 1, width: innerWidth, prevented: window.__zoomKey ? window.__zoomKey.prevented : null })`);
+
+/**
+ * ⌘ = / ⌘ − / ⌘ 0 (Ctrl off a Mac) zoom the content, not the browser's page:
+ * a doc's and a code file's type (steps, kept per browser, the place kept,
+ * a margin card still by its passage, the level shown a moment), a diff's
+ * code, a PDF's pages (the zoom dock's steps, back to Width), an image
+ * (about the middle, back to Fit; holding ⌘ alone is still the hand). A web
+ * page leaves them to the browser.
+ */
+async function contentZoomKeys(): Promise<void> {
+  step("17d. ⌘ = / ⌘ − / ⌘ 0 zoom the content, not the page");
+  const files = fitFiles();
+  const byName = (n: string) => files.find((f) => f.file === n)!;
+  await setViewport(1440, 900);
+  const before = await browserZoom();
+
+  // A markdown doc: the type scales, the reader's place stays, a margin card stays by its passage.
+  let run = await openFit(byName("fit.md"));
+  await js(`try { localStorage.removeItem("roast-text-zoom"); } catch {}`);
+  await cdp.send("Page.reload", {});
+  await waitFor("the doc again", () => js<boolean>(`!!document.querySelector("article.doc [data-block]")`));
+  const size = () => js<number>(`parseFloat(getComputedStyle(document.querySelector("article.doc")).fontSize)`);
+  const base = await size();
+  const prevReview = reviewFile;
+  reviewFile = "fit.md";
+  await commentOn("Paragraph 3.2 about the crew", "Who leads the crew?");
+  await waitFor("the thread stored", () => storedOf("fit.md").threads.length === 1);
+  // Cards beside the doc: put the pinned panel away.
+  if (await js<boolean>(`!!document.querySelector("[data-threads-pinned]")`)) await clickSel("[data-threads-toggle]");
+  await waitFor("a margin card", () => js<boolean>(`!!document.querySelector("[data-margin-card]")`));
+  // The place: "Paragraph 3.1" at the stage's top.
+  await js(`(() => { const s = document.querySelector("[data-stage]"); const b = [...document.querySelectorAll("article.doc [data-block]")].find((el) => el.textContent.startsWith("Paragraph 3.1")); s.scrollTop += b.getBoundingClientRect().top - s.getBoundingClientRect().top - 40; })()`);
+  await sleep(300);
+  const place = () =>
+    js<{ text: string; top: number; card: number | null; mark: number | null }>(`(() => {
+      const s = document.querySelector("[data-stage]");
+      const top = s.getBoundingClientRect().top;
+      const b = [...document.querySelectorAll("article.doc [data-block]")].find((el) => el.getBoundingClientRect().bottom > top + 1);
+      const r = [...(CSS.highlights.get("roast-open") ?? CSS.highlights.get("roast-draft") ?? [])][0] ?? [...CSS.highlights.values()].flatMap((h) => [...h])[0];
+      const card = document.querySelector("[data-margin-card]");
+      return { text: b.textContent.slice(0, 14), top: b.getBoundingClientRect().top - top, card: card ? card.getBoundingClientRect().top : null, mark: r ? r.getBoundingClientRect().top : null };
+    })()`);
+  const p0 = await place();
+  await pressZoomKey("=");
+  const after = await browserZoom();
+  equal("⌘= leaves the browser's zoom alone", { dpr: after.dpr, scale: after.scale, width: after.width }, { dpr: before.dpr, scale: before.scale, width: before.width });
+  equal("…the tab keeps the key from the browser", after.prevented, true);
+  check("…and the doc's type grows a step (110%)", Math.abs((await size()) / base - 1.1) < 0.01, { base, now: await size() });
+  equal("…the level shows a moment", await js<string>(`document.querySelector("[data-zoom-pill]")?.textContent.trim() ?? ""`), "110%");
+  equal("…kept for this browser", await js<string | null>(`localStorage.getItem("roast-text-zoom")`), "1.1");
+  await sleep(300);
+  const p1 = await place();
+  equal("…the same passage at the stage's top", p1.text, p0.text);
+  check("…about where it was", Math.abs(p1.top - p0.top * 1.1) < 6, { p0, p1 });
+  check("…the margin card still by its passage", p1.card !== null && p1.mark !== null && Math.abs(p1.card - p1.mark) < 12, p1);
+  await pressZoomKey("=", true);
+  await pressZoomKey("=", true);
+  check("key repeat keeps zooming (150%)", Math.abs((await size()) / base - 1.5) < 0.01, { base, now: await size() });
+  await pressZoomKey("-");
+  check("⌘− steps back (125%)", Math.abs((await size()) / base - 1.25) < 0.01);
+  await pressZoomKey("0");
+  check("⌘0 goes back to 100%", Math.abs((await size()) - base) < 0.01);
+  equal("…and keeps nothing", await js<string | null>(`localStorage.getItem("roast-text-zoom")`), null);
+  equal("…and the passage is still at the top", (await place()).text, p0.text);
+  for (let i = 0; i < 5; i++) await pressZoomKey("-");
+  check("⌘− stops at 80%", Math.abs((await size()) / base - 0.8) < 0.01);
+  await pressZoomKey("=");
+  await cdp.send("Page.reload", {});
+  await waitFor("the doc after a reload", () => js<boolean>(`!!document.querySelector("article.doc [data-block]")`));
+  check("the level is kept over a reload (90%)", Math.abs((await size()) / base - 0.9) < 0.01);
+  await pressZoomKey("0");
+  reviewFile = prevReview;
+  await closeFit(run);
+
+  // A code file and a diff: their code scales the same way.
+  for (const name of ["fit.ts", "diff"]) {
+    run = await openFit(byName(name));
+    const code = () => js<number>(`parseFloat(getComputedStyle(document.querySelector(".code-view")).fontSize)`);
+    const c0 = await code();
+    await pressZoomKey("=");
+    check(`${name}: ⌘= grows the code a step`, Math.abs((await code()) / c0 - 1.1) < 0.01, { c0, now: await code() });
+    equal(`${name}: …and the browser's zoom is untouched`, (await browserZoom()).dpr, before.dpr);
+    await pressZoomKey("0");
+    check(`${name}: ⌘0 back`, Math.abs((await code()) - c0) < 0.01);
+    await closeFit(run);
+  }
+
+  // A PDF: the zoom dock's steps, ⌘0 back to Width.
+  run = await openFit(byName("fit.pdf"));
+  if (await js<boolean>(`!!document.querySelector("[data-threads-pinned]")`)) await clickSel("[data-threads-toggle]");
+  // The zoom is kept per file (an earlier step zoomed this one): ⌘0 first.
+  await pressZoomKey("0");
+  await waitFor("the zoom dock at Width", () => js<boolean>(`document.querySelector('[data-zoom-preset="width"]')?.getAttribute("aria-pressed") === "true"`));
+  const pdfZoom = () => js<number>(`Number(document.querySelector("[data-pdf-view]").dataset.zoom)`);
+  const z0 = await pdfZoom();
+  await pressZoomKey("=");
+  const z1 = await waitFor("⌘= zooms the pages", async () => {
+    const z = await pdfZoom();
+    return z > z0 + 1e-3 ? z : null;
+  });
+  equal("…to the next step of the zoom dock", Math.round(z1 * 100) + "%", await js<string>(`document.querySelector("[data-zoom-level]").textContent.trim()`));
+  check("…a step of the zoom dock's (the next one up from Width)", [0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5].includes(Number(z1.toFixed(2))), z1);
+  equal("…the browser's zoom untouched, the key kept from it", { dpr: (await browserZoom()).dpr, prevented: (await browserZoom()).prevented }, { dpr: before.dpr, prevented: true });
+  await pressZoomKey("-");
+  await waitFor("⌘− steps back", async () => (await pdfZoom()) < z1 - 1e-3);
+  await pressZoomKey("=");
+  await pressZoomKey("0");
+  await waitFor("⌘0 goes back to Width", () => js<boolean>(`document.querySelector('[data-zoom-preset="width"]')?.getAttribute("aria-pressed") === "true"`));
+  check("…at Width's zoom", Math.abs((await pdfZoom()) - z0) < 1e-3);
+  check("the zoom buttons' tooltips name the keys", await js<boolean>(`(() => { const i = document.querySelector('[aria-label="Zoom in"]'), o = document.querySelector('[aria-label="Zoom out"]'); return /[⌘C].*=/.test(i.getAttribute("aria-keyshortcuts") ?? "") && /[⌘C].*−/.test(o.getAttribute("aria-keyshortcuts") ?? ""); })()`));
+  await clickSel("[data-threads-toggle]");
+  await closeFit(run);
+
+  // An image: about the middle, ⌘0 back to Fit; ⌘ alone is still the hand.
+  run = await openFit(byName("fit.png"));
+  const level = () => js<string>(`document.querySelector("[data-zoom-level]")?.textContent.trim() ?? document.querySelector("[data-zoom-fold]")?.textContent.trim() ?? ""`);
+  const imgBox = () => js<{ cx: number; cy: number; w: number }>(`(() => { const r = document.querySelector(".roast-page").getBoundingClientRect(); return { cx: r.left + r.width / 2, cy: r.top + r.height / 2, w: r.width }; })()`);
+  await waitFor("the image at Fit", () => js<boolean>(`document.querySelector('[data-zoom-preset="fit"]')?.getAttribute("aria-pressed") === "true"`));
+  const l0 = await level();
+  const b0 = await imgBox();
+  await pressZoomKey("=");
+  await waitFor("⌘= zooms the image", async () => (await level()) !== l0);
+  await sleep(400);
+  const b1 = await imgBox();
+  check("…bigger, about the middle", b1.w > b0.w && Math.abs(b1.cx - b0.cx) < 3 && Math.abs(b1.cy - b0.cy) < 3, { b0, b1 });
+  equal("…the browser's zoom untouched, the key kept from it", { dpr: (await browserZoom()).dpr, prevented: (await browserZoom()).prevented }, { dpr: before.dpr, prevented: true });
+  await pressZoomKey("0");
+  await waitFor("⌘0 goes back to Fit", () => js<boolean>(`document.querySelector('[data-zoom-preset="fit"]')?.getAttribute("aria-pressed") === "true"`));
+  await holdMod(true);
+  await waitFor("holding ⌘ alone is the hand", () => js<boolean>(`!!document.querySelector("[data-hand-held]")`));
+  const l2 = await level();
+  await pressZoomKey("=", false, true);
+  await waitFor("…and ⌘= while it's held zooms", async () => (await level()) !== l2);
+  check("…giving the tool back", await js<boolean>(`!document.querySelector("[data-hand-held]")`));
+  await holdMod(false);
+  await pressZoomKey("0");
+  await closeFit(run);
+
+  // A web page: the page is the app, the browser's zoom is its own.
+  run = await openFit(byName("fit.html"));
+  await pressZoomKey("=");
+  equal("a web page leaves ⌘= to the browser", (await browserZoom()).prevented, false);
+  await closeFit(run);
+  await setViewport(1400, 1000);
 }
 
 // ---------------------------------------------------------------- the theme switch

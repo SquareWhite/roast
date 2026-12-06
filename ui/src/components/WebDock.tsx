@@ -16,7 +16,7 @@ import { ChevronLeft, ChevronRight, MousePointer2, RotateCw } from "lucide-react
 import { cn } from "@/lib/utils.ts";
 import { INTERACT_KEY, WEB_TOOLS, type WebTool } from "../lib/toolKeys.ts";
 import { typedPath } from "../lib/web.ts";
-import { DockButton, DockSeparator, DockSwatches, DockTools, ToolDock, dockItem } from "./hud/index.ts";
+import { DockButton, DockSeparator, DockSwatches, DockTools, ToolDock, dockItem, useDockFit } from "./hud/index.ts";
 import { dockTools, HideMarksButton, UndoButton } from "./hud/tools.tsx";
 import { COLOR_NAMES, COLORS } from "./marks/types.ts";
 import { Tip } from "./ui/tooltip.tsx";
@@ -55,21 +55,26 @@ export interface WebDockProps {
 export function WebDock(p: WebDockProps) {
   const drawing = !p.interact && p.tool !== "text";
   return (
-    <ToolDock label="Marking tools" data-web-dock>
-      {/* On a phone the page's part is a row of its own, the tools under it. */}
-      <div role="group" aria-label="The page" className="flex min-w-0 items-center gap-0.5 max-sm:w-full max-sm:justify-center">
-        <DockButton label="Back" onClick={p.onBack} disabled={!p.canBack}>
-          <ChevronLeft />
-        </DockButton>
-        <DockButton label="Forward" onClick={p.onForward} disabled={!p.canForward}>
-          <ChevronRight />
-        </DockButton>
-        <DockButton label="Reload the page" onClick={p.onReload} disabled={!p.canReload}>
-          <RotateCw />
-        </DockButton>
-        <Address path={p.path} where={p.where} host={p.host} onGo={p.onGo} />
-      </div>
-      <DockSeparator className="max-sm:hidden" />
+    <ToolDock
+      label="Marking tools"
+      data-web-dock
+      // On rows (a phone, lib/dockFit.ts) the page's part is a row of its own, the tools under it.
+      lead={
+        <div role="group" aria-label="The page" className="flex min-w-0 items-center gap-0.5">
+          <DockButton label="Back" onClick={p.onBack} disabled={!p.canBack}>
+            <ChevronLeft />
+          </DockButton>
+          <DockButton label="Forward" onClick={p.onForward} disabled={!p.canForward}>
+            <ChevronRight />
+          </DockButton>
+          <DockButton label="Reload the page" onClick={p.onReload} disabled={!p.canReload}>
+            <RotateCw />
+          </DockButton>
+          <Address path={p.path} where={p.where} host={p.host} onGo={p.onGo} />
+        </div>
+      }
+    >
+      <DockSeparator />
       <DockTools<WebTool>
         value={(p.interact ? "" : p.tool) as WebTool}
         onChange={p.onTool}
@@ -94,15 +99,18 @@ export function WebDock(p: WebDockProps) {
   );
 }
 
-const pathText = "min-w-0 max-w-[min(260px,36vw)] max-sm:max-w-[55vw] truncate font-mono text-[12.5px]";
+const pathText = "min-w-0 truncate font-mono text-[12.5px]";
+/** How wide the page's path may get: shorter on a compact dock (lib/dockFit.ts). */
+const pathWidth = (compact: boolean) => (compact ? "max-w-[min(140px,40vw)]" : "max-w-[min(260px,36vw)]");
 
 /** The page the frame is on; in `roast url`, a button that turns into a box to type another page. */
 function Address({ path, where, host, onGo }: { path: string; where: string; host?: string; onGo: (path: string) => void }) {
+  const width = pathWidth(useDockFit().compact);
   const [draft, setDraft] = useState<string | null>(null);
   const [bad, setBad] = useState(false);
   if (host === undefined) {
     return (
-      <span data-frame-path title={where} className={cn(pathText, "px-2 text-dock-foreground/90")}>
+      <span data-frame-path title={where} className={cn(pathText, width, "px-2 text-dock-foreground/90")}>
         {path}
       </span>
     );
@@ -145,7 +153,7 @@ function Address({ path, where, host, onGo }: { path: string; where: string; hos
   }
   return (
     <Tip label={`${where} · go to another page`} side="top">
-      <button type="button" data-frame-path className={cn(dockItem, pathText, "block px-2.5 leading-9")} onClick={() => setDraft(path)}>
+      <button type="button" data-frame-path className={cn(dockItem, pathText, width, "block px-2.5 leading-9")} onClick={() => setDraft(path)}>
         {path}
       </button>
     </Tip>
