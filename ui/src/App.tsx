@@ -43,7 +43,7 @@ import { Separator } from "./components/ui/separator.tsx";
 import { Skeleton } from "./components/ui/skeleton.tsx";
 import { cn } from "@/lib/utils.ts";
 import { decorateFigures, FIGURE_SELECTOR, readFigure, readFigures, sameFigure, type FigureEl } from "./lib/figureDom.ts";
-import { findFigures, isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
+import { isFigureAnchor, nearestFigure, offsetAtLine, threadsOnFigures } from "./lib/figures.ts";
 import { buildCodeModel } from "./lib/codeModel.ts";
 import { MARKDOWN_SOURCE } from "./lib/highlight.ts";
 import { anchorFromSource, sourceSpan } from "./lib/sourceMap.ts";
@@ -119,7 +119,7 @@ export function App() {
   const [threadsTab, setThreadsTab] = useState<ThreadsTab>("open");
   /** Goes up to open the whole-file comment box in the Threads component. */
   const [writeWhole, setWriteWhole] = useState(0);
-  /** Text views (markdown, code): the dock's tool, and a markdown doc shown rendered or as its source. */
+  /** Text views: the dock's tool (Cut in code only), and a markdown doc shown rendered or as its source. */
   const [textTool, setTextTool] = useState<TextTool>("text");
   const [docView, setDocView] = useState<DocView>("rendered");
   /** An image review: the picture's own size, for the header's badge. */
@@ -201,13 +201,13 @@ export function App() {
     if (!anchor) return;
     const rects = got.range.getClientRects();
     const last = rects[rects.length - 1] ?? got.range.getBoundingClientRect();
-    // The Cut tool cuts the selection at once.
+    // The Cut tool (code) cuts the selection at once.
     if (textTool === "cut" && canCut(anchor)) return cutNow(anchor, popoverAt(last));
     const span = sourceModel ? (trimSpan(model, got.start, got.end) ?? { start: got.start, end: got.end }) : { start: (anchor.hint as Span).start, end: (anchor.hint as Span).end };
     setSel({ anchor, span, ...popoverAt(last), writing: false });
   };
 
-  // Code: lines picked in the gutter open the comment box straight away (the Cut tool cuts them).
+  // Code: lines picked in the gutter open the comment box straight away (the Cut tool, in code, cuts them).
   const linesPicked = (picked: Anchor, at: DOMRect) => {
     const hint = picked.hint as Span | undefined; // diffs have none
     const anchor = sourceModel && hint ? anchorAt(hint.start, hint.end) : picked;
@@ -420,7 +420,6 @@ export function App() {
   const [figure, setFigure] = useState<FigureEl | null>(null);
   const shownFigure = useLinger(figure, 200);
   const markdown = r.loaded?.kind === "markdown";
-  const hasFigures = useMemo(() => (markdown && r.loaded ? findFigures(r.loaded.text).length > 0 : false), [markdown, r.loaded]);
   /** Rendered or Source: what you were writing or had open by a passage goes (it was on the other view). */
   const changeDocView = (v: DocView) => {
     setSel(null);
@@ -633,14 +632,14 @@ export function App() {
 
   if (finishPhase) return <FinishedScreen phase={finishPhase} file={r.loaded?.displayPath} />;
 
+  // Submit's height (the default size, 32 px), so the header's two buttons line up.
   const threadsButton = (
     <Button
       variant="outline"
-      size="sm"
       data-threads-toggle
       aria-expanded={wide && pinned ? !panelHidden : threadsOpen}
       onClick={wide && !pinned ? undefined : () => (wide ? setPanelHidden((h) => !h) : setThreadsOpen(true))}
-      className={cn(wide && pinned && !panelHidden && "bg-accent")}
+      className={cn("px-2.5 text-[12.5px]", wide && pinned && !panelHidden && "bg-accent")}
     >
       <MessageSquare className="size-3.5" />
       Threads <span className="text-muted-foreground tabular-nums">({tabCounts(threads).open} open)</span>
@@ -782,7 +781,6 @@ export function App() {
               docModel={markdown ? r.model : null}
               docView={docView}
               onDocView={markdown ? changeDocView : undefined}
-              figures={hasFigures}
               tool={textTool}
               onTool={setTextTool}
               threads={threads}

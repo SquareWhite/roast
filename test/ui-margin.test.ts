@@ -1,5 +1,5 @@
 // The markdown and code views' margin cards, Contents panel and Source view
-// maps: lib/margin.ts, lib/contents.ts, lib/sourceMap.ts.
+// maps: lib/margin.ts, lib/contents.ts, lib/contentsWidth.ts, lib/sourceMap.ts.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,12 +8,25 @@ import { anchorFor, locate } from "../ui/src/lib/anchor.ts";
 import { buildCodeModel } from "../ui/src/lib/codeModel.ts";
 import { activeSection, contentsOf, sectionCounts, sectionOf } from "../ui/src/lib/contents.ts";
 import { buildDocModel } from "../ui/src/lib/docModel.ts";
-import { CARD_GAP, CARD_WIDTH, CONTENTS_ROOM, EDGE, marginLayout, stackCards, STACK_GAP, type CardSpot } from "../ui/src/lib/margin.ts";
+import { CARD_GAP, CARD_WIDTH, EDGE, marginLayout, stackCards, STACK_GAP, type CardSpot } from "../ui/src/lib/margin.ts";
+import {
+  CONTENTS_DEFAULT,
+  CONTENTS_MAX,
+  CONTENTS_MIN,
+  CONTENTS_WIDTH_KEY,
+  contentsRoom,
+  contentsWidth,
+  loadContentsWidth,
+  saveContentsWidth,
+  type WidthStore,
+} from "../ui/src/lib/contentsWidth.ts";
 import { anchorFromSource, sourceSpan } from "../ui/src/lib/sourceMap.ts";
 import { fenceLanguage, highlightLines, MARKDOWN_SOURCE } from "../ui/src/lib/highlight.ts";
 
 // ---- marginLayout
 
+/** Room kept clear for a Contents panel 200 px wide (16 in, 16 clear). */
+const CONTENTS_ROOM = contentsRoom(200);
 const DOC_COLUMN = { max: 680, min: 600, reserveLeft: CONTENTS_ROOM };
 
 test("a wide stage: the column stays centred and the cards fit to its right", () => {
@@ -43,6 +56,65 @@ test("too narrow for cards (or cards off): no cards, the column centred", () => 
   }
   assert.equal(marginLayout(1600, DOC_COLUMN, false).cardsLeft, null);
   assert.equal(marginLayout(390, DOC_COLUMN).width, 390 - 2 * EDGE);
+});
+
+test("beside an open Contents panel with no cards: the column centres in the room right of it", () => {
+  const room = contentsRoom(contentsWidth(null, 1028)); // pinned at 1440: the stage left of the Threads panel
+  const l = marginLayout(1028, { max: 680, min: 600, reserveLeft: room, panelLeft: true }, false);
+  assert.equal(l.cardsLeft, null);
+  assert.ok(l.left >= room, "clear of the panel");
+  assert.ok(Math.abs(l.left + l.width / 2 - (room + 1028 - EDGE) / 2) <= 1, "centred in what the panel leaves");
+  assert.ok(l.width >= 600 && l.width <= 680);
+  // A wide stage: the full column, still centred right of the panel.
+  const w = marginLayout(1600, { max: 680, min: 600, reserveLeft: room, panelLeft: true }, false);
+  assert.deepEqual([w.width, w.left], [680, Math.round(room + (1600 - room - EDGE - 680) / 2)]);
+  // No room for the column's min beside the panel: centred on the stage, as without one.
+  const n = marginLayout(900, { max: 680, min: 600, reserveLeft: room, panelLeft: true }, false);
+  assert.equal(n.left * 2 + n.width, 900);
+  // Not open (no panelLeft): the reserve only matters with cards.
+  assert.equal(marginLayout(1028, DOC_COLUMN, false).left * 2 + 680, 1028);
+});
+
+test("the Contents panel: ~300 px by default, never past 30% of the stage; a width you set is kept between 220 and 480", () => {
+  assert.equal(contentsWidth(null, 1440), CONTENTS_DEFAULT);
+  assert.equal(CONTENTS_DEFAULT, 300);
+  assert.equal(contentsWidth(null, 900), 270, "30% of a 900 px stage");
+  assert.equal(contentsWidth(null, 600), CONTENTS_MIN, "never under the minimum");
+  assert.equal(contentsWidth(null, 0), CONTENTS_DEFAULT, "not measured yet");
+  assert.equal(contentsWidth(400, 900), 400, "a width you set wins over the 30%");
+  assert.equal(contentsWidth(100, 1440), CONTENTS_MIN);
+  assert.equal(contentsWidth(900, 1440), CONTENTS_MAX);
+  assert.deepEqual([CONTENTS_MIN, CONTENTS_MAX], [220, 480]);
+  assert.equal(contentsRoom(300), 16 + 300 + 16);
+});
+
+test("the Contents width is remembered per viewer; bad or missing storage forgets it", () => {
+  const m = new Map<string, string>();
+  const s: WidthStore = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k) };
+  assert.equal(loadContentsWidth(s), null);
+  saveContentsWidth(360, s);
+  assert.equal(m.get(CONTENTS_WIDTH_KEY), "360");
+  assert.equal(loadContentsWidth(s), 360);
+  saveContentsWidth(9999, s);
+  assert.equal(loadContentsWidth(s), CONTENTS_MAX, "clamped");
+  m.set(CONTENTS_WIDTH_KEY, "wide");
+  assert.equal(loadContentsWidth(s), null);
+  saveContentsWidth(null, s);
+  assert.equal(m.has(CONTENTS_WIDTH_KEY), false, "a reset forgets it");
+  const broken: WidthStore = {
+    getItem: () => {
+      throw new Error("denied");
+    },
+    setItem: () => {
+      throw new Error("full");
+    },
+    removeItem: () => {
+      throw new Error("denied");
+    },
+  };
+  assert.equal(loadContentsWidth(broken), null);
+  assert.doesNotThrow(() => saveContentsWidth(300, broken));
+  assert.equal(loadContentsWidth(null), null);
 });
 
 test("code: a wider column, cards from a smaller stage (no Contents panel)", () => {

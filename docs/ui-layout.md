@@ -10,7 +10,7 @@ This page is the contract a view builds on. The mockups the design came from liv
 
 ```
 App (h-dvh, flex column, the page never scrolls)
-├─ header           the 🔥 roast mark, file name, round badge, Threads button, Submit; the status line under it
+├─ header           the 🔥 roast mark, file name, round badge, Threads button, Submit (the two buttons one height, 32 px); the status line under it
 └─ Stage            everything under the header (components/hud/Stage.tsx)
    ├─ [data-stage]          the scroller: overflow auto ("scroll") or hidden ("fill")
    │  └─ [data-stage-content]   the view, and the popovers by its passages (position: relative)
@@ -69,11 +69,11 @@ One key map for every dock, from the approved mockup. A view lists its tools (`P
 | --- | --- | --- |
 | T | Select text (comment on text) | markdown, code, PDF, web page |
 | V | Pan (holding Space or ⌘ / Ctrl off a Mac is the hand too, in any tool: drag pans, the dock shows Pan until you let go) | image, figure |
-| R | Area | markdown with figures, PDF, image, figure, web page |
+| R | Area | PDF, image, figure, web page |
 | A | Arrow | PDF, image, figure, web page |
 | O | Circle | PDF, image, figure |
 | P | Pen | PDF, image, figure, web page |
-| X | Cut | markdown, code |
+| X | Cut | code (a markdown doc cuts from a selection's Cut button) |
 | I | Interact with the page | web page |
 | H | Hide marks | PDF, image, figure, web page |
 | Esc | Back to the first tool (Select text; Pan on an image), once nothing is under way | every view (in a figure, Escape closes it) |
@@ -95,7 +95,7 @@ Props only, no zoom maths: `zoom` (1 = 100%), `onZoomIn`, `onZoomOut`, `canZoomI
 
 ```tsx
 <HudSlot at="top-left">
-  <FloatingPanel title="Contents" open={open} onOpenChange={setOpen} side="left" className="w-[200px]">…</FloatingPanel>
+  <FloatingPanel title="Contents" open={open} onOpenChange={setOpen} side="left" style={{ width }} edge={<ResizeHandle … />}>…</FloatingPanel>
 </HudSlot>
 ```
 
@@ -173,7 +173,7 @@ What each view still needs from phase B:
 A markdown doc, a code file and an HTML file's source render in `TextStage`. App still draws the article (selections, highlights, figures) and hands it in as `children`; TextStage lays it out and floats the rest round it.
 
 - **The column**: a doc reads in a ~680 px column, code gets up to 1100 px. Pinned, the stage's padding keeps it clear of the panel and it centres in what's left.
-- **Margin cards** (`MarginCards.tsx`): unpinned, with room (`lib/margin.ts` `marginLayout`: a doc from about 1190 px of stage, code from about 980), each open thread on a passage gets a 300 px card beside it. The column stays centred while the cards fit, else it moves left (never under the Contents panel) and narrows to 600 px; narrower still, no cards. Cards stack without overlapping (`stackCards`): each by its passage or just under the card above; a focused card stays by its passage and the ones above move up. A card folds to where, your message and the agent's reply (a draft in the draft yellow; a cut draft one line with Add note); a click opens it to the whole thread (ThreadCard's popover variant, same width); Escape, its X or a click on empty stage space folds it (not a click on a card, a highlight, a popover or the HUD, not a drag that selects text, and not while a reply is being written in it). With cards on, a click on a highlight, a pick in the menu or N opens the card instead of a popover; resolved threads (no card) still get the popover. App learns which threads have cards through `onCards` (null: cards off).
-- **Contents** (`Contents.tsx`, `lib/contents.ts`): a FloatingPanel top left with the h1–h3 headings, the section being read (from the headings' tops as the stage scrolls), an amber count of open threads per section (a section runs to the next listed heading), a click scrolls there. Only with 2+ headings; it starts folded when it would cover the column.
-- **Dock**: Select text (T), Area (R: a rendered doc with figures; a click on a figure opens it enlarged), Cut (X: a selection, or gutter lines, is cut at once and the note box follows), Escape back to Select; Comment on the whole doc (file); a doc's **Source** switch; an HTML file's Rendered/Source switch after them. Keys never fire while typing, with a modifier, or in a dialog (`lib/toolKeys.ts`).
+- **Margin cards** (`MarginCards.tsx`): unpinned, with room (`lib/margin.ts` `marginLayout`: a doc from about 1190 px of stage, code from about 980), each open thread on a passage gets a 300 px card beside it. The column stays centred while the cards fit, else it moves left (never under the Contents panel, open or folded) and narrows to 600 px; narrower still, no cards. With no cards (pinned, or no room) and Contents open, the column centres in the room right of the panel (left of the pinned Threads panel), while that room holds 600 px. Cards stack without overlapping (`stackCards`): each by its passage or just under the card above; a focused card stays by its passage and the ones above move up. A card folds to where, your message and the agent's reply (a draft in the draft yellow; a cut draft one line with Add note); a click opens it to the whole thread (ThreadCard's popover variant, same width); Escape, its X or a click on empty stage space folds it (not a click on a card, a highlight, a popover or the HUD, not a drag that selects text, and not while a reply is being written in it). With cards on, a click on a highlight, a pick in the menu or N opens the card instead of a popover; resolved threads (no card) still get the popover. App learns which threads have cards through `onCards` (null: cards off).
+- **Contents** (`Contents.tsx`, `lib/contents.ts`): a FloatingPanel top left with the h1–h3 headings, the section being read (from the headings' tops as the stage scrolls), an amber count of open threads per section (a section runs to the next listed heading), a click scrolls there. Only with 2+ headings. About 300 px wide (never past 30% of the stage); drag its right edge (or focus it and press ←/→) for 220–480 px, double-click it for the default; the width you set is remembered per viewer (`lib/contentsWidth.ts`, localStorage). A heading keeps to one line: one that still doesn't fit ends in "…" with its full text as a tooltip. It starts folded when, open at its width, it would cover the column or cost the margin cards.
+- **Dock**: a markdown doc (rendered or Source): Select text (T) | Comment on the whole doc, **Source**. No Area and no Cut tool: R and X do nothing there. Cut sits in a selection's buttons (Comment, Cut) and in gutter lines' comment box: it cuts at once and the note box follows. A click on a figure opens it enlarged to mark an area. Code (and an HTML file's source): Select text (T), Cut (X: a selection, or gutter lines, is cut at once and the note box follows) | Comment on the whole file; an HTML file's Rendered/Source switch after it. Escape goes back to Select. Keys never fire while typing, with a modifier, or in a dialog (`lib/toolKeys.ts`).
 - **Source** (`lib/sourceMap.ts`): the raw markdown in the code view (coloured with a markdown grammar registered privately as `MARKDOWN_SOURCE`, so ```md fences and diffs stay plain). Threads stay anchored to the rendered text: a thread's span maps onto the source by a greedy walk of each line range (rendering only drops syntax), falling back to whole lines; a selection or gutter lines in the source map back to the rendered text, so a thread made in Source shows in the rendered doc and the agent gets the same kind of quote.

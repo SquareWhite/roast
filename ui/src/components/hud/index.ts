@@ -19,4 +19,5 @@ export {
 } from "./ToolDock.tsx";
 export { DEFAULT_PRESETS, ZoomDock, type ZoomDockProps, type ZoomPreset } from "./ZoomDock.tsx";
 export { FloatingPanel, type FloatingPanelProps } from "./FloatingPanel.tsx";
+export { ResizeHandle, useResizableWidth, type ResizableWidth, type ResizeHandleProps } from "./ResizeHandle.tsx";
 export { HudPill, hudButton, hudSurface } from "./HudPill.tsx";

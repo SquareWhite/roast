@@ -39,7 +39,7 @@ test("one letter per tool, one name per tool", () => {
 });
 
 test("each kind's tools, in the dock's order", () => {
-  assert.deepEqual(DOC_TOOLS, ["text", "box", "cut"]);
+  assert.deepEqual(DOC_TOOLS, ["text"], "markdown: no Area, no Cut (a selection's buttons cut; a figure opens on a click)");
   assert.deepEqual(CODE_TOOLS, ["text", "cut"]);
   assert.deepEqual(PDF_TOOLS, ["text", "box", "arrow", "circle", "pen"]);
   assert.deepEqual(IMAGE_TOOLS, ["pan", "box", "arrow", "circle", "pen"]);
@@ -60,6 +60,14 @@ test("every kind: its tools' letters pick them (either case), others are left al
     assert.equal(toolKey(key("1"), ctx), null, `${kind}: 1 is the zoom's`);
     assert.equal(toolKey(key("Enter"), ctx), null);
   }
+});
+
+test("markdown: R and X do nothing; code keeps X", () => {
+  const md = KINDS.markdown!;
+  for (const k of ["r", "R", "x", "X"]) assert.equal(toolKey(key(k), md), null, `markdown: ${k}`);
+  assert.equal(toolKey({ key: "ч", code: "KeyX", target: null }, md), null, "markdown: X on a non-Latin layout");
+  assert.deepEqual(toolKey(key("t"), md), { tool: "text" });
+  assert.deepEqual(toolKey(key("x"), KINDS.code!), { tool: "cut" });
 });
 
 test("H hides the marks where a kind has marks; I is the web page's", () => {

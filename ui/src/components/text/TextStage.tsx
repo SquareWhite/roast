@@ -10,10 +10,13 @@
 //   room when it must (lib/margin.ts). Pinned or narrow: no cards (the panel,
 //   or the popovers by a passage, serve). An open card folds on Escape, its
 //   X, or a click on empty stage space (not a drag or a selection).
-// - Contents (Contents.tsx, markdown with 2+ headings): top left.
-// - The dock: Select text (T), Area (R: a figure, enlarged), Cut (X), a
-//   comment on the whole file, and a doc's Source switch. The keys and icons
-//   are every dock's (lib/toolKeys.ts, hud/tools.tsx).
+// - Contents (Contents.tsx, markdown with 2+ headings): top left, ~300 px
+//   (never past 30% of the stage), its right edge drags to resize it
+//   (lib/contentsWidth.ts keeps the width per viewer). Open, the column keeps
+//   clear of it: centred in the room right of it, or (with cards) never under it.
+// - The dock: Select text (T), Cut (X: code only; a doc cuts from a
+//   selection's own buttons), a comment on the whole file, and a doc's Source
+//   switch. The keys and icons are every dock's (lib/toolKeys.ts, hud/tools.tsx).
 //
 // App still owns the article (selections, highlights, figures) and passes it
 // in as `children`; this lays it out and floats the rest round it.
@@ -26,7 +29,8 @@ import { cn } from "@/lib/utils.ts";
 import type { Span } from "../../lib/anchor.ts";
 import { contentsOf, sectionCounts, type ContentsItem } from "../../lib/contents.ts";
 import type { DocModel } from "../../lib/docModel.ts";
-import { CONTENTS_ROOM, EDGE, marginLayout } from "../../lib/margin.ts";
+import { CONTENTS_FOLDED_ROOM, CONTENTS_MAX, CONTENTS_MIN, contentsRoom, contentsWidth, loadContentsWidth, saveContentsWidth } from "../../lib/contentsWidth.ts";
+import { EDGE, marginLayout } from "../../lib/margin.ts";
 import { CODE_TOOLS, DOC_TOOLS, toolKey, type TextTool } from "../../lib/toolKeys.ts";
 import { stageScroller } from "../../lib/stage.ts";
 import { ordered } from "../../lib/threadsModel.ts";
@@ -56,8 +60,6 @@ export interface TextStageProps {
   /** Markdown: rendered or Source, and the switch (unset: no switch). */
   docView?: DocView;
   onDocView?: (view: DocView) => void;
-  /** The rendered doc has figures: the Area tool is offered. */
-  figures: boolean;
   tool: TextTool;
   onTool: (tool: TextTool) => void;
   threads: Thread[];
@@ -83,7 +85,7 @@ export interface TextStageProps {
 }
 
 export function TextStage(props: TextStageProps) {
-  const { kind, docModel, docView = "rendered", onDocView, figures, tool, onTool, threads, spans, focusId, pinned, onCards } = props;
+  const { kind, docModel, docView = "rendered", onDocView, tool, onTool, threads, spans, focusId, pinned, onCards } = props;
   const outerRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -114,14 +116,36 @@ export function TextStage(props: TextStageProps) {
     [source],
   );
 
-  // ---- the column, and the cards beside it
+  // ---- the column, the cards beside it, and the Contents panel's room on the left
   const spec = source || !markdown ? CODE_COLUMN : DOC_COLUMN;
-  const reserveLeft = hasContents ? CONTENTS_ROOM : EDGE;
-  const layout = width > 0 ? marginLayout(width, { ...spec, reserveLeft }, !pinned) : null;
-  const cardsLeft = layout?.cardsLeft ?? null;
-  // The Contents panel starts open when it clears the column; folded otherwise (you can open it).
+  const [savedWidth, setSavedWidth] = useState(() => loadContentsWidth());
+  const panelWidth = contentsWidth(savedWidth, width);
+  const panelRoom = contentsRoom(panelWidth);
+  const openLayout = hasContents && width > 0 ? marginLayout(width, { ...spec, reserveLeft: panelRoom, panelLeft: true }, !pinned) : null;
+  const foldedLayout = width > 0 ? marginLayout(width, { ...spec, reserveLeft: hasContents ? CONTENTS_FOLDED_ROOM : EDGE }, !pinned) : null;
+  /** The open panel clears the column (and costs no margin cards). */
+  const roomy = openLayout !== null && openLayout.left >= panelRoom - 8 && (openLayout.cardsLeft !== null || foldedLayout?.cardsLeft == null);
+  // The Contents panel starts open when it's roomy; folded otherwise (you can open it).
   const [contentsOpen, setContentsOpen] = useState<boolean | null>(null);
-  const roomy = layout !== null && layout.left >= CONTENTS_ROOM - 8;
+  const panelOpen = hasContents && (contentsOpen ?? roomy);
+  const layout = panelOpen ? openLayout : foldedLayout;
+  const cardsLeft = layout?.cardsLeft ?? null;
+  /** The column sits where the layout says (cards, or beside the open panel); else centred by CSS. */
+  const placed = layout !== null && (cardsLeft !== null || (panelOpen && layout.left >= panelRoom - 8));
+  const resize = {
+    width: panelWidth,
+    min: CONTENTS_MIN,
+    max: CONTENTS_MAX,
+    onChange: (w: number) => {
+      setContentsOpen(true); // a resize never folds it
+      setSavedWidth(w);
+    },
+    onCommit: (w: number) => saveContentsWidth(w),
+    onReset: () => {
+      setSavedWidth(null);
+      saveContentsWidth(null);
+    },
+  };
 
   const cardThreads = useMemo(() => ordered(threads, spans).filter((t) => t.state === "open" && t.anchor !== null && !t.anchor.dom && spans.get(t.id)), [threads, spans]);
   useEffect(() => {
@@ -129,12 +153,11 @@ export function TextStage(props: TextStageProps) {
   }, [cardsLeft, onCards]);
   useEffect(() => () => onCards(null), [onCards]);
 
-  // ---- tool keys: T, R, X; Escape back to Select text
-  const area = markdown && !source && figures;
-  const toolIds: readonly TextTool[] = area ? DOC_TOOLS : CODE_TOOLS;
+  // ---- tool keys: T, and X in code; Escape back to Select text
+  const toolIds: readonly TextTool[] = markdown ? DOC_TOOLS : CODE_TOOLS;
   useEffect(() => {
-    if (tool === "box" && !area) onTool("text");
-  }, [tool, area, onTool]);
+    if (!toolIds.includes(tool)) onTool("text");
+  }, [tool, toolIds, onTool]);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.repeat) return;
@@ -203,8 +226,8 @@ export function TextStage(props: TextStageProps) {
         ref={columnRef}
         data-text-column
         data-text-tool={tool}
-        className={cn("pt-8 pb-28 sm:pt-12", cardsLeft === null && cn("mx-auto px-4 sm:px-6", spec === DOC_COLUMN ? "max-w-[728px]" : "max-w-[1148px]"))}
-        style={cardsLeft !== null && layout ? { marginLeft: layout.left, width: layout.width } : undefined}
+        className={cn("pt-8 pb-28 sm:pt-12", !placed && cn("mx-auto px-4 sm:px-6", spec === DOC_COLUMN ? "max-w-[728px]" : "max-w-[1148px]"))}
+        style={placed && layout ? { marginLeft: layout.left, width: layout.width } : undefined}
       >
         {props.children}
       </div>
@@ -230,7 +253,7 @@ export function TextStage(props: TextStageProps) {
         <HudSlot at="top-left">
           {/* A phone has no room beside the column: the panel would sit on the doc's title. */}
           <div className="max-sm:hidden">
-            <Contents items={items} counts={counts} headingEl={headingEl} open={contentsOpen ?? roomy} onOpenChange={setContentsOpen} />
+            <Contents items={items} counts={counts} headingEl={headingEl} open={panelOpen} onOpenChange={setContentsOpen} resize={resize} />
           </div>
         </HudSlot>
       )}

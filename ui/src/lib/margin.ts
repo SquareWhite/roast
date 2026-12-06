@@ -13,16 +13,19 @@ export const CARD_GAP = 28;
 export const STACK_GAP = 10;
 /** The stage's edge, either side. */
 export const EDGE = 24;
-/** What the Contents panel takes on the left (16 px in, 200 px wide, 16 px clear). */
-export const CONTENTS_ROOM = 232;
 
 export interface ColumnSpec {
   /** The column's widest (markdown ~680, code ~1100). */
   max: number;
   /** Narrower than this and the cards go: the column comes first. */
   min: number;
-  /** Room to keep clear on the left (the Contents panel), when the cards show. */
+  /** Room to keep clear on the left (the Contents panel, open or folded), when the cards show. */
   reserveLeft?: number;
+  /**
+   * An open panel takes `reserveLeft`: with no cards too, the column keeps
+   * clear of it, centred in what it leaves (while that holds the column's `min`).
+   */
+  panelLeft?: boolean;
 }
 
 export interface MarginLayout {
@@ -37,7 +40,9 @@ export interface MarginLayout {
  * Where the column and the cards go on a stage `width` wide. With cards, the
  * column stays centred while the cards fit to its right; otherwise it moves
  * left (never into `reserveLeft`) and narrows down to `min`. Too narrow for
- * that: no cards, and the column centred as before.
+ * that: no cards, and the column centred as before; beside an open panel
+ * (`panelLeft`), centred in the room right of it instead, when that room
+ * holds the column's `min`.
  */
 export function marginLayout(width: number, spec: ColumnSpec, cards = true): MarginLayout {
   const reserve = Math.max(EDGE, spec.reserveLeft ?? EDGE);
@@ -48,6 +53,11 @@ export function marginLayout(width: number, spec: ColumnSpec, cards = true): Mar
       const left = Math.round(Math.max(reserve, Math.min(centred, width - w - CARD_GAP - CARD_WIDTH - EDGE)));
       return { left, width: w, cardsLeft: left + w + CARD_GAP };
     }
+  }
+  if (spec.panelLeft && reserve > EDGE) {
+    const rest = width - reserve - EDGE;
+    const w = Math.min(spec.max, rest);
+    if (w >= spec.min) return { left: Math.round(reserve + (rest - w) / 2), width: w, cardsLeft: null };
   }
   const w = Math.max(0, Math.min(spec.max, width - 2 * EDGE));
   return { left: Math.round((width - w) / 2), width: w, cardsLeft: null };

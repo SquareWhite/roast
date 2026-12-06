@@ -57,6 +57,7 @@ roast copies and adapts parts of [Plannotator](https://github.com/backnotprop/pl
 | `ui/src/bridge/selector.ts` | `packages/ui/components/html-viewer/bridge-script.ts` (`semanticSelectorFor`, `buildAnchorSelector`, `isLikelyGeneratedClass`, `ANCHOR_IDENTITY_ATTRS`), no structural anchors |
 | `ui/src/bridge/text.ts` | `packages/ui/hooks/useAnnotationHighlighter.ts` (whitespace-blind quote search); picking a copy by its surrounding text is roast's |
 | `ui/src/lib/contents.ts` | `packages/ui/utils/headingScrollSpy.ts` (`currentBinding`: the last heading above the activation line by binary search, the last heading at the document's end, the 80 px line and snap tolerance) and `packages/ui/utils/annotationHelpers.ts` (`buildTocHierarchy`, `getAnnotationCountBySection`), cut down: a section runs to the next listed heading; counts are open threads |
+| `ui/src/components/hud/ResizeHandle.tsx` | `packages/ui/hooks/useResizablePanel.ts` (the drag on window listeners, one width per frame, committed on release, double-click to reset) and `packages/ui/components/ResizeHandle.tsx` (a thin track on hover, a wider grab zone), cut down: no snap-shut, imperative apply, tooltip or collapse button; the arrow keys and separator role are roast's |
 | `ui/src/components/text/Contents.tsx` | `packages/ui/components/TableOfContents.tsx` (a flat list, depth by indent, a count beside each heading, a click scrolls to it), in roast's HUD FloatingPanel |
 
 ## Bundled libraries

@@ -2672,6 +2672,7 @@ async function markdownLinks(): Promise<void> {
 // (Select, Cut, a comment on the whole file, Source), the Source view, and
 // the code view's dock. Run alone with ROAST_E2E_ONLY=text.
 
+const STAGE_LONG_HEADING = "What the crew should be able to answer about the depot, the timetable and the lantern shed";
 const STAGE_DOC = `# Onboarding Plan
 
 Draft for the first two weeks of a new crew member.
@@ -2689,6 +2690,8 @@ ${filler("Week one", 6)}
 They pick a starter ticket from the board and pair on it for two days. The buddy steps back to answering questions only.
 
 At the end of the week we ask what was confusing about the **lantern** shed.
+
+### What the crew should be able to answer about the depot, the timetable and the lantern shed
 
 ${filler("Week two", 10)}
 
@@ -2775,6 +2778,11 @@ const dockTools = () => js<{ tools: string[]; checked: string | null }>(`(() => 
 /** The stage's middle, left of the pinned panel's room (`inset`), in viewport pixels. */
 const stageMid = (inset = 0) => js<number>(`(() => { const s = document.querySelector("[data-stage]"); return s.getBoundingClientRect().left + (s.clientWidth - ${inset}) / 2; })()`);
 
+/** The open Contents panel's box (null: folded). */
+const contentsBox = () =>
+  js<{ left: number; right: number; width: number } | null>(`(() => { const p = document.querySelector('[data-floating-panel="Contents"][data-state="open"]'); if (!p) return null; const r = p.getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
+const columnBox = () => js<{ left: number; right: number; width: number }>(`(() => { const r = document.querySelector("[data-text-column]").getBoundingClientRect(); return { left: r.left, right: r.right, width: r.width }; })()`);
+
 function checkStacked(what: string, cards: MarginCardBox[]): void {
   const overlaps = cards.slice(1).filter((c, i) => c.top < cards[i]!.bottom - 0.5);
   check(`${what}: no two cards overlap`, overlaps.length === 0, cards.map((c) => [c.id, Math.round(c.top), Math.round(c.bottom)]));
@@ -2783,7 +2791,7 @@ function checkStacked(what: string, cards: MarginCardBox[]): void {
 }
 
 async function textStage(): Promise<void> {
-  step("12g. Markdown and code on the stage: margin cards beside their passages, Contents, the dock (Select, Cut, whole file, Source), the Source view, a code file's dock");
+  step("12g. Markdown and code on the stage: margin cards beside their passages, Contents (~300 px, resizable, remembered; the column clear of it), the dock (markdown: Select, whole doc, Source; code: Select, Cut, whole file), the Source view, a code file's dock");
   reviewFile = "stage.md";
   fs.writeFileSync(path.join(workDir, "stage.md"), STAGE_DOC);
   fs.mkdirSync(path.join(workDir, ".roast"), { recursive: true });
@@ -2792,7 +2800,7 @@ async function textStage(): Promise<void> {
   await setViewport(1440, 900);
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${reviewPort}/` });
   await waitText("the stage doc", "Onboarding Plan");
-  await js(`localStorage.setItem("roast-threads-pinned", "0")`);
+  await js(`localStorage.setItem("roast-threads-pinned", "0"); localStorage.removeItem("roast-contents-width")`);
   await cdp.send("Page.reload");
   await waitText("the stage doc, unpinned", "Onboarding Plan");
 
@@ -2883,7 +2891,7 @@ async function textStage(): Promise<void> {
   // Contents: the headings, the open threads per section, the section being read; a click goes there.
   await waitFor("the Contents panel", async () => (await contentsState()).open);
   let contents = await contentsState();
-  equal("Contents lists h1 to h3", contents.items, ["Onboarding Plan", "Week one", "Week two", "Wrap-up"]);
+  equal("Contents lists h1 to h3", contents.items, ["Onboarding Plan", "Week one", "Week two", STAGE_LONG_HEADING, "Wrap-up"]);
   equal("an amber count of open threads per section", contents.counts, { "Week one": "3", "Week two": "1" });
   equal("at the top, the first section is current", contents.current, "Onboarding Plan");
   await clickSel('[data-contents-item="week-two"]');
@@ -2898,26 +2906,73 @@ async function textStage(): Promise<void> {
   await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
   await waitFor("back to the top", async () => (await contentsState()).current === "Onboarding Plan");
 
-  // The dock: Select text, Cut (no Area: no figures), a comment on the whole doc, Source.
+  // Contents' width: ~300 px; the column clear of it; one line per heading, a tooltip only on one that doesn't fit.
+  let panel = (await contentsBox())!;
+  check("Contents opens ~300 px wide", Math.abs(panel.width - 300) < 1, panel);
+  let col = await columnBox();
+  check("the column keeps clear of the open Contents", col.left >= panel.right + 8, { col, panel });
+  const lines = await js<{ heights: number[]; titled: string[] }>(`(() => ({
+    heights: [...document.querySelectorAll("[data-contents-text]")].map((s) => s.getBoundingClientRect().height),
+    titled: [...document.querySelectorAll("[data-contents-item][title]")].map((b) => b.title),
+  }))()`);
+  check("every heading on one line", lines.heights.every((h) => h > 0 && h < 24), lines.heights);
+  equal("only the heading that doesn't fit has its full text as a tooltip", lines.titled, [STAGE_LONG_HEADING]);
+
+  // Drag its right edge: wider, the column still clear, the cards still there; remembered across a reload.
+  const edgeAt = () => js<{ x: number; y: number }>(`(() => { const r = document.querySelector("[data-resize-handle]").getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  let edge = await edgeAt();
+  await mouseDrag(edge, { x: edge.x + 100, y: edge.y });
+  await waitFor("Contents 400 px wide", async () => Math.abs(((await contentsBox())?.width ?? 0) - 400) < 1);
+  equal("the width is saved", await js<string | null>(`localStorage.getItem("roast-contents-width")`), "400");
+  panel = (await contentsBox())!;
+  col = await columnBox();
+  check("wider: the column still clear of it", col.left >= panel.right + 8, { col, panel });
+  await waitFor("…and the cards still beside the column", async () => (await marginCards()).length >= 4);
+  await cdp.send("Page.reload");
+  await waitText("the stage doc, reloaded", "Onboarding Plan");
+  await waitFor("after a reload, Contents is as wide as you left it", async () => Math.abs(((await contentsBox())?.width ?? 0) - 400) < 1);
+  // The arrow keys on the focused edge; a drag stops at 480; a double-click goes back to the default.
+  await js(`document.querySelector("[data-resize-handle]").focus()`);
+  await pressKey("ArrowLeft");
+  await waitFor("ArrowLeft narrows it 16 px", async () => Math.abs(((await contentsBox())?.width ?? 0) - 384) < 1);
+  edge = await edgeAt();
+  await mouseDrag(edge, { x: edge.x + 400, y: edge.y });
+  await waitFor("a drag stops at 480 px", async () => Math.abs(((await contentsBox())?.width ?? 0) - 480) < 1);
+  col = await columnBox();
+  check("at 480 px: the column still clear of it", col.left >= (await contentsBox())!.right + 8, col);
+  edge = await edgeAt();
+  await mouse("mouseMoved", edge.x, edge.y, { button: "none" });
+  for (const n of [1, 2]) {
+    await mouse("mousePressed", edge.x, edge.y, { clickCount: n, buttons: 1 });
+    await mouse("mouseReleased", edge.x, edge.y, { clickCount: n, buttons: 0 });
+  }
+  await waitFor("a double-click: back to 300 px", async () => Math.abs(((await contentsBox())?.width ?? 0) - 300) < 1);
+  equal("…and the saved width forgotten", await js<string | null>(`localStorage.getItem("roast-contents-width")`), null);
+  await waitFor("the cards back", async () => (await marginCards()).length >= 4);
+  await js(`document.activeElement?.blur()`);
+
+  // The dock: Select text | a comment on the whole doc, Source. No Area, no Cut: R and X do nothing.
   const dock = await dockTools();
-  equal("the dock's tools", dock.tools, ["Select text", "Cut"]);
+  equal("the dock's tools", dock.tools, ["Select text"]);
   equal("Select is on", dock.checked, "Select text");
   check("the dock has the whole-doc comment and Source", await js<boolean>(`!!document.querySelector('[data-text-dock] button[aria-label="Comment on the whole doc"]') && !!document.querySelector("[data-text-dock] [data-doc-source]")`));
-  await sameKeys("markdown", "[data-text-dock]", [["Select text", "T"], ["Cut", "X"]], { hide: false });
+  check("no Area or Cut in the markdown dock", await js<boolean>(`!document.querySelector('[data-text-dock] [aria-label="Area"]') && !document.querySelector('[data-text-dock] [aria-label="Cut"]')`));
+  await sameKeys("markdown", "[data-text-dock]", [["Select text", "T"]], { hide: false });
 
-  // Cut (X): a selection cuts at once, the note box after.
+  // X does nothing: a selection still offers Comment and Cut, and Cut cuts at once, the note box after.
   await pressKey("x", "KeyX");
-  await waitFor("Cut on", async () => (await dockTools()).checked === "Cut");
   const before = stored().threads.length;
-  await selectPassage("A short retro closes the fortnight.", "article.doc", false);
+  await selectPassage("A short retro closes the fortnight.");
+  await waitFor("the selection offers Comment and Cut", () => js<boolean>(`(() => { const b = [...document.querySelectorAll("[data-comment-popover] button")].map((x) => x.textContent.trim()); return b.includes("Comment") && b.includes("Cut"); })()`));
+  equal("X cut nothing", stored().threads.length, before);
+  await clickButton("Cut");
   await waitFor("the cut stored", () => stored().threads.length === before + 1);
   const cutThread = stored().threads.find((t) => t.anchor?.quote === "A short retro closes the fortnight.") as (StoredThread & { kind?: string }) | undefined;
-  equal("the Cut tool cuts the selection at once", cutThread?.kind, "cut");
+  equal("the selection's Cut cuts at once", cutThread?.kind, "cut");
   await waitFor("its note box", () => js<boolean>(`!!document.querySelector("[data-cut-popover]")`));
   await pressKey("Escape");
   await waitFor("the note box closed", () => js<boolean>(`!document.querySelector("[data-cut-popover]")`));
-  await pressKey("t", "KeyT");
-  await waitFor("Select again", async () => (await dockTools()).checked === "Select text");
+  equal("Select stays on", (await dockTools()).checked, "Select text");
   await js(`document.querySelector("[data-stage]").scrollTo(0, 0)`);
 
   // Source: the raw markdown in the code view; its threads there too; a comment made there shows rendered.
@@ -2940,14 +2995,19 @@ async function textStage(): Promise<void> {
   await waitFor("the source's thread painted in the rendered doc", async () => [...(await layer("roast-thread")), ...(await layer("roast-focus"))].includes("lantern shed"));
   check("…and it has a margin card", (await marginCards()).some((c) => c.id === shed.id));
 
-  // Pinned: no margin cards, the column centred in what the panel leaves.
+  // Pinned: no margin cards, the column centred between the open Contents and the Threads panel.
   await clickSel("[data-threads-toggle]");
   await clickSel("[data-threads-menu] [data-threads-pin]");
   await waitFor("pinned", () => js<boolean>(`!!document.querySelector("[data-threads-pinned]")`));
   await waitFor("no margin cards when pinned", async () => (await marginCards()).length === 0);
-  const pinnedCol = await js<{ mid: number; right: number; panel: number }>(`(() => { const c = document.querySelector("[data-text-column]").getBoundingClientRect(); const p = document.querySelector("[data-threads-pinned]").getBoundingClientRect(); return { mid: c.left + c.width / 2, right: c.right, panel: p.left }; })()`);
-  const pinnedMid = await stageMid(412);
-  check("pinned: the column centres left of the panel, clear of it", Math.abs(pinnedCol.mid - pinnedMid) < 2 && pinnedCol.right <= pinnedCol.panel, { pinnedCol, pinnedMid });
+  await waitFor("pinned: Contents still open", async () => (await contentsBox()) !== null);
+  const pinnedBoxes = () =>
+    js<{ left: number; mid: number; right: number; panel: number; contents: number }>(`(() => { const c = document.querySelector("[data-text-column]").getBoundingClientRect(); const p = document.querySelector("[data-threads-pinned]").getBoundingClientRect(); const t = document.querySelector('[data-floating-panel="Contents"]').getBoundingClientRect(); return { left: c.left, mid: c.left + c.width / 2, right: c.right, panel: p.left, contents: t.right }; })()`);
+  const between = (b: Awaited<ReturnType<typeof pinnedBoxes>>) => b.left >= b.contents + 8 && b.right <= b.panel && Math.abs(b.mid - (b.contents + b.panel) / 2) < 16;
+  // The column follows the stage's width as the panel's room settles.
+  await waitFor("pinned: the column settles between the panels", async () => between(await pinnedBoxes())).catch(() => undefined);
+  const pinnedCol = await pinnedBoxes();
+  check("pinned: the column clear of both panels, centred between them", between(pinnedCol), pinnedCol);
   await shotHere("text-1-pinned");
   await clickSel("[data-threads-pinned] [data-threads-pin]");
   await waitFor("unpinned again: the cards are back", async () => (await marginCards()).length >= 4);
@@ -3447,6 +3507,18 @@ async function sameKeys(kind: string, dock: string, want: [string, string][], op
   if (opts.escape === false) return;
   await pressKey("Escape");
   await waitFor(`${kind}: Escape goes back to ${want[0]![0]}`, async () => (await toolsIn(dock)).checked === want[0]![0]);
+}
+
+/** The header's Threads and Submit buttons: the same height, radius and middle line. */
+async function sameHeaderButtons(where: string): Promise<void> {
+  const b = await js<{ threads: number[]; submit: number[]; radius: string[] }>(`(() => {
+    const box = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [r.height, r.top + r.height / 2]; };
+    const radius = (s) => getComputedStyle(document.querySelector(s)).borderRadius;
+    return { threads: box("[data-threads-toggle]"), submit: box("[data-submit]"), radius: [radius("[data-threads-toggle]"), radius("[data-submit]")] };
+  })()`);
+  check(`${where}: Threads and Submit are the same height`, Math.abs(b.threads[0]! - b.submit[0]!) < 0.5, b);
+  check(`${where}: …on the same middle line`, Math.abs(b.threads[1]! - b.submit[1]!) < 0.5, b);
+  equal(`${where}: …with the same corners`, b.radius[0], b.radius[1]);
 }
 
 /** Cmd+Z (Ctrl+Z off a Mac) as a real key press: the modifier goes down first, then Z, as a hand does it. */
@@ -4090,9 +4162,11 @@ async function narrowScreen(): Promise<void> {
   check("its card opens in the sidebar", (await cardFor(Q.spacing))?.collapsed === false, await cardFor(Q.spacing));
   await settle();
   equal("wide: the page doesn't scroll", await js<number>(`document.querySelector("[data-stage]").scrollTop`), y0);
+  await sameHeaderButtons("wide");
 
   await setViewport(390, 844);
   await waitFor("the narrow layout", () => js<boolean>(`!document.querySelector("[data-threads-pinned]") && !!document.querySelector("[data-threads-toggle]")`));
+  await sameHeaderButtons("390 px");
   const bar = await js<{ toggle: number; submit: number; height: number; overflow: boolean; label: string }>(`(() => {
     const top = (s) => document.querySelector(s).getBoundingClientRect().top;
     return { toggle: top("[data-threads-toggle]"), submit: top("[data-submit]"), height: document.querySelector("header > div").getBoundingClientRect().height,
@@ -4905,7 +4979,9 @@ async function markdownFigures(): Promise<void> {
   await waitText("the figures doc", "Kiln Layout");
   const mocked = await figuresOnPage({ image: [5, 5], diagram: [9, 12] });
   if (mocked) process.stdout.write("  (this build draws no figures yet: a stand-in with the renderer's marks is used)\n");
-  await sameKeys("markdown with figures", "[data-text-dock]", [["Select text", "T"], ["Area", "R"], ["Cut", "X"]], { hide: false });
+  // The dock has no Area (a click on a figure opens it to mark an area) and no Cut.
+  await sameKeys("markdown with figures", "[data-text-dock]", [["Select text", "T"]], { hide: false });
+  check("no Area or Cut in the dock", await js<boolean>(`!document.querySelector('[data-text-dock] [aria-label="Area"]') && !document.querySelector('[data-text-dock] [aria-label="Cut"]')`));
   check("a figure is focusable and says it opens", await js<boolean>(`document.querySelector('[data-figure-kind="image"]').tabIndex === 0 && getComputedStyle(document.querySelector('[data-figure-kind="image"]')).cursor === "zoom-in"`));
 
   // The image: a box on its red half.

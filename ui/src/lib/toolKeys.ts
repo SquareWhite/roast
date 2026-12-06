@@ -27,15 +27,15 @@ export const TOOL_LABELS: Record<ToolId, string> = { text: "Select text", pan: "
 export const PDF_TOOLS = ["text", "box", "arrow", "circle", "pen"] as const;
 export const IMAGE_TOOLS = ["pan", "box", "arrow", "circle", "pen"] as const;
 export const WEB_TOOLS = ["text", "box", "arrow", "pen"] as const;
-/** A rendered markdown doc with figures (the area tool marks one, enlarged). */
-export const DOC_TOOLS = ["text", "box", "cut"] as const;
-/** Code, an HTML file's source, a doc's Source, a doc with no figures. */
+/** A markdown doc, rendered or its Source: a selection's own buttons offer Cut, and a click on a figure opens it to mark an area. */
+export const DOC_TOOLS = ["text"] as const;
+/** Code and an HTML file's source. */
 export const CODE_TOOLS = ["text", "cut"] as const;
 
 export type PdfTool = (typeof PDF_TOOLS)[number];
 export type ImageTool = (typeof IMAGE_TOOLS)[number];
 export type WebTool = (typeof WEB_TOOLS)[number];
-export type TextTool = (typeof DOC_TOOLS)[number];
+export type TextTool = (typeof CODE_TOOLS)[number];
 
 /** Interact (a web page works as on its own); again goes back to the last tool. */
 export const INTERACT_KEY = "I";

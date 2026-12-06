@@ -1118,20 +1118,7 @@ article.doc [data-figure-state="resolved"]::after {
 [data-text-column] > .doc {
   max-width: none;
 }
-/* Area (R): the text stays put; the figures take the click and open enlarged to mark an area. */
-article.doc[data-text-tool="box"] {
-  user-select: none;
-  -webkit-user-select: none;
-}
-article.doc[data-text-tool="box"] .doc-figure {
-  cursor: crosshair;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--highlight) 45%, transparent);
-  transition: box-shadow 150ms ease-out;
-}
-article.doc[data-text-tool="box"] .doc-figure:hover {
-  box-shadow: 0 0 0 3px var(--highlight);
-}
-/* Cut (X): a selection shows what goes, in the cut's red. */
+/* Cut (X, code): a selection shows what goes, in the cut's red. */
 article.doc[data-text-tool="cut"] ::selection {
   background-color: color-mix(in srgb, var(--destructive) 22%, transparent);
 }

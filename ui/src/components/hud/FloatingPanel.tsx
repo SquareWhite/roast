@@ -3,10 +3,10 @@
 // opens again from it. Written for roast from the approved mockups.
 //
 //   <HudSlot at="top-left">
-//     <FloatingPanel title="Contents" open={open} onOpenChange={setOpen} className="w-[200px]">…</FloatingPanel>
+//     <FloatingPanel title="Contents" open={open} onOpenChange={setOpen} style={{ width }} edge={<ResizeHandle … />}>…</FloatingPanel>
 //   </HudSlot>
 
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils.ts";
 import { hudButton, hudSurface } from "./HudPill.tsx";
@@ -23,12 +23,16 @@ export interface FloatingPanelProps {
   side?: "left" | "right";
   /** Width and such, on the open panel. */
   className?: string;
+  /** Inline style on the open panel (a width you set). */
+  style?: CSSProperties;
+  /** On the open panel's edge, outside its scrolling list (a ResizeHandle). */
+  edge?: ReactNode;
   /** It scrolls past this height (CSS length); default: the stage less room for the docks. */
   maxHeight?: string;
   children: ReactNode;
 }
 
-export function FloatingPanel({ title, icon, open: controlled, defaultOpen = true, onOpenChange, side = "left", className, maxHeight = "calc(var(--stage-h, 100dvh) - 120px)", children }: FloatingPanelProps) {
+export function FloatingPanel({ title, icon, open: controlled, defaultOpen = true, onOpenChange, side = "left", className, style, edge, maxHeight = "calc(var(--stage-h, 100dvh) - 120px)", children }: FloatingPanelProps) {
   const [own, setOwn] = useState(defaultOpen);
   const open = controlled ?? own;
   const set = (next: boolean) => {
@@ -45,7 +49,7 @@ export function FloatingPanel({ title, icon, open: controlled, defaultOpen = tru
     );
   }
   return (
-    <section aria-label={title} data-floating-panel={title} data-state="open" className={cn(hudSurface, "roast-hud-in flex min-h-0 flex-col rounded-[14px] p-2", className)} style={{ maxHeight }}>
+    <section aria-label={title} data-floating-panel={title} data-state="open" className={cn(hudSurface, "roast-hud-in relative flex min-h-0 flex-col rounded-[14px] p-2", className)} style={{ ...style, maxHeight }}>
       <div className="flex items-center justify-between gap-2 px-1 pb-1 text-xs text-muted-foreground">
         <span className="truncate">{title}</span>
         <button type="button" aria-label={`Hide ${title.toLowerCase()}`} onClick={() => set(false)} className={cn(hudButton, "h-[22px] min-w-[22px] px-0")}>
@@ -53,6 +57,7 @@ export function FloatingPanel({ title, icon, open: controlled, defaultOpen = tru
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">{children}</div>
+      {edge}
     </section>
   );
 }
