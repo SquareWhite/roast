@@ -2,9 +2,10 @@
 // (FigureLightbox.tsx): the picture on a dot grid that fills the stage, to
 // zoom, pan and mark. Written for roast from the approved mockups, with
 // pieces adapted from Plannotator:
-// - the gestures from packages/ui/components/ImageZoomStage.tsx: the wheel
-//   latched to zoom or pan for one gesture, Ctrl/⌘ + wheel (a trackpad
-//   pinch) zooming about the pointer, two fingers pinching about their
+// - the gestures from packages/ui/components/ImageZoomStage.tsx: Ctrl/⌘ +
+//   wheel (a trackpad pinch) zooming about the pointer, a plain wheel
+//   panning (roast drops the latch that made it zoom at Fit: it always
+//   pans), two fingers pinching about their
 //   midpoint and panning with it, the finger left behind carrying on the pan,
 //   Safari's gesture events, eased jumps (none under reduced motion);
 // - the marks (drawing, dragging a mark, the picture of the area) and the
@@ -18,6 +19,10 @@
 // they're drawn on one canvas the size of the stage, redrawn as the view
 // moves. A thread's area is a fraction of the image (its anchor's rect), as
 // before. The view's maths is lib/zoom.ts.
+//
+// Holding ⌘ (Ctrl off a Mac) is the hand while it's held, as Space is: the
+// dock shows Pan, a drag pans, letting go gives the tool back. roast's own;
+// Plannotator has no held hand.
 //
 //   root [data-image-view]       the dot grid; the comment box by the marks
 //   ├─ surface [data-zoom-surface]   takes the pointer and the wheel
@@ -46,9 +51,11 @@ import {
   overflows,
   panBy,
   sameView,
+  handHeld,
+  handKey,
+  isMacPlatform,
   stepScale,
-  WHEEL_LATCH_MS,
-  wheelIntent,
+  wheelAction,
   wheelTravel,
   wheelZoomFactor,
   zoomAt,
@@ -140,6 +147,11 @@ const LOCAL_SLOT: Record<HudArea, string> = {
   "bottom-center": "bottom-5 left-3 right-3 flex justify-center max-sm:bottom-3",
   "bottom-right": "bottom-5 right-4 flex flex-col items-end gap-2 max-sm:bottom-[76px]",
 };
+
+/** ⌘ on a Mac, Ctrl elsewhere: the key held for the hand, and the one that zooms with the wheel. */
+const MAC = typeof navigator !== "undefined" && isMacPlatform(navigator.platform || navigator.userAgent);
+const MOD = MAC ? "⌘" : "Ctrl";
+const HAND_KEY = handKey(MAC);
 
 const reducedMotion = () => typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -371,7 +383,21 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
   const [space, setSpace] = useState(false);
   const spaceRef = useRef(space);
   spaceRef.current = space;
+  /** ⌘ (Ctrl off a Mac) held on its own: the hand until it's let go. */
+  const [held, setHeld] = useState(false);
+  const heldRef = useRef(held);
+  heldRef.current = held;
+  /** ⌘ went into a shortcut (⌘Z, ⌘C…): no hand until it's let go. */
+  const chord = useRef(false);
   const [panning, setPanning] = useState(false);
+  /** A mark being drawn or dragged: it finishes in its tool, whatever's held meanwhile. */
+  const [marking, setMarking] = useState(false);
+  /** The hand for now (Space or ⌘ held), over the dock's tool. */
+  const hand = (space || held) && !marking;
+  // The hand over a mark you could move: the hand's cursor, not the move one.
+  useEffect(() => {
+    if (hand) surfaceRef.current?.classList.remove("roast-grab");
+  }, [hand]);
 
   useEffect(() => {
     setMarks(null);
@@ -541,9 +567,16 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       return !!dialog && !!rootRef.current && !dialog.contains(rootRef.current);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (outside(target) || isTypingTarget(target) || isImeCompositionKey(e)) return;
+      if (outside(target)) return;
+      // ⌘ (Ctrl off a Mac) on its own holds the hand; any key pressed with it makes a shortcut, which gives the tool back.
+      if (e.key === HAND_KEY) {
+        if (!e.repeat && !e.altKey && !e.shiftKey && !chord.current) setHeld(true);
+      } else if (heldRef.current || handHeld(e, MAC)) {
+        chord.current = true;
+        setHeld(false);
+      }
+      if (e.defaultPrevented || isTypingTarget(target) || isImeCompositionKey(e)) return;
       // The dock's keys (lib/toolKeys.ts): a tool's letter, H, Escape back to the hand, Cmd/Ctrl+Z.
       const k = toolKey(
         { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, isComposing: e.isComposing, keyCode: e.keyCode, target },
@@ -573,19 +606,32 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       }
     };
     const onUp = (e: KeyboardEvent) => {
+      if (e.key === HAND_KEY) {
+        chord.current = false;
+        setHeld(false);
+        return;
+      }
       if (e.key !== " ") return;
       // The Space that held the hand doesn't also press the dock button that has the focus.
       if (spaceRef.current) e.preventDefault();
       setSpace(false);
     };
-    const onBlur = () => setSpace(false);
+    // Away from the tab (⌘Tab, another window), a held key's keyup never comes: let go of it now.
+    const onBlur = () => {
+      setSpace(false);
+      setHeld(false);
+      chord.current = false;
+    };
+    const onVisible = () => document.visibilityState === "hidden" && onBlur();
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onUp, true);
     window.addEventListener("blur", onBlur);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onUp, true);
       window.removeEventListener("blur", onBlur);
+      document.removeEventListener("visibilitychange", onVisible);
     };
     // The handlers read refs and stable setters.
   }, []);
@@ -602,7 +648,6 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
 
   // ---- the wheel, and Safari's pinch ----
 
-  const latch = useRef<{ kind: "zoom" | "pan"; until: number } | null>(null);
   const safariPinch = useRef<{ scale: number } | null>(null);
   useEffect(() => {
     const el = surfaceRef.current;
@@ -619,18 +664,16 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       const { dx, dy } = wheelTravel(e, g.box.height);
       const p = local(e.clientX, e.clientY);
       const lim = limitsNow();
-      if (e.ctrlKey || e.metaKey) {
-        latch.current = null;
+      // ⌘/Ctrl + wheel (and a pinch, sent as Ctrl + wheel) zooms about the cursor; a plain wheel always pans.
+      if (wheelAction(e) === "zoom") {
         if (Math.abs(dy) < 0.1 || safariPinch.current) return;
         gestureRef.current(zoomAt(v, wheelZoomFactor(dy), p.x, p.y, g.image, g.box, g.m, lim));
         return;
       }
       if (Math.abs(dx) < 0.1 && Math.abs(dy) < 0.1) return;
-      const now = performance.now();
-      const kind = latch.current && now < latch.current.until ? latch.current.kind : wheelIntent(e, overflows(v, g.image, g.box, g.m));
-      latch.current = { kind, until: now + WHEEL_LATCH_MS };
-      if (kind === "pan") gestureRef.current(panBy(v, -dx, -dy, g.image, g.box, g.m, lim));
-      else if (Math.abs(dy) > Math.abs(dx)) gestureRef.current(zoomAt(v, wheelZoomFactor(dy), p.x, p.y, g.image, g.box, g.m, lim));
+      const to = panBy(v, -dx, -dy, g.image, g.box, g.m, lim);
+      // At Fit there's nothing to pan: the view (and Fit) stays as it is.
+      if (!sameView(to, v)) gestureRef.current(to);
     };
     const onGestureStart = (e: Event) => {
       e.preventDefault();
@@ -686,6 +729,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
       else setThreadMove(null);
     }
     setPanning(false);
+    setMarking(false);
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -695,6 +739,9 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     if (e.pointerType === "mouse" && e.button !== 0 && e.button !== 1) return;
     e.preventDefault();
     stopJump();
+    // ⌘ let go while away (its keyup missed): the hand goes too.
+    const handNow = space || (held && handHeld(e, MAC));
+    if (held && !handHeld(e, MAC)) setHeld(false);
     // A mouse has one pointer: a press whose release went missing (outside the window) is over.
     if (e.pointerType === "mouse" && pointers.current.size > 0) {
       pointers.current.clear();
@@ -718,17 +765,19 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     const pan = () => {
       press.current = { kind: "pan", ...base, lastX: e.clientX, lastY: e.clientY };
     };
-    if (e.button === 1 || space) return pan();
+    if (e.button === 1 || handNow) return pan();
     const at = pagePoint(e.clientX, e.clientY, e.pressure);
     const hit = markAt(at);
     if (hit) {
       press.current = { kind: "grab", ...base, threadId: hit.threadId, strokeId: hit.stroke.id, base: hit.strokes, from: at };
+      setMarking(true);
       return;
     }
     const onImage = at.x >= 0 && at.x <= 1 && at.y >= 0 && at.y <= aspect;
     if (tool === "pan" || !onImage) return pan();
     const stroke: Stroke = { id: `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, tool, points: [at], color, size: STROKE_PX / (pic.w * viewRef.current.scale) };
     press.current = { kind: "draw", ...base, stroke };
+    setMarking(true);
     setMarks((m) => ({ ...(m ?? EMPTY_MARKS), currentStroke: stroke }));
   };
 
@@ -736,6 +785,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     const g = geo.current;
     const v = viewRef.current;
     if (!g || !v || !pic) return;
+    if (heldRef.current && e.pointerType === "mouse" && !handHeld(e, MAC)) setHeld(false);
     if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pinch.current && pointers.current.size >= 2) {
       const next = pinchState();
@@ -751,7 +801,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     const p = press.current;
     if (!p) {
       // Over a mark you can move: a move cursor.
-      if (e.pointerType === "mouse" && !space) surfaceRef.current?.classList.toggle("roast-grab", markAt(pagePoint(e.clientX, e.clientY)) !== null);
+      if (e.pointerType === "mouse") surfaceRef.current?.classList.toggle("roast-grab", !hand && markAt(pagePoint(e.clientX, e.clientY)) !== null);
       return;
     }
     if (p.id !== e.pointerId) return;
@@ -794,6 +844,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     if (!p || p.id !== e.pointerId) return;
     press.current = null;
     setPanning(false);
+    setMarking(false);
     const at = { x: e.clientX, y: e.clientY };
     if (p.kind === "pan") {
       // A click, not a pan: focus the thread under it, if any.
@@ -907,7 +958,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
   const dock = (
     <Toolbar
       tools={IMAGE_TOOLS}
-      tool={tool}
+      tool={hand ? "pan" : tool}
       color={color}
       canUndo={canUndo}
       hidden={hidden}
@@ -954,7 +1005,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
     return { left, top: Math.max(8, floor - BOX_PX), above: false };
   })();
 
-  const cursor = space || tool === "pan" ? (panning ? "cursor-grabbing" : "cursor-grab") : "cursor-crosshair";
+  const cursor = hand || tool === "pan" ? (panning ? "cursor-grabbing" : "cursor-grab") : "cursor-crosshair";
   const showMinimap = overflowing && view && box && pic;
   const showHint = !overflowing && mode === "fit" && !phone && !figure;
 
@@ -970,9 +1021,10 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
         <div
           ref={surfaceRef}
           data-zoom-surface
-          data-tool={space ? "pan" : tool}
+          data-tool={hand ? "pan" : tool}
+          data-hand-held={hand ? "" : undefined}
           role="group"
-          aria-label={figure ? "The figure: drag to pan or mark, scroll or pinch to zoom" : "The image: drag to pan or mark, scroll or pinch to zoom"}
+          aria-label={`${figure ? "The figure" : "The image"}: drag to pan or mark, scroll to pan, ${MOD} + scroll or pinch to zoom, hold ${MOD} or Space to drag`}
           className={cn("absolute inset-0 touch-none overflow-clip outline-none select-none", cursor)}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -1061,7 +1113,7 @@ export function ImageView({ loaded, threads, focusId, onFocus, locate, reveal, o
         slot(
           "bottom-left",
           <div data-zoom-hint className="roast-hud-in rounded-lg bg-background/90 px-2.5 py-1.5 text-xs text-muted-foreground">
-            Scroll or pinch to zoom · Space + drag to pan · 0 fits
+            Scroll to pan · {MOD} + scroll or pinch to zoom · hold {MOD} or Space to drag
           </div>,
         )}
     </div>

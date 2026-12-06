@@ -3449,11 +3449,23 @@ async function sameKeys(kind: string, dock: string, want: [string, string][], op
   await waitFor(`${kind}: Escape goes back to ${want[0]![0]}`, async () => (await toolsIn(dock)).checked === want[0]![0]);
 }
 
-/** Cmd+Z (Ctrl+Z off a Mac) as a real key press. */
+/** Cmd+Z (Ctrl+Z off a Mac) as a real key press: the modifier goes down first, then Z, as a hand does it. */
 async function pressUndoKey(): Promise<void> {
-  const modifiers = process.platform === "darwin" ? 4 : 2;
+  const modifiers = MOD_BIT;
+  await holdMod(true);
   await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers });
   await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers });
+  await holdMod(false);
+}
+
+/** ⌘ on a Mac, Ctrl elsewhere: its bit in CDP's modifiers, and its key. */
+const MOD_BIT = process.platform === "darwin" ? 4 : 2;
+const MOD_KEY = process.platform === "darwin" ? { key: "Meta", code: "MetaLeft", windowsVirtualKeyCode: 91 } : { key: "Control", code: "ControlLeft", windowsVirtualKeyCode: 17 };
+const MOD_LABEL = process.platform === "darwin" ? "⌘" : "Ctrl";
+
+/** Presses (or lets go of) ⌘ (Ctrl off a Mac) on its own. */
+async function holdMod(down: boolean): Promise<void> {
+  await cdp.send("Input.dispatchKeyEvent", { type: down ? "rawKeyDown" : "keyUp", ...MOD_KEY, modifiers: down ? MOD_BIT : 0 });
 }
 
 /** Types one character as a real key press (keydown, then the text), into whatever has focus. */
@@ -4233,9 +4245,13 @@ async function imageReview(): Promise<void> {
   await waitFor("Undo on, with a mark under way", () => js<boolean>(`document.querySelector('[aria-label="Marking tools"] [aria-label="Undo"]').disabled === false`));
   await dragOnPage(1, [0.92, 0.1], [0.97, 0.3]);
   await js(`document.activeElement?.blur()`);
+  const marksDrawn = () => js<number>(`document.querySelector('[aria-label="Marking tools"] [aria-label="Undo"]').disabled ? 0 : 1`);
+  check("(two marks under way)", (await marksDrawn()) === 1);
   await pressUndoKey();
   await sleep(150);
   check("Cmd/Ctrl+Z takes back the last mark, the circle stays", await js<boolean>(`!!document.querySelector("[data-image-view] [data-popover] textarea")`));
+  equal("…and ⌘ in the shortcut leaves the tool as it was (no hand stuck on)", await pressedTool(), "Circle");
+  check("…the canvas back on the circle", await js<boolean>(`document.querySelector("[data-zoom-surface]").dataset.tool === "circle" && !document.querySelector("[data-zoom-surface]").hasAttribute("data-hand-held")`));
   await clickLabelled("Comment…", "[data-image-view] [data-popover] textarea");
   await type("Ring the legend.");
   await clickButton("Add draft");
@@ -4325,12 +4341,18 @@ async function wheelAt(x: number, y: number, deltaX: number, deltaY: number, mod
   await cdp.send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX, deltaY, modifiers, button: "none" });
 }
 
-async function mouseDrag(from: { x: number; y: number }, to: { x: number; y: number }, steps = 6): Promise<void> {
-  await mouse("mouseMoved", from.x, from.y, { button: "none" });
-  await mouse("mousePressed", from.x, from.y, { clickCount: 1, buttons: 1 });
-  for (let i = 1; i <= steps; i++) await mouse("mouseMoved", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, { buttons: 1 });
-  await mouse("mouseReleased", to.x, to.y, { clickCount: 1, buttons: 0 });
+async function mouseDrag(from: { x: number; y: number }, to: { x: number; y: number }, steps = 6, modifiers = 0): Promise<void> {
+  await mouse("mouseMoved", from.x, from.y, { button: "none", modifiers });
+  await mouse("mousePressed", from.x, from.y, { clickCount: 1, buttons: 1, modifiers });
+  for (let i = 1; i <= steps; i++) await mouse("mouseMoved", from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps, { buttons: 1, modifiers });
+  await mouse("mouseReleased", to.x, to.y, { clickCount: 1, buttons: 0, modifiers });
 }
+
+/** The image canvas's hand right now: its tool, whether ⌘ holds the hand, its cursor class. */
+const handNow = (scope = "") =>
+  js<{ tool: string; held: boolean; cursor: string }>(
+    `(() => { const s = document.querySelector(${JSON.stringify(`${scope} [data-zoom-surface]`.trim())}); return { tool: s.dataset.tool, held: s.hasAttribute("data-hand-held"), cursor: [...s.classList].find((c) => c.startsWith("cursor-")) ?? "" }; })()`,
+  );
 
 /** Waits for the image to rest (an eased jump is 180 ms). */
 async function imageRests(scope = ""): Promise<ImageNow> {
@@ -4349,7 +4371,7 @@ const boxOf = (selector: string) =>
   js<{ l: number; t: number; w: number; h: number }>(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { l: b.left, t: b.top, w: b.width, h: b.height }; })()`);
 
 async function imageCanvas(): Promise<void> {
-  step("12g. The image canvas: opens at Fit and centred; wheel zooms about the cursor; 1:1, Fit, +/−; Space and the hand pan; the minimap; an area marked at 300%; a phone");
+  step("12g. The image canvas: opens at Fit and centred; a plain wheel pans, ⌘ + wheel or a pinch zooms about the cursor; 1:1, Fit, +/−; Space, held ⌘ and the hand pan; the minimap; an area marked at 300%; a phone");
   const file = "quadrants.png";
   const W = 1600;
   const H = 1000;
@@ -4375,7 +4397,23 @@ async function imageCanvas(): Promise<void> {
   );
   equal("the header shows the image's size", await js<string>(`document.querySelector("header [data-image-size]")?.textContent ?? ""`), `${W} × ${H}`);
   check("a soft shadow under the image, on a dot grid", await js<boolean>(`getComputedStyle(document.querySelector('[data-image-view] [data-page="1"]')).boxShadow !== "none" && getComputedStyle(document.querySelector("[data-image-view]")).backgroundImage.includes("radial-gradient")`));
+  check(
+    "the hint: scroll pans, ⌘ + scroll or pinch zooms, hold ⌘ or Space to drag",
+    (await js<string>(`document.querySelector("[data-zoom-hint]")?.textContent ?? ""`)) === `Scroll to pan · ${MOD_LABEL} + scroll or pinch to zoom · hold ${MOD_LABEL} or Space to drag`,
+  );
   await shotHere("12g-image-fit");
+
+  // At Fit a plain wheel has nothing to pan: it neither pans nor zooms.
+  {
+    const p0 = s.page;
+    const c0 = { x: s.page.l + s.page.w * 0.3, y: s.page.t + s.page.h * 0.3 };
+    await wheelAt(c0.x, c0.y, 0, -100);
+    await wheelAt(c0.x, c0.y, 0, 100);
+    await wheelAt(c0.x, c0.y, 40, 0);
+    await sleep(120);
+    s = await imageRests();
+    check("at Fit a plain wheel does nothing (no zoom, no pan), Fit stays pressed", near(s.page.w, p0.w, 0.01) && near(s.page.l, p0.l, 0.01) && near(s.page.t, p0.t, 0.01) && s.fit, { before: p0, after: s.page });
+  }
 
   // 1:1 by its key: the image's own pixels.
   await pressKey("1", "Digit1");
@@ -4383,13 +4421,13 @@ async function imageCanvas(): Promise<void> {
   check("1: actual size", near(s.page.w, W, 0.5) && s.actual && !s.fit && s.level === "100%", s);
   check("zoomed in past the canvas: the minimap shows, the hint goes", s.minimap && !s.hint, s);
 
-  // The wheel zooms about the cursor: the image pixel under it stays under it.
+  // ⌘ + wheel (Ctrl off a Mac) zooms about the cursor: the image pixel under it stays under it.
   const at = { x: s.surface.l + s.surface.w * 0.35, y: s.surface.t + s.surface.h * 0.4 };
   const before = imagePixelAt(s, W, at.x, at.y);
-  await wheelAt(at.x, at.y, 0, -100);
+  await wheelAt(at.x, at.y, 0, -100, MOD_BIT);
   s = await imageRests();
   const after = imagePixelAt(s, W, at.x, at.y);
-  check("a wheel notch zooms in", s.page.w > W * 1.2 && !s.actual, s.page);
+  check(`${MOD_LABEL} + a wheel notch zooms in`, s.page.w > W * 1.2 && !s.actual, s.page);
   check("…about the cursor", near(after.x, before.x, 1) && near(after.y, before.y, 1), { before, after });
   // A pinch (Ctrl + wheel, as a trackpad sends it) zooms out about the cursor too.
   const wBefore = s.page.w;
@@ -4398,12 +4436,17 @@ async function imageCanvas(): Promise<void> {
   s = await imageRests();
   const after2 = imagePixelAt(s, W, at.x, at.y);
   check("a pinch zooms out about the cursor", s.page.w < wBefore && near(after2.x, before2.x, 1) && near(after2.y, before2.y, 1), { wBefore, w: s.page.w, before2, after2 });
-  // A two-finger scroll (small steps, both ways) pans once the image overflows.
-  await sleep(300); // the wheel's gesture latch lets go
+  // A two-finger scroll (small steps, both ways) pans; so does a mouse notch, straight after a zoom (no latch).
   const p0 = s.page;
   await wheelAt(at.x, at.y, 12, 30);
   s = await imageRests();
   check("a two-finger scroll pans", near(s.page.l, p0.l - 12, 0.5) && near(s.page.t, p0.t - 30, 0.5) && near(s.page.w, p0.w, 0.01), { before: p0, after: s.page });
+  const p1 = s.page;
+  // A mouse notch's travel, whichever way there's room for it.
+  const notch = p1.t + p1.h - 60 >= free.b ? 60 : -60;
+  await wheelAt(at.x, at.y, 0, notch);
+  s = await imageRests();
+  check("a plain wheel notch pans, never zooms", near(s.page.t, p1.t - notch, 0.5) && near(s.page.l, p1.l, 0.5) && near(s.page.w, p1.w, 0.01), { before: p1, after: s.page, notch });
 
   // Fit by its button: back to the whole image.
   await clickLabelled("Fit", '[data-zoom-preset="fit"]');
@@ -4442,6 +4485,63 @@ async function imageCanvas(): Promise<void> {
   s = await imageRests();
   check("Space + drag pans, in the area tool", near(s.page.l, p.l - 150, 1) && near(s.page.t, p.t - 50, 1), { before: p, after: s.page });
   check("…and draws nothing", storedOf(file).threads.length === 0 && !(await js<boolean>(`!!document.querySelector("[data-image-view] [data-popover]")`)));
+
+  // Held ⌘ (Ctrl off a Mac): the hand while it's down, in any tool; let go, the tool's back.
+  await mouse("mouseMoved", mid.x, mid.y, { button: "none" });
+  equal("(the area tool's crosshair)", (await handNow()).cursor, "cursor-crosshair");
+  await holdMod(true);
+  await waitFor(`${MOD_LABEL} held: the hand`, async () => (await handNow()).held);
+  let h = await handNow();
+  check(`${MOD_LABEL} held: a grab cursor, the canvas on the hand`, h.tool === "pan" && h.cursor === "cursor-grab", h);
+  equal(`${MOD_LABEL} held: the dock shows Pan`, await pressedTool(), "Pan");
+  p = s.page;
+  await mouseDrag(mid, { x: mid.x - 70, y: mid.y + 30 }, 6, MOD_BIT);
+  s = await imageRests();
+  check(`${MOD_LABEL} + drag pans`, near(s.page.l, p.l - 70, 1) && near(s.page.t, p.t + 30, 1), { before: p, after: s.page });
+  check("…and draws nothing", storedOf(file).threads.length === 0 && !(await js<boolean>(`!!document.querySelector("[data-image-view] [data-popover]")`)));
+  // ⌘ + wheel zooms with the hand held, too.
+  const w1 = s.page.w;
+  await wheelAt(mid.x, mid.y, 0, -50, MOD_BIT);
+  s = await imageRests();
+  check(`${MOD_LABEL} held + wheel zooms`, s.page.w > w1 * 1.1, { w1, w: s.page.w });
+  await holdMod(false);
+  await waitFor(`${MOD_LABEL} let go: the area tool again`, async () => !(await handNow()).held);
+  h = await handNow();
+  check(`${MOD_LABEL} let go: the crosshair and the area tool are back`, h.tool === "box" && h.cursor === "cursor-crosshair", h);
+  equal(`${MOD_LABEL} let go: the dock shows Area`, await pressedTool(), "Area");
+  // Away from the tab while ⌘ is down (its keyup never comes): the hand goes with the window.
+  await holdMod(true);
+  await waitFor(`${MOD_LABEL} held again`, async () => (await handNow()).held);
+  await js(`window.dispatchEvent(new Event("blur"))`);
+  await waitFor("blurred: the hand let go", async () => !(await handNow()).held);
+  await holdMod(false);
+  // A missed keyup heals on the next mouse move without ⌘.
+  await holdMod(true);
+  await waitFor(`${MOD_LABEL} held once more`, async () => (await handNow()).held);
+  await mouse("mouseMoved", mid.x + 5, mid.y + 5, { button: "none" });
+  await waitFor("a mouse move without ⌘: the hand let go", async () => !(await handNow()).held);
+  await holdMod(false);
+  // A mark under way when ⌘ goes down finishes as a mark; the hand comes after it.
+  const m0 = { x: mid.x - 60, y: mid.y - 40 };
+  await mouse("mouseMoved", m0.x, m0.y, { button: "none" });
+  await mouse("mousePressed", m0.x, m0.y, { clickCount: 1, buttons: 1 });
+  for (let i = 1; i <= 3; i++) await mouse("mouseMoved", m0.x + 20 * i, m0.y + 12 * i, { buttons: 1 });
+  await holdMod(true);
+  await sleep(60);
+  equal(`${MOD_LABEL} down mid-mark: the mark carries on (crosshair)`, (await handNow()).cursor, "cursor-crosshair");
+  for (let i = 4; i <= 6; i++) await mouse("mouseMoved", m0.x + 20 * i, m0.y + 12 * i, { buttons: 1, modifiers: MOD_BIT });
+  await mouse("mouseReleased", m0.x + 120, m0.y + 72, { clickCount: 1, buttons: 0, modifiers: MOD_BIT });
+  await waitFor("the mark finished: its comment box", () => js<boolean>(`!!document.querySelector("[data-image-view] [data-popover] textarea")`));
+  await waitFor(`…then the hand, ${MOD_LABEL} still down`, async () => (await handNow()).held);
+  await holdMod(false);
+  await waitFor(`${MOD_LABEL} let go after the mark`, async () => !(await handNow()).held);
+  await clickButton("Cancel");
+  await waitFor("the mark dropped", () => js<boolean>(`!document.querySelector("[data-image-view] [data-popover] textarea")`));
+  // Back to 1:1 (the zoom with ⌘ held moved it) for the steps below.
+  await pressKey("1", "Digit1");
+  s = await imageRests();
+  equal("(1:1 again)", s.level, "100%");
+
   await pressKey("v", "KeyV");
   await waitFor("the hand", async () => (await pressedTool()) === "Pan");
   p = s.page;
@@ -4474,6 +4574,19 @@ async function imageCanvas(): Promise<void> {
   equal("+ four times from 1:1: 300%", s.level, "300%");
   centre = imagePixelAt(s, W, mid.x, mid.y);
   check("…still over the red quarter", centre.x > 40 && centre.x < 760 && centre.y > 30 && centre.y < 460, centre);
+  // At 300% a plain wheel pans (down, then sideways with Shift), and zooms never.
+  {
+    const q = s.page;
+    await wheelAt(mid.x, mid.y, 0, 60);
+    s = await imageRests();
+    check("at 300% a plain wheel pans down", near(s.page.t, q.t - 60, 0.5) && near(s.page.l, q.l, 0.5) && s.level === "300%", { before: q, after: s.page, level: s.level });
+    await wheelAt(mid.x, mid.y, 0, 45, 8); // Shift + wheel
+    s = await imageRests();
+    check("…Shift + wheel pans sideways", near(s.page.l, q.l - 45, 0.5) && near(s.page.t, q.t - 60, 0.5) && s.level === "300%", { before: q, after: s.page });
+    await wheelAt(mid.x, mid.y, -45, -60);
+    s = await imageRests();
+    check("…and back", near(s.page.l, q.l, 0.5) && near(s.page.t, q.t, 0.5), { before: q, after: s.page });
+  }
   await pressKey("r", "KeyR");
   await waitFor("the area tool", async () => (await pressedTool()) === "Area");
   const from = { x: mid.x - 90, y: mid.y - 60 };
@@ -4485,7 +4598,7 @@ async function imageCanvas(): Promise<void> {
   // The comment box follows its marks as the image zooms.
   const popAt = () => js<{ l: number; t: number }>(`(() => { const p = document.querySelector("[data-image-view] [data-popover]"); return { l: parseFloat(p.style.left), t: parseFloat(p.style.top) }; })()`);
   const popBefore = await popAt();
-  await wheelAt(mid.x, mid.y, 0, 100);
+  await wheelAt(mid.x, mid.y, 0, 100, MOD_BIT);
   s = await imageRests();
   const f = s.page.w / (W * 3);
   const popAfter = await popAt();
@@ -4577,10 +4690,41 @@ async function figureCanvas(): Promise<void> {
   check("figure: + zooms in", s.page.w > fitW * 1.05 && !s.fit, s.level);
   const at = { x: s.surface.l + s.surface.w * 0.4, y: s.surface.t + s.surface.h * 0.45 };
   const w0 = s.page.w;
-  await wheelAt(at.x, at.y, 0, -100);
+  await wheelAt(at.x, at.y, 0, -100, MOD_BIT);
   s = await imageRests(scope);
-  check("figure: the wheel zooms", s.page.w > w0 * 1.2, s.level);
+  check(`figure: ${MOD_LABEL} + wheel zooms`, s.page.w > w0 * 1.2, s.level);
   check("figure: a minimap once it's larger than its canvas", s.minimap);
+  // A plain wheel pans the figure, never zooms; a pinch (Ctrl + wheel) still zooms.
+  {
+    const q = s.page;
+    await wheelAt(at.x, at.y, 30, 40);
+    s = await imageRests(scope);
+    // It overflows on one axis at least (the minimap shows): it moves there by the wheel's travel.
+    const moved = near(s.page.l, q.l - 30, 0.5) || near(s.page.t, q.t - 40, 0.5);
+    check("figure: a plain wheel pans, no zoom", near(s.page.w, q.w, 0.01) && moved, { before: q, after: s.page });
+    await wheelAt(at.x, at.y, 0, 20, 2);
+    s = await imageRests(scope);
+    check("figure: a pinch zooms out", s.page.w < q.w, { before: q.w, after: s.page.w });
+  }
+  // Held ⌘ (Ctrl off a Mac): the hand on the figure too; let go, its tool's back.
+  // Two levels in (about the middle), so there's room to drag on both axes.
+  await pressKey("+", "Equal");
+  await pressKey("+", "Equal");
+  s = await imageRests(scope);
+  const toolBefore = await pressedTool(scope);
+  await holdMod(true);
+  await waitFor(`figure: ${MOD_LABEL} held, the hand`, async () => (await handNow(scope)).held);
+  equal(`figure: ${MOD_LABEL} held, the dock shows Pan`, await pressedTool(scope), "Pan");
+  {
+    const q = s.page;
+    const c = { x: s.surface.l + s.surface.w * 0.5, y: s.surface.t + s.surface.h * 0.5 };
+    await mouseDrag(c, { x: c.x + 30, y: c.y + 20 }, 6, MOD_BIT);
+    s = await imageRests(scope);
+    check(`figure: ${MOD_LABEL} + drag pans`, near(s.page.w, q.w, 0.01) && near(s.page.l, q.l + 30, 1) && near(s.page.t, q.t + 20, 1), { before: q, after: s.page });
+  }
+  await holdMod(false);
+  await waitFor(`figure: ${MOD_LABEL} let go`, async () => !(await handNow(scope)).held);
+  equal("figure: its tool again", await pressedTool(scope), toolBefore);
   await pressKey("0", "Digit0");
   s = await imageRests(scope);
   check("figure: 0 fits again", near(s.page.w, fitW, 1) && s.fit, s);

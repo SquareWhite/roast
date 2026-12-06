@@ -5,8 +5,10 @@
 // wheel's travel and zoom factor, the clamp that never loses the image).
 // Copyright (c) backnotprop and Plannotator contributors. Licence: MIT OR Apache-2.0.
 // roast changes: Fit works in the box less a margin on each side (the docks,
-// the pinned Threads panel), the image can't be zoomed past 5%–800%, and
-// +/− step through fixed levels. Pure, so tests can check it.
+// the pinned Threads panel), the image can't be zoomed past 5%–800%, +/−
+// step through fixed levels, and a plain wheel always pans (only ⌘/Ctrl +
+// wheel, or a pinch, zooms: no latch guessing which one a gesture meant).
+// Holding ⌘ (Ctrl off a Mac) for the hand is roast's. Pure, so tests can check it.
 //
 // A view is where the image's top-left corner sits in the box (CSS pixels)
 // and its scale (1 = the image's own pixels).
@@ -46,8 +48,6 @@ export const ZOOM_STEPS = [0.05, 0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 1, 1.25, 1.5,
 /** Wheel zoom: factor = exp(-deltaY * sensitivity), deltaY capped so a mouse notch is about 1.28x and a pinch stays smooth. */
 export const WHEEL_ZOOM_SENSITIVITY = 0.01;
 export const WHEEL_ZOOM_DELTA_CAP = 25;
-/** A wheel gesture keeps the meaning it started with (zoom or pan) until the wheel rests this long. */
-export const WHEEL_LATCH_MS = 250;
 
 const valid = (s: Size | null | undefined): s is Size => !!s && s.width > 0 && s.height > 0;
 
@@ -185,16 +185,28 @@ export function wheelZoomFactor(dy: number): number {
 }
 
 /**
- * What a wheel event that starts a gesture does: a pinch (Ctrl or ⌘ held,
- * as browsers send it) zooms; so does a mouse wheel's notch (whole lines, or
- * a big straight step); a trackpad's two-finger scroll pans once the image
- * overflows, and zooms while the whole image shows (there's nothing to pan).
+ * What a wheel event does: with Ctrl or ⌘ held (a trackpad pinch arrives as
+ * Ctrl + wheel) it zooms about the pointer; a plain wheel or two-finger
+ * scroll always pans, at every zoom (at Fit there's nothing to pan, so it
+ * does nothing).
  */
-export function wheelIntent(e: { deltaX: number; deltaY: number; deltaMode: number; ctrlKey: boolean; metaKey: boolean }, overflowing: boolean): "zoom" | "pan" {
-  if (e.ctrlKey || e.metaKey) return "zoom";
-  if (e.deltaMode !== 0) return "zoom";
-  if (e.deltaX === 0 && Math.abs(e.deltaY) >= 50 && Number.isInteger(e.deltaY)) return "zoom";
-  return overflowing ? "pan" : "zoom";
+export function wheelAction(e: { ctrlKey: boolean; metaKey: boolean }): "zoom" | "pan" {
+  return e.ctrlKey || e.metaKey ? "zoom" : "pan";
+}
+
+/** Whether a platform string (navigator.platform or the user agent) is Apple's: ⌘ there, Ctrl elsewhere. */
+export function isMacPlatform(platform: string): boolean {
+  return /Mac|iPhone|iPad|iPod/.test(platform);
+}
+
+/** The key you hold for the hand (drag to pan, in any tool): ⌘ on a Mac, Ctrl elsewhere. */
+export function handKey(mac: boolean): "Meta" | "Control" {
+  return mac ? "Meta" : "Control";
+}
+
+/** Whether an event's modifiers still hold the hand's key (a missed keyup heals on the next pointer move). */
+export function handHeld(e: { metaKey: boolean; ctrlKey: boolean }, mac: boolean): boolean {
+  return mac ? e.metaKey : e.ctrlKey;
 }
 
 /** Between two views, `t` of the way (0–1): the scale eased in log space so a zoom looks even. */

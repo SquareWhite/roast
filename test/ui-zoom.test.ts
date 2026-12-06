@@ -12,11 +12,15 @@ import {
   lerpView,
   overflows,
   panBy,
+  sameView,
   stepScale,
   toBox,
   toImage,
   visibleRect,
-  wheelIntent,
+  handHeld,
+  handKey,
+  isMacPlatform,
+  wheelAction,
   wheelTravel,
   wheelZoomFactor,
   zoomAt,
@@ -130,18 +134,48 @@ test("+ and − step through the levels, within the limits", () => {
   assert.equal(stepScale(0.02, -1, { min: 0.02, max: 8 }), 0.02);
 });
 
-test("the wheel: travel in pixels, its zoom factor, and what a gesture means", () => {
+test("the wheel: travel in pixels and its zoom factor", () => {
   assert.deepEqual(wheelTravel({ deltaX: 0, deltaY: 3, deltaMode: 1, shiftKey: false }, 800), { dx: 0, dy: 48 });
   assert.deepEqual(wheelTravel({ deltaX: 0, deltaY: 10, deltaMode: 0, shiftKey: true }, 800), { dx: 10, dy: 0 });
   assert.ok(wheelZoomFactor(-100) > 1 && wheelZoomFactor(100) < 1);
   near(wheelZoomFactor(-1000), wheelZoomFactor(-25)); // capped
-  const pinch = { deltaX: 0, deltaY: 2.5, deltaMode: 0, ctrlKey: true, metaKey: false };
-  const trackpad = { deltaX: 1.5, deltaY: 6, deltaMode: 0, ctrlKey: false, metaKey: false };
-  const notch = { deltaX: 0, deltaY: 100, deltaMode: 0, ctrlKey: false, metaKey: false };
-  assert.equal(wheelIntent(pinch, true), "zoom");
-  assert.equal(wheelIntent(notch, true), "zoom");
-  assert.equal(wheelIntent(trackpad, true), "pan");
-  assert.equal(wheelIntent(trackpad, false), "zoom");
+});
+
+test("the wheel: a plain wheel always pans, ⌘ or Ctrl + wheel (a pinch) zooms", () => {
+  // A mouse notch, a trackpad's two-finger scroll, a sideways swipe, Shift + wheel: all pan, whatever the zoom.
+  assert.equal(wheelAction({ ctrlKey: false, metaKey: false }), "pan");
+  // ⌘ + wheel (a Mac), Ctrl + wheel (elsewhere), and a pinch (Chrome sends it as Ctrl + wheel): zoom.
+  assert.equal(wheelAction({ ctrlKey: false, metaKey: true }), "zoom");
+  assert.equal(wheelAction({ ctrlKey: true, metaKey: false }), "zoom");
+  assert.equal(wheelAction({ ctrlKey: true, metaKey: true }), "zoom");
+});
+
+test("a plain wheel at Fit has nothing to pan: the view stays put", () => {
+  const image = { width: 1600, height: 1000 };
+  const box = { width: 800, height: 600 };
+  const m = { top: 24, right: 24, bottom: 88, left: 24 };
+  const fit = fitView(image, box, m);
+  const lim = zoomLimits(fit.scale);
+  assert.ok(sameView(panBy(fit, 0, -120, image, box, m, lim), fit));
+  assert.ok(sameView(panBy(fit, -80, 0, image, box, m, lim), fit));
+  // Zoomed in, the same wheel moves the image.
+  const zoomed = zoomTo(fit, 3, 400, 300, image, box, m, lim);
+  const moved = panBy(zoomed, 0, -120, image, box, m, lim);
+  near(moved.y, zoomed.y - 120);
+  near(moved.x, zoomed.x);
+});
+
+test("the hand's key: ⌘ on a Mac, Ctrl elsewhere", () => {
+  assert.equal(isMacPlatform("MacIntel"), true);
+  assert.equal(isMacPlatform("iPad"), true);
+  assert.equal(isMacPlatform("Win32"), false);
+  assert.equal(isMacPlatform("Linux x86_64"), false);
+  assert.equal(handKey(true), "Meta");
+  assert.equal(handKey(false), "Control");
+  assert.equal(handHeld({ metaKey: true, ctrlKey: false }, true), true);
+  assert.equal(handHeld({ metaKey: false, ctrlKey: true }, true), false);
+  assert.equal(handHeld({ metaKey: false, ctrlKey: true }, false), true);
+  assert.equal(handHeld({ metaKey: true, ctrlKey: false }, false), false);
 });
 
 test("an eased jump keeps a zoom's fixed point still on the way", () => {
