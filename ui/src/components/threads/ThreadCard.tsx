@@ -48,10 +48,13 @@ export interface ThreadActions {
 }
 
 /**
- * A cut just made, its margin card open for the note (what CutNote does when
- * a popover serves): Enter saves the note, Esc skips it, Undo drops the cut.
+ * A cut (or a 👍) just made, its margin card open for the note (what CutNote
+ * does when a popover serves): Enter saves the note, Esc skips it, Undo drops
+ * the cut or the 👍.
  */
 export interface CutNoting {
+  /** What was just made. Unset: a cut. */
+  kind?: "cut" | "thumbs";
   onSave: (note: string) => void;
   /** The note is saved or skipped. */
   onDone: () => void;
@@ -484,9 +487,9 @@ export function ThreadCard({ kind, t, span, pending, focused, onFocus, actions, 
           <div className="mt-3" onClick={(e) => e.stopPropagation()}>
             {noting ? (
               // Here, not in the message row: what you type stays while the cut swaps its temporary ids for the server's.
-              <div data-cut-note>
+              <div data-cut-note data-note-kind={noting.kind ?? "cut"}>
                 <CommentBox
-                  mode="cut"
+                  mode={noting.kind ?? "cut"}
                   autoFocus
                   offline={offline}
                   hint="A draft until Submit"

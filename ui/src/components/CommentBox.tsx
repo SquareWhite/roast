@@ -4,7 +4,8 @@
 // Enter sends, Shift+Enter is a new line (lib/submitKey.ts); ⌘↵ (Ctrl+Enter
 // off a Mac) sends what's typed and lets App submit the review. A cut's note
 // ("cut" mode, or an edit of one with `optional`) may be empty. In "cut" mode
-// the cut is already made: the box only adds its note, Esc skips it.
+// the cut is already made: the box only adds its note, Esc skips it. "thumbs"
+// mode is the same for a 👍 just made.
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AtSign, Send } from "lucide-react";
@@ -17,9 +18,9 @@ import { Kbd } from "./ui/kbd.tsx";
 import { Textarea } from "./ui/textarea.tsx";
 
 interface Props {
-  /** Any mode can ask the agent: an edit that adds @agent sends the draft. "cut": the note of a cut just made, optional. */
-  mode: "comment" | "reply" | "edit" | "cut";
-  /** The text may be empty (a cut's note). On in "cut" mode. */
+  /** Any mode can ask the agent: an edit that adds @agent sends the draft. "cut" / "thumbs": the note of a cut or a 👍 just made, optional. */
+  mode: "comment" | "reply" | "edit" | "cut" | "thumbs";
+  /** The text may be empty (a cut's note). On in "cut" and "thumbs" modes. */
   optional?: boolean;
   initial?: string;
   placeholder?: string;
@@ -39,8 +40,10 @@ function mentionAt(text: string, caret: number): number | null {
   return caret - m[2]!.length - 1;
 }
 
-export function CommentBox({ mode, optional = mode === "cut", initial = "", placeholder, autoFocus, onSend, onCancel, offline, hint }: Props) {
+export function CommentBox({ mode, optional = mode === "cut" || mode === "thumbs", initial = "", placeholder, autoFocus, onSend, onCancel, offline, hint }: Props) {
   const [text, setText] = useState(initial);
+  /** The note of a cut or a 👍 already made. */
+  const note = mode === "cut" || mode === "thumbs";
   const [caret, setCaret] = useState(initial.length);
   const ref = useRef<HTMLTextAreaElement>(null);
   // An edit that adds @agent sends the draft at once, like a new @agent message.
@@ -101,7 +104,7 @@ export function CommentBox({ mode, optional = mode === "cut", initial = "", plac
   };
 
   const label =
-    asks ? (offline ? "Ask agent when back" : "Ask agent now") : mode === "edit" ? "Save draft" : mode === "reply" ? "Add reply draft" : mode === "cut" ? "Save note" : "Add draft";
+    asks ? (offline ? "Ask agent when back" : "Ask agent now") : mode === "edit" ? "Save draft" : mode === "reply" ? "Add reply draft" : note ? "Save note" : "Add draft";
 
   return (
     <div className="relative" data-comment-box>
@@ -109,8 +112,8 @@ export function CommentBox({ mode, optional = mode === "cut", initial = "", plac
         ref={ref}
         value={text}
         rows={2}
-        aria-label={mode === "reply" ? "Reply" : mode === "edit" ? "Edit draft" : mode === "cut" ? "Note on the cut" : "Comment"}
-        placeholder={placeholder ?? (mode === "reply" ? "Reply… (@agent to ask now)" : mode === "cut" ? "Add a note (optional)" : "Comment… (@agent to ask now)")}
+        aria-label={mode === "reply" ? "Reply" : mode === "edit" ? "Edit draft" : mode === "cut" ? "Note on the cut" : mode === "thumbs" ? "Note on the thumbs up" : "Comment"}
+        placeholder={placeholder ?? (mode === "reply" ? "Reply… (@agent to ask now)" : note ? "Add a note (optional)" : "Comment… (@agent to ask now)")}
         onChange={(e) => {
           setText(e.target.value);
           setCaret(e.target.selectionStart);
@@ -136,10 +139,10 @@ export function CommentBox({ mode, optional = mode === "cut", initial = "", plac
       )}
       <div className="mt-2 flex items-center justify-between gap-2">
         <span className={cn("min-w-0 text-[11.5px] leading-snug text-muted-foreground transition-colors duration-150", asks && "text-agent")}>
-          {asks ? "Goes to the agent right away" : (hint ?? (mode === "edit" ? "Still a draft until Submit" : mode === "cut" ? "The cut waits as a draft until Submit" : "Waits as a draft until Submit"))}
+          {asks ? "Goes to the agent right away" : (hint ?? (mode === "edit" ? "Still a draft until Submit" : mode === "cut" ? "The cut waits as a draft until Submit" : mode === "thumbs" ? "The 👍 waits as a draft until Submit" : "Waits as a draft until Submit"))}
         </span>
         <div className="flex shrink-0 items-center gap-1">
-          {onCancel && mode !== "cut" && (
+          {onCancel && !note && (
             <Button variant="ghost" size="xs" onClick={onCancel}>
               Cancel
             </Button>
@@ -151,7 +154,7 @@ export function CommentBox({ mode, optional = mode === "cut", initial = "", plac
         </div>
       </div>
       <p data-keys-hint className="mt-1.5 text-[11px] leading-snug text-muted-foreground/90">
-        {mode === "cut" ? (
+        {note ? (
           <>
             <Kbd>Enter</Kbd> to save · <Kbd>Esc</Kbd> to skip the note
           </>

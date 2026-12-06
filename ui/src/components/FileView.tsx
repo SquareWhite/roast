@@ -97,6 +97,8 @@ export interface PagedFileViewProps {
   onCreate: (anchor: Anchor, text: string, picture?: string) => void;
   /** PDF text: cut the passage now; `at` (page pixels) is where its note box goes. */
   onCut?: (anchor: Anchor, at: { top: number; left: number }) => void;
+  /** PDF text and web pages: give the passage a 👍 now; `at` as for `onCut`. */
+  onThumbsUp?: (anchor: Anchor, at: { top: number; left: number }) => void;
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
@@ -125,6 +127,7 @@ export function PagedFileView(props: PagedFileViewProps) {
             reveal={props.reveal}
             onCreate={(a, text, picture) => props.onCreate(a, text, picture)}
             onCut={props.onCut}
+            onThumbsUp={props.onThumbsUp}
             onMoveMarks={props.onMoveMarks}
             onPatches={props.onPatches ?? (() => {})}
             offline={props.offline}

@@ -15,6 +15,7 @@ import type { StateResponse } from "../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../src/shared/types.ts";
 import { BRIDGE_TAG, isFromBridge, type Box, type PageAnchor, type ToBridge } from "../bridge/protocol.ts";
 import { canCut } from "../lib/cut.ts";
+import { canThumbsUp } from "../lib/thumbs.ts";
 import { contentKey } from "../lib/fileModel.ts";
 import { readView, saveView } from "../lib/viewStore.ts";
 import { useLinger } from "../lib/linger.ts";
@@ -48,6 +49,8 @@ export interface WebViewProps {
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   /** Cut the selected passage now; `at` (page pixels) is where its note box goes. */
   onCut?: (anchor: Anchor, at: { top: number; left: number }) => void;
+  /** Give the selected passage a 👍 now; `at` as for `onCut`. */
+  onThumbsUp?: (anchor: Anchor, at: { top: number; left: number }) => void;
   /** What the bridge found (and didn't) on the page shown, to record. */
   onPatches: (patches: PagePatch[]) => void;
   offline: boolean;
@@ -91,7 +94,7 @@ function keepPageScroll(url: string, x: number, y: number): void {
   saveView(SCROLL_VIEW, all);
 }
 
-export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onCut, onMoveMarks, onPatches, offline, lead }: WebViewProps) {
+export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onCreate, onCut, onThumbsUp, onMoveMarks, onPatches, offline, lead }: WebViewProps) {
   const frame = loaded.frame;
   const origin = frame?.origin ?? "";
   const boxRef = useRef<HTMLDivElement>(null);
@@ -350,11 +353,14 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
     setPending({ ...pending, writing: true });
     post({ type: "hold-selection" });
   };
-  const cut = () => {
+  const cut = () => quick(onCut);
+  /** 👍: as Cut, made now, its note box where this popover was. */
+  const thumbsUp = () => quick(onThumbsUp);
+  const quick = (make: WebViewProps["onCut"]) => {
     const box = boxRef.current?.getBoundingClientRect();
-    if (!pending || !onCut || !box) return;
+    if (!pending || !make || !box) return;
     const at = popAt(pending.box);
-    onCut(anchorFromPage(pending.anchor), toStage(box.left + at.left, box.top + at.top));
+    make(anchorFromPage(pending.anchor), toStage(box.left + at.left, box.top + at.top));
     clearPending();
   };
   const send = (text: string) => {
@@ -437,12 +443,17 @@ export function WebView({ loaded, threads, focusId, onFocus, locate, reveal, onC
               <NewThreadForm
                 quote={shownPending.anchor.quote}
                 offline={offline}
+                onThumbsUp={onThumbsUp && canThumbsUp(anchorFromPage(shownPending.anchor)) ? thumbsUp : undefined}
                 onCut={onCut && canCut(anchorFromPage(shownPending.anchor)) ? cut : undefined}
                 onSend={send}
                 onCancel={clearPending}
               />
             ) : (
-              <SelectionButtons onComment={write} onCut={onCut && canCut(anchorFromPage(shownPending.anchor)) ? cut : undefined} />
+              <SelectionButtons
+                onComment={write}
+                onThumbsUp={onThumbsUp && canThumbsUp(anchorFromPage(shownPending.anchor)) ? thumbsUp : undefined}
+                onCut={onCut && canCut(anchorFromPage(shownPending.anchor)) ? cut : undefined}
+              />
             )}
           </AnchoredPopover>
         )}

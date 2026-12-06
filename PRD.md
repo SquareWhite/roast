@@ -91,6 +91,8 @@ Next: reply to each thread with `roast reply <id> "..."`, add `--resolve` when y
 
 A cut (you selected a passage and clicked Cut: remove exactly this) says so in its header, `[c_2e4f] lines 12-14, cut: "…"`, and prints your note only when you wrote one.
 
+A 👍 (you selected a passage and clicked 👍: this is good, keep it) is a comment whose message is 👍, with your note after it when you wrote one: `you: 👍` or `you: 👍 Love this example.`
+
 The Submit output also lists @agent threads with activity since the last Submit, marked as already answered, so the agent can turn what came out of them into edits without answering them again.
 
 **After an @agent comment:**

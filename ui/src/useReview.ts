@@ -9,6 +9,7 @@ import { reattach } from "./lib/reattach.ts";
 import { getHealth, getState, patchThread, sendOp } from "./lib/client.ts";
 import { POLL_MS, startHealthPoll, watchHealth, type HealthResult, type WorkerLike } from "./lib/healthPoll.ts";
 import { submitNow } from "./lib/submit.ts";
+import { THUMBS_UP } from "./lib/thumbs.ts";
 import { tabStore } from "./lib/tabStore.ts";
 import { setViewFile } from "./lib/viewStore.ts";
 import type { PagePatch } from "./lib/web.ts";
@@ -85,6 +86,8 @@ export interface Review {
   createThread: (anchor: Anchor | null, text: string, picture?: string) => string;
   /** A cut, made at once with no note: the passage goes. Returns its temporary thread and message ids (the note edits that message). */
   createCut: (anchor: Anchor) => { threadId: string; messageId: string };
+  /** A 👍, made at once: a draft comment whose message is 👍. Returns its temporary thread and message ids (the note edits that message). */
+  createThumbsUp: (anchor: Anchor) => { threadId: string; messageId: string };
   reply: (threadId: string, text: string) => void;
   setThreadState: (threadId: string, state: "open" | "resolved") => void;
   /** Your draft region comment's marks moved: its new anchor and picture. */
@@ -368,6 +371,12 @@ export function useReview(): Review {
       const threadId = tempId("c");
       const messageId = tempId("m");
       push({ kind: "create", opId: tempId("o"), threadId, messageId, anchor, text: "", at: now(), cut: true });
+      return { threadId, messageId };
+    },
+    createThumbsUp: (anchor) => {
+      const threadId = tempId("c");
+      const messageId = tempId("m");
+      push({ kind: "create", opId: tempId("o"), threadId, messageId, anchor, text: THUMBS_UP, at: now() });
       return { threadId, messageId };
     },
     reply: (threadId, text) => push({ kind: "reply", opId: tempId("o"), threadId, messageId: tempId("m"), text, at: now() }),

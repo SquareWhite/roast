@@ -8,7 +8,7 @@ roast reviews web pages as they really render, scripts and all: an HTML file the
 
 `roast page.html` shows the page **Rendered** by default, with a **Source** toggle for the code view with line comments. Both kinds of comment live in one review.
 
-- **Select text** on the page to comment on it, or **Cut** it.
+- **Select text** on the page to comment on it, give it a **👍**, or **Cut** it.
 - **Mark an area**: pick a tool (R area, A arrow, P pen; T or Escape back to selecting text) and draw; ⌘Z (Ctrl+Z) takes back the last stroke. Handy for a chart, a gap or a button. The page takes a picture of the area with your marks on it, for the agent (see Limits).
 - **Move a mark**: press on its line and drag, as on a PDF page. That works for the marks you're drawing and for your comments not sent yet (resolved ones too); the area, its element and the text inside follow. Once the agent has seen a comment, its marks stay put.
 - Click a highlight or a marked area to open its thread. Resolved ones stay, faded.

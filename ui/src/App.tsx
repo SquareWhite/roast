@@ -54,6 +54,7 @@ import { anchorFromSource, sourceSpan } from "./lib/sourceMap.ts";
 import { TextStage, type DocView, type TextTool } from "./components/text/TextStage.tsx";
 import type { MarginNoting } from "./components/text/MarginCards.tsx";
 import { buildLayers, canCut } from "./lib/cut.ts";
+import { canThumbsUp, thumbsUpText } from "./lib/thumbs.ts";
 import { useLinger } from "./lib/linger.ts";
 import { pulseRects } from "./lib/pulse.ts";
 import { useReview } from "./useReview.ts";
@@ -77,8 +78,9 @@ interface PendingSelection {
   writing: boolean;
 }
 
-/** The note box of a cut just made: its thread and first message (temporary ids at first), and where it goes. */
+/** The note box of a cut (or a 👍) just made: which, its thread and first message (temporary ids at first), and where it goes. */
 interface CutPop {
+  kind: "cut" | "thumbs";
   threadId: string;
   messageId: string;
   top: number;
@@ -122,7 +124,7 @@ export function App() {
   const [focusId, setFocusId] = useState<string | null>(null);
   const [sel, setSel] = useState<PendingSelection | null>(null);
   const [cutPop, setCutPop] = useState<CutPop | null>(null);
-  /** The passage last cut: a second click on Cut (a fast double-click) doesn't cut it again. */
+  /** The passage last cut or 👍'd: a second click on Cut or 👍 (a fast double-click) doesn't make it again. */
   const lastCut = useRef<Anchor | null>(null);
   const [pop, setPop] = useState<Pop | null>(null);
   const [place, setPlace] = useState<PopoverPlace | null>(null);
@@ -725,10 +727,13 @@ export function App() {
    * card does instead (`noting`). `at`: where that box goes, in the stage's
    * content pixels (lib/stage.ts).
    */
-  const cutNow = (anchor: Anchor, at: { top: number; left: number }) => {
+  const cutNow = (anchor: Anchor, at: { top: number; left: number }) => quickNow("cut", anchor, at);
+  /** 👍: works as Cut does. The 👍 is a draft comment at once; its optional note goes after the 👍. */
+  const thumbsUpNow = (anchor: Anchor, at: { top: number; left: number }) => quickNow("thumbs", anchor, at);
+  const quickNow = (kind: CutPop["kind"], anchor: Anchor, at: { top: number; left: number }) => {
     if (lastCut.current === anchor) return;
     lastCut.current = anchor;
-    const ids = r.createCut(anchor);
+    const ids = kind === "cut" ? r.createCut(anchor) : r.createThumbsUp(anchor);
     setSel(null);
     setPop(null);
     window.getSelection()?.removeAllRanges();
@@ -736,15 +741,16 @@ export function App() {
     // Kept on the stage, as the comment box is (popoverAt): a narrow screen never scrolls sideways.
     const width = stageContent()?.clientWidth ?? document.documentElement.clientWidth;
     const left = Math.max(8, Math.min(at.left, width - 320 - 8));
-    setCutPop({ ...ids, top: at.top, left });
+    setCutPop({ kind, ...ids, top: at.top, left });
   };
   const closeCutPop = useCallback(() => setCutPop(null), []);
   const cutSelection = () => sel && cutNow(sel.anchor, { top: sel.top, left: sel.left });
-  /** The note goes on the cut's first message, by the id it goes by now. */
+  const thumbsUpSelection = () => sel && thumbsUpNow(sel.anchor, { top: sel.top, left: sel.left });
+  /** The note goes on the cut's (or the 👍's) first message, by the id it goes by now. */
   const cutMessage = () => (cutPop ? r.currentId(cutPop.messageId) : null);
   const saveCutNote = (note: string) => {
     const id = cutMessage();
-    if (id) r.editMessage(id, note);
+    if (id) r.editMessage(id, cutPop?.kind === "thumbs" ? thumbsUpText(note) : note);
   };
   const undoCut = () => {
     const id = cutMessage();
@@ -756,6 +762,7 @@ export function App() {
   const noting: MarginNoting | null =
     marginOn && cutPop
       ? {
+          kind: cutPop.kind,
           threadId: r.currentId(cutPop.threadId),
           madeAs: cutPop.threadId,
           onSave: saveCutNote,
@@ -987,6 +994,7 @@ export function App() {
               locate={locateRef}
               onCreate={(a, text, picture) => created(r.createThread(a, text, picture))}
               onCut={cutNow}
+              onThumbsUp={thumbsUpNow}
               onMoveMarks={r.moveMarks}
               offline={offline}
               reveal={revealRef}
@@ -1019,6 +1027,7 @@ export function App() {
                 locate={locateRef}
                 onCreate={(a, text, picture) => created(r.createThread(a, text, picture))}
                 onCut={cutNow}
+                onThumbsUp={thumbsUpNow}
                 onMoveMarks={r.moveMarks}
                 offline={offline}
               />
@@ -1095,6 +1104,7 @@ export function App() {
                 <NewThreadForm
                   quote={comment.value.anchor.quote || (comment.value.anchor.path ? `${comment.value.anchor.path} (whole file)` : "")}
                   offline={offline}
+                  onThumbsUp={canThumbsUp(comment.value.anchor) ? thumbsUpSelection : undefined}
                   onCut={canCut(comment.value.anchor) ? cutSelection : undefined}
                   onSend={(text) => {
                     if (!sel) return;
@@ -1104,7 +1114,11 @@ export function App() {
                   onCancel={() => setSel(null)}
                 />
               ) : (
-                <SelectionButtons onComment={write} onCut={canCut(comment.value.anchor) ? cutSelection : undefined} />
+                <SelectionButtons
+                  onComment={write}
+                  onThumbsUp={canThumbsUp(comment.value.anchor) ? thumbsUpSelection : undefined}
+                  onCut={canCut(comment.value.anchor) ? cutSelection : undefined}
+                />
               )}
             </AnchoredPopover>
           )}
@@ -1121,6 +1135,7 @@ export function App() {
             >
               <CutNote
                 key={cutNote.value.messageId}
+                kind={cutNote.value.kind}
                 offline={offline}
                 onSave={saveCutNote}
                 onUndo={undoCut}

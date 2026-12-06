@@ -25,6 +25,7 @@ import type { StateResponse } from "../../../../src/shared/api.ts";
 import type { Anchor, Thread } from "../../../../src/shared/types.ts";
 import { cn } from "@/lib/utils.ts";
 import { buildLayers, canCut, emptyLayers } from "../../lib/cut.ts";
+import { canThumbsUp } from "../../lib/thumbs.ts";
 import { paintHighlights } from "../../lib/dom.ts";
 import { useLinger } from "../../lib/linger.ts";
 import { spanOnPage, type PageHint } from "../../lib/pages.ts";
@@ -81,6 +82,8 @@ export interface PdfViewProps {
   onCreate: (anchor: Anchor, text: string, picture?: string) => void;
   /** Cut the passage now; `at` (stage pixels) is where its note box goes. Unset: no Cut button. */
   onCut?: (anchor: Anchor, at: { top: number; left: number }) => void;
+  /** Give the passage a 👍 now; `at` as for `onCut`. Unset: no 👍 button. */
+  onThumbsUp?: (anchor: Anchor, at: { top: number; left: number }) => void;
   /** You moved a mark of your draft region comment: its new anchor and picture. */
   onMoveMarks?: (threadId: string, anchor: Anchor, picture?: string) => void;
   offline: boolean;
@@ -144,7 +147,7 @@ interface Doc {
   sizes: Size[];
 }
 
-export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, onCut, onMoveMarks, offline }: PdfViewProps) {
+export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, onCut, onThumbsUp, onMoveMarks, offline }: PdfViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const phone = useMedia(PHONE_QUERY);
   const [doc, setDoc] = useState<Doc | null>(null);
@@ -818,11 +821,14 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
   };
 
   /** Cut: the tab cuts the passage now and puts its note box where this popover was. */
-  const cutText = () => {
+  const cutText = () => quickText(onCut);
+  /** 👍: as Cut, a 👍 made now and its note box where this popover was. */
+  const thumbsUpPassage = () => quickText(onThumbsUp);
+  const quickText = (make: PdfViewProps["onCut"]) => {
     const page = textDraft ? pageEl(textDraft.page) : null;
-    if (!textDraft || !page || !onCut) return;
+    if (!textDraft || !page || !make) return;
     const box = page.getBoundingClientRect();
-    onCut(textDraft.anchor, toStage(box.left + textDraft.fx * box.width, box.top + textDraft.fy * box.height));
+    make(textDraft.anchor, toStage(box.left + textDraft.fx * box.width, box.top + textDraft.fy * box.height));
     setTextDraft(null);
     window.getSelection()?.removeAllRanges();
   };
@@ -1026,6 +1032,7 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
                       <NewThreadForm
                         quote={textPop.value.anchor.quote}
                         offline={offline}
+                        onThumbsUp={onThumbsUp && canThumbsUp(textPop.value.anchor) ? thumbsUpPassage : undefined}
                         onCut={onCut && canCut(textPop.value.anchor) ? cutText : undefined}
                         onSend={(text) => {
                           if (!textDraft) return;
@@ -1035,7 +1042,11 @@ export function PdfView({ loaded, threads, focusId, onFocus, locate, onCreate, o
                         onCancel={() => setTextDraft(null)}
                       />
                     ) : (
-                      <SelectionButtons onComment={writeText} onCut={onCut && canCut(textPop.value.anchor) ? cutText : undefined} />
+                      <SelectionButtons
+                        onComment={writeText}
+                        onThumbsUp={onThumbsUp && canThumbsUp(textPop.value.anchor) ? thumbsUpPassage : undefined}
+                        onCut={onCut && canCut(textPop.value.anchor) ? cutText : undefined}
+                      />
                     )}
                   </AnchoredPopover>
                 )}
